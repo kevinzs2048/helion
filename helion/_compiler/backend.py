@@ -321,6 +321,16 @@ class Backend(abc.ABC):
         """Whether tile strategies must emit explicit masks for all tiles."""
         return False
 
+    def rewrite_device_ir(self, device_ir: object) -> None:
+        """Backend-specific DeviceIR graph rewrite (e.g. matmul region lowering).
+
+        Default is a no-op: the backend keeps every graph on the normal lowering
+        path. Backends that recognize a matmul K-loop and route it to a
+        specialized microkernel region override this. Recognition must be
+        conservative -- anything not matched falls through to the normal path.
+        """
+        return None
+
     def supports_config_key(self, key: str) -> bool:
         from ..autotuner.config_spec import BACKEND_SPECIFIC_KEYS
 
@@ -6777,8 +6787,167 @@ class CuteBackend(Backend):
         )
 
 
+class QualcommBackend(Backend):
+    """Qualcomm Hexagon (HVX/HMX) C-intrinsic code generation backend."""
+
+    def rewrite_device_ir(self, device_ir: object) -> None:
+        from .qualcomm.matmul_region_transform import rewrite_matmul_regions
+
+        rewrite_matmul_regions(device_ir)
+
+    def full_expr(
+        self, shape_dims: list[str], value_expr: str, dtype: torch.dtype
+    ) -> str:
+        # General mechanism (NOT a matmul-special patch): the first time a node
+        # needs an intermediate tile (matmul accumulator here; attention/fusion
+        # later). Design 乙's slow path is block-serial scalar, so a "full tile"
+        # is a per-element value -- like Metal, but emitted as a valid *Python*
+        # builtin (int/float) since the walker re-parses this into C. The fast
+        # (vector) path splats it; the shape lives in the walker's tile nesting,
+        # so reshape/broadcast below are no-ops.
+        ctor = "float" if dtype.is_floating_point else "int"
+        return f"{ctor}({value_expr})"
+
+    def zeros_expr(self, shape: str, dtype: str) -> str:
+        return "0"
+
+    def reshape_expr(self, expr: str, shape: str) -> str:
+        return expr
+
+    def broadcast_to_expr(self, expr: str, shape: str) -> str:
+        return expr
+
+    _DTYPE_TO_C: ClassVar[dict[torch.dtype, str]] = {
+        torch.float32: "float",
+        torch.float16: "__fp16",
+        torch.int32: "int32_t",
+        torch.int8: "int8_t",
+    }
+
+    _ACC_TYPE: ClassVar[dict[torch.dtype, str]] = {
+        torch.float32: "float",
+        torch.float16: "float",
+        torch.int8: "int32_t",
+        torch.int32: "int32_t",
+    }
+
+    @property
+    def name(self) -> str:
+        return "qualcomm"
+
+    def dtype_str(self, dtype: torch.dtype) -> str:
+        if dtype not in self._DTYPE_TO_C:
+            raise exc.BackendUnsupported(self.name, f"dtype: {dtype}")
+        return self._DTYPE_TO_C[dtype]
+
+    def acc_type(self, dtype: torch.dtype) -> str:
+        if dtype not in self._ACC_TYPE:
+            raise exc.BackendUnsupported(self.name, f"acc_type for: {dtype}")
+        return self._ACC_TYPE[dtype]
+
+    @property
+    def function_decorator(self) -> str:
+        return "hexagon_jit"
+
+    @property
+    def constexpr_type(self) -> str:
+        return "int"
+
+    @property
+    def default_launcher_name(self) -> str:
+        return "_default_hexagon_launcher"
+
+    @property
+    def library_imports(self) -> dict[str, str]:
+        return {
+            "torch": "import torch",
+            "hexagon_jit": (
+                "from helion._compiler.qualcomm.hexagon_jit import hexagon_jit"
+            ),
+            "_default_hexagon_launcher": (
+                "from helion.runtime import default_hexagon_launcher"
+                " as _default_hexagon_launcher"
+            ),
+        }
+
+    # Per-tile vector execution model (design "乙"): a tile index is the whole
+    # vector ``offset + arange(block)``, not a per-lane scalar. The C walker
+    # lowers these tl.* vector ops to HVX intrinsic loops (fast path) or a
+    # block-serial loop (slow path / numerical golden).
+    def grid_index_expr(
+        self, offset_var: str, block_size_var: str, dtype: str, *, axis: int
+    ) -> str:
+        return f"{offset_var} + tl.arange(0, ({block_size_var}))"
+
+    def loop_index_expr(
+        self, offset_var: str, block_size_var: str, dtype: str, *, axis: int
+    ) -> str:
+        return f"{offset_var} + tl.arange(0, ({block_size_var}))"
+
+    def inductor_op_overrides(self) -> InductorOpOverrides:
+        from .qualcomm.qualcomm_overrides import QualcommOverrides
+
+        return QualcommOverrides()
+
+    # Reductions are emitted as first-class nodes (e.g. tl.sum(x, dim)) that the
+    # C walker lowers with a global-ascending order contract, split into
+    # init/accumulate/finalize (design blueprint). M0 handles the block-internal
+    # (single-pass) case via Helion's PersistentReductionStrategy.
+    def cast_expr(self, expr_str: str, dtype_str: str) -> str:
+        # C++ static_cast; parses as a Python comparison-chain AST (A<B>(C)),
+        # which the C walker recognizes and re-emits as a C++ cast.
+        return f"static_cast<{dtype_str}>({expr_str})"
+
+    def reduction_index_expr(
+        self, block_size_var: str, dtype: str, block_idx: int, *, axis: int
+    ) -> str:
+        return f"tl.arange(0, {block_size_var})"
+
+    def reduction_index_zero_expr(self, dtype: str) -> str:
+        return f"tl.zeros([1], {dtype})"
+
+    def reduction_expr(
+        self,
+        input_name: str,
+        reduction_type: str,
+        dim: int,
+        *,
+        block_size_var: str | None = None,
+        threads_in_group: int | None = None,
+    ) -> str:
+        if reduction_type in {"sum", "max", "min"}:
+            return f"tl.{reduction_type}({input_name}, {dim})"
+        raise exc.BackendUnsupported(self.name, f"reduction {reduction_type!r}")
+
+    def program_id_expr(self, dim: int, *, index_dtype: str) -> str:
+        # Outer grid coordinate supplied by the Hexagon launcher/worker-pool
+        # scaffolding (one tile per program instance).
+        return f"pid[{dim}]"
+
+    def arange_expr(
+        self,
+        offsets_var: str,
+        lid: str,
+        block_size_var: str,
+        dtype: str,
+        *,
+        axis: int = 0,
+    ) -> str:
+        return (
+            f"{offsets_var} = {lid} * {block_size_var}"
+            f" + tl.arange(0, {block_size_var})"
+        )
+
+
 class MetalBackend(Backend):
     """Metal Shading Language (MSL) code generation backend for macOS."""
+
+    def rewrite_device_ir(self, device_ir: object) -> None:
+        from .device_ir import DeviceIR
+        from .metal.mpp_graph_transform import rewrite_mpp_graphs
+
+        assert isinstance(device_ir, DeviceIR)
+        rewrite_mpp_graphs(device_ir)
 
     @staticmethod
     def _get_dtype_to_metal() -> dict[torch.dtype, str]:

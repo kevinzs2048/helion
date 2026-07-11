@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from .backend import CuteBackend
 from .backend import MetalBackend
 from .backend import PallasBackend
+from .backend import QualcommBackend
 from .backend import TileIRBackend
 from .backend import TritonBackend
 
@@ -22,6 +23,7 @@ _BUILTIN_BACKENDS: list[type[Backend]] = [
     CuteBackend,
     TileIRBackend,
     MetalBackend,
+    QualcommBackend,
 ]
 
 _REGISTRY: dict[str, type[Backend]] = {}

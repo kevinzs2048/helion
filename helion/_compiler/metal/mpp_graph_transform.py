@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import operator
 
 import torch
 from torch.fx import Graph
@@ -28,10 +27,10 @@ from ..device_ir import DeviceIR
 from ..device_ir import ForLoopGraphInfo
 from ..device_ir import RootGraphInfo
 from ..inductor_lowering import APIFuncLowering
+from ..matmul_region import iter_kloop_matmul_shapes
 from .mpp_graph_codegen import MPPGraphInfo
 from .mpp_graph_codegen import _mpp_graph
 import helion.language as hl
-from helion.language import _tracing_ops
 from helion.language import memory_ops
 
 
@@ -104,112 +103,36 @@ def rewrite_mpp_graphs(device_ir: DeviceIR) -> None:
 def _find_root_candidates(
     device_ir: DeviceIR, root_info: RootGraphInfo
 ) -> list[_Candidate]:
-    """Find root/K-loop slices that can be replaced by an MPPGraph."""
+    """Find root/K-loop slices that can be replaced by an MPPGraph.
+
+    The structural recognition (for-loop -> matmul output -> single phi) is the
+    shared ``iter_kloop_matmul_shapes`` predicate; Metal supplies its own
+    ``_metal_matmul_targets`` acceptance and then applies the MPP-specific
+    epilogue/operand classification to each structurally-matched shape.
+    """
     candidates: list[_Candidate] = []
-    for node in root_info.graph.nodes:
-        if not _is_for_loop_call(node):
-            continue
-        k_loop_info = _for_loop_graph_info(device_ir, node)
-        if k_loop_info is None:
-            continue
-        for getitem_node in _getitem_users(node):
-            mma_node = _mma_output_for_getitem(k_loop_info, getitem_node)
-            if mma_node is None:
-                continue
-            phi_node = _single_phi_user(getitem_node)
-            if phi_node is None:
-                continue
-            candidate = _classify_phi_users(
-                for_loop_node=node,
-                getitem_node=getitem_node,
-                phi_node=phi_node,
-                k_loop_info=k_loop_info,
-                mma_node=mma_node,
-            )
-            if candidate is not None:
-                candidates.append(candidate)
+    for shape in iter_kloop_matmul_shapes(
+        device_ir, root_info, _is_metal_matmul_target
+    ):
+        candidate = _classify_phi_users(
+            for_loop_node=shape.for_loop_node,
+            getitem_node=shape.getitem_node,
+            phi_node=shape.phi_node,
+            k_loop_info=shape.k_loop_info,
+            mma_node=shape.mma_node,
+        )
+        if candidate is not None:
+            candidates.append(candidate)
     return candidates
 
 
-def _is_for_loop_call(node: Node) -> bool:
-    """Return whether *node* calls a DeviceIR for-loop graph."""
-    return (
-        node.op == "call_function"
-        and _tracing_ops.is_for_loop_target(node.target)
-        and bool(node.args)
-        and isinstance(node.args[0], int)
-    )
-
-
-def _for_loop_graph_info(device_ir: DeviceIR, node: Node) -> ForLoopGraphInfo | None:
-    """Return the ForLoopGraphInfo referenced by a for-loop call node."""
-    graph_id = node.args[0]
-    assert isinstance(graph_id, int)
-    if not (0 <= graph_id < len(device_ir.graphs)):
-        return None
-    graph_info = device_ir.graphs[graph_id]
-    if not isinstance(graph_info, ForLoopGraphInfo):
-        return None
-    return graph_info
-
-
-def _getitem_users(for_loop_node: Node) -> list[Node]:
-    """Return direct ``operator.getitem`` users of a for-loop result."""
-    return [
-        user
-        for user in for_loop_node.users
-        if user.op == "call_function" and user.target is operator.getitem
-    ]
-
-
-def _mma_output_for_getitem(
-    k_loop_info: ForLoopGraphInfo, getitem_node: Node
-) -> Node | None:
-    """Return the K-loop output selected by *getitem_node* if it is matmul."""
-    if len(getitem_node.args) < 2 or not isinstance(getitem_node.args[1], int):
-        return None
-    output_idx = getitem_node.args[1]
-    output_nodes = list(k_loop_info.graph.find_nodes(op="output"))
-    if len(output_nodes) != 1:
-        return None
-    output_value = output_nodes[0].args[0]
-    if not isinstance(output_value, (tuple, list)):
-        return None
-    if not (0 <= output_idx < len(output_value)):
-        return None
-    candidate = output_value[output_idx]
-    if not isinstance(candidate, Node) or not _is_matmul_node(candidate):
-        return None
-    return candidate
-
-
-def _is_matmul_node(node: Node) -> bool:
-    """Return whether *node* is a matmul op supported by MPPGraph matching."""
-    return node.op == "call_function" and node.target in {
+def _is_metal_matmul_target(target: object) -> bool:
+    """Metal's acceptance of which ops count as a matmul for MPP lowering."""
+    return target in {
         hl.dot,
         torch.ops.aten.mm.default,
         torch.ops.aten.addmm.default,
     }
-
-
-def _is_phi_node(node: Node, value: Node) -> bool:
-    """Return whether *node* is a phi that selects *value*."""
-    return (
-        node.op == "call_function"
-        and node.target is _tracing_ops._phi
-        and len(node.args) >= 2
-        and node.args[1] is value
-    )
-
-
-def _single_phi_user(getitem_node: Node) -> Node | None:
-    """Return the unique root phi that consumes a K-loop getitem result."""
-    phi_users = [
-        user for user in getitem_node.users if _is_phi_node(user, getitem_node)
-    ]
-    if len(phi_users) != 1:
-        return None
-    return phi_users[0]
 
 
 def _classify_phi_users(

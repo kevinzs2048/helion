@@ -6187,6 +6187,31 @@ def _(state: CodegenState) -> ast.AST:
     raise exc.BackendUnsupported("metal", f"store target type: {type(tensor)}")
 
 
+@_decorators.codegen(store, "qualcomm")
+def _(state: CodegenState) -> ast.AST:
+    # Qualcomm delegates to the same PointerIndexingStrategy as Triton,
+    # producing tl.store(ptr + offset, val, mask) in the AST; the Hexagon C
+    # walker lowers it to an HVX intrinsic (fast path) or a block-serial loop
+    # (slow path / numerical golden).
+    tensor = state.proxy_arg(0)
+    subscript = state.proxy_arg(1)
+    assert isinstance(subscript, (list, tuple))
+    value = state.ast_arg(2)
+    extra_mask = state.ast_args[3]
+    assert isinstance(extra_mask, (type(None), ast.AST))
+
+    if isinstance(tensor, torch.Tensor):
+        device_fn = state.device_function
+        device_fn.device_store_index += 1
+        indexing_idx = device_fn.device_memory_op_index
+        device_fn.device_memory_op_index += 1
+        strategy = device_fn.get_indexing_strategy(indexing_idx)
+        return strategy.codegen_store(
+            state, tensor, [*subscript], value, extra_mask, None
+        )
+    raise exc.BackendUnsupported("qualcomm", f"store target type: {type(tensor)}")
+
+
 def _try_splice_tcgen05_unary_epilogue(
     state: CodegenState,
     tensor: object,
@@ -6843,6 +6868,34 @@ def _(state: CodegenState) -> ast.AST:
             state, tensor, [*subscript], extra_mask, eviction_policy, None
         )
     raise exc.BackendUnsupported("metal", f"load tensor type: {type(tensor)}")
+
+
+@_decorators.codegen(load, "qualcomm")
+def _(state: CodegenState) -> ast.AST:
+    # Qualcomm delegates to the same PointerIndexingStrategy as Triton,
+    # producing tl.load(ptr + offset, mask, other=0) in the AST; the Hexagon C
+    # walker lowers it to an HVX intrinsic (fast path) or a block-serial loop
+    # (slow path / numerical golden).
+    tensor = state.proxy_arg(0)
+    subscript = state.proxy_arg(1)
+    assert isinstance(subscript, (list, tuple))
+    ast_subscript = state.ast_args[1]
+    assert isinstance(ast_subscript, (list, tuple))
+    extra_mask = state.ast_args[2]
+    assert isinstance(extra_mask, (type(None), ast.AST))
+    eviction_policy = state.ast_args[3] if len(state.ast_args) > 3 else None
+    assert isinstance(eviction_policy, (type(None), ast.AST))
+
+    if isinstance(tensor, torch.Tensor):
+        device_fn = state.device_function
+        device_fn.device_load_index += 1
+        indexing_idx = device_fn.device_memory_op_index
+        device_fn.device_memory_op_index += 1
+        strategy = device_fn.get_indexing_strategy(indexing_idx)
+        return strategy.codegen_load(
+            state, tensor, [*subscript], extra_mask, eviction_policy, None
+        )
+    raise exc.BackendUnsupported("qualcomm", f"load tensor type: {type(tensor)}")
 
 
 def _cute_load_feeds_sort_or_scan(load_node: object) -> bool:

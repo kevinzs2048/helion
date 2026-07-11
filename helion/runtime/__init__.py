@@ -3777,3 +3777,45 @@ def default_metal_launcher(
     total_threads = (gx * bx, gy * by, gz * bz)
     group_size = (bx, by, bz)
     dispatch_fn(*tensor_args, threads=total_threads, group_size=group_size)
+
+
+def default_hexagon_launcher(
+    hexagon_kernel: object,
+    grid: tuple[int, ...],
+    *args: object,
+    **kwargs: object,
+) -> None:
+    """Default launcher for Qualcomm Hexagon kernels.
+
+    The ``hexagon_kernel`` is a ``@hexagon_jit`` decorated function that
+    translates its per-tile vector Python body to C++ and compiles it on first
+    call. For M0 this is the host (x86) slow-path build; the compiled function
+    is invoked once per program instance (one tile) over the 1-D grid.
+    """
+    kwargs.pop("num_warps", None)
+    kwargs.pop("num_stages", None)
+    if kwargs:
+        raise exc.BackendUnsupported(
+            "qualcomm", f"unexpected launcher kwargs: {sorted(kwargs)}"
+        )
+    import ctypes
+
+    cfn = hexagon_kernel(*args)  # type: ignore[operator]
+    call_args: list[object] = []
+    for a in args:
+        if isinstance(a, torch.Tensor):
+            call_args.append(ctypes.c_void_p(a.data_ptr()))
+        elif isinstance(a, bool):
+            raise exc.BackendUnsupported("qualcomm", "launcher arg type: bool")
+        elif isinstance(a, float):
+            call_args.append(ctypes.c_float(a))
+        elif isinstance(a, int):
+            call_args.append(ctypes.c_int(a))
+        else:
+            raise exc.BackendUnsupported(
+                "qualcomm", f"launcher arg type: {type(a)}"
+            )
+    num_programs = grid[0] if grid else 1
+    for pid in range(num_programs):
+        pid_arg = (ctypes.c_int * 1)(pid)
+        cfn(*call_args, pid_arg)

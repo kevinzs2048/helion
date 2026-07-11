@@ -254,6 +254,35 @@ def _(state: CodegenState) -> ast.AST:
     )
 
 
+@_decorators.codegen(_gelu_tanh_approx, "qualcomm")
+def _(state: CodegenState) -> ast.AST:
+    # Emit the tanh-approx polynomial as neutral ``tl.*``/``tanh`` the Hexagon C
+    # walker parses: it lowers ``tanh`` to libm tanhf (slow golden) or the HVX
+    # ``2*sigmoid(2x)-1`` microkernel (fast). The input is lifted so the four
+    # references bind one SSA name (same reason as the Triton path).
+    input_ast = state.codegen.lift(
+        state.ast_arg(0), dce=True, prefix="gelu_tanh_in"
+    )
+    x = input_ast.id
+    expr = (
+        f"(0.5 * ({x}) * (1.0 + tanh(({x}) * ({GELU_TANH_APPROX_KAPPA!r}"
+        f" + {GELU_TANH_APPROX_LAMBDA!r} * ({x}) * ({x})))))"
+    )
+    return expr_from_string(expr)
+
+
+@_decorators.codegen(_gelu_erf, "qualcomm")
+def _(state: CodegenState) -> ast.AST:
+    # The default F.gelu(x) uses erf, which has no closed form via the exp /
+    # tanh microkernels already built -- it needs its own erf approximation.
+    # Until that microkernel lands, ask for the tanh approximation (a standard,
+    # widely-used GELU) rather than failing at codegen lookup.
+    raise exc.BackendUnsupported(
+        "qualcomm",
+        "F.gelu(x) (erf-exact) needs an erf microkernel; use approximate='tanh'",
+    )
+
+
 @_decorators.codegen(_gelu_erf, "pallas")
 def _(state: CodegenState) -> ast.AST:
     # ``jax.nn.gelu(x, approximate=False)`` lowers via ``lax.erfc`` which is
