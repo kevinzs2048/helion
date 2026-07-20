@@ -7,9 +7,8 @@
  *
  * Two reporting rules, both deliberate:
  *
- *   * stdout is ONLY a JSON status object. The negative ABI error codes
- *     (-1001..) cannot survive a process exit status, so `rpc_rc` is carried in
- *     the JSON. A nonzero exit means "the round trip itself failed"; a
+ *   * stdout is ONLY a JSON status object. An ABI error code cannot survive a
+ *     process exit status, so `rpc_rc` is carried in the JSON. A nonzero exit means "the round trip itself failed"; a
  *     successful round trip that returned an ABI error still exits 0 and says
  *     so in `rpc_rc`. Conflating the two is how a deployment failure gets
  *     mistaken for a numerical one.
@@ -120,7 +119,7 @@ int main(int argc, char **argv) {
     BufArg out;
     out.path = opt(argc, argv, "out0", true);
     out.bytes = std::atoi(opt(argc, argv, "out0-bytes", true).c_str());
-    if (out.bytes <= 0) fail("args", "out0-bytes must be > 0 (ABI v1 has no empty output)");
+    if (out.bytes <= 0) fail("args", "out0-bytes must be > 0 (this ABI has no empty output)");
 
     /* No rpcmem_init(): this FastRPC build auto-initializes and does not even
      * export the symbol (libcdsprpc exports alloc/alloc2/free/to_fd only). */
