@@ -20,6 +20,7 @@
  */
 
 #include <dirent.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <cctype>
@@ -57,6 +58,14 @@ std::string opt(int argc, char **argv, const char *key, bool required,
     }
     if (required) fail("args", std::string("missing --") + key);
     return dflt;
+}
+
+/* Monotonic microseconds. CLOCK_MONOTONIC, so a wall-clock step cannot make a
+ * measured interval negative or absurd. */
+long long now_us() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000000LL + ts.tv_nsec / 1000;
 }
 
 long file_size(const std::string &path) {
@@ -318,12 +327,20 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
         if (!out.mem) protocol_abort("out0 rpcmem_alloc failed");
         std::memset(out.mem, 0xA5, (size_t)out.bytes);
 
+        /* Timed around the FastRPC call ONLY: this is the number a perf claim
+         * may quote. It excludes build, adb push/pull and session open, all of
+         * which dwarf the kernel and would turn any speedup into transport
+         * noise. It still INCLUDES FastRPC overhead, so a compute ratio needs a
+         * transport floor measured with a kernel that returns immediately --
+         * the ratio of two raw invoke times understates the real one. */
+        const long long t0_us = now_us();
         const int rc = helion_hexagon_run(h, (int)abiv, (int)mode, (int)M, (int)N,
                                           (int)K, (float)eps,
                                           in[0].mem, in[0].bytes,
                                           in[1].mem, in[1].bytes,
                                           in[2].mem, in[2].bytes,
                                           out.mem, out.bytes);
+        const long long invoke_us = now_us() - t0_us;
         if (rc == HEX_OK) ++g_invoke_ok; else ++g_invoke_fail;
 
         write_output_res(out);
@@ -333,8 +350,9 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
         std::printf(
             "{\"op\":\"invoke\",\"session_id\":\"%s\",\"request_id\":%lld,"
             "\"run_id\":\"%s\",\"rpc_rc\":%d,\"output_bytes\":%d,"
-            "\"fd_count\":%d}\n",
-            session_id.c_str(), rid, runid.c_str(), rc, out.bytes, fd_count());
+            "\"invoke_us\":%lld,\"fd_count\":%d}\n",
+            session_id.c_str(), rid, runid.c_str(), rc, out.bytes, invoke_us,
+            fd_count());
         std::fflush(stdout);
     }
     /* EOF without an explicit close: the host loses the session. Close the
