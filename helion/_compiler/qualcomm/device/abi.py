@@ -33,6 +33,25 @@ ABI_VERSION = 2
 ABI_NUM_INPUTS = 3
 ABI_NUM_OUTPUTS = 1
 
+# --- return-code bands -------------------------------------------------------
+# The rc a skel returns is partitioned, and the partition is part of the ABI:
+#
+#   0            success
+#   1 .. 999     KERNEL status -- the kernel ran and reports its own outcome
+#                (e.g. 201 = VTCM acquire failed). Defined per kernel.
+#   1000 .. 1999 ABI / marshaling error -- the CALL was malformed and the kernel
+#                never ran (version skew, buffer too short, bad mode).
+#   transport / domain failures never appear here at all: they surface as host
+#   exceptions, because a dead transport has no rc to report.
+#
+# Keeping these apart is what lets a caller answer "did my kernel run?" without
+# guessing. Calling a 1004 a "kernel error" is a category mistake: nothing of
+# the kernel executed -- the marshaling layer rejected the call.
+KERNEL_STATUS_MIN = 1
+KERNEL_STATUS_MAX = 999
+ABI_ERROR_MIN = 1000
+ABI_ERROR_MAX = 1999
+
 # --- deployment-layer error codes (skel -> host) -----------------------------
 # POSITIVE, and >= 1000 by convention. v1 used negative codes and they did not
 # survive the wire: FastRPC remaps a negative method return value (measured on
@@ -78,6 +97,17 @@ DTYPE_BYTE_MULTIPLE = {
     "uint8": 1,
     "int4": 1,
 }
+
+
+def rc_band(rc: int) -> str:
+    """Name the band an rc belongs to -- so reports cannot misfile one."""
+    if rc == HEX_OK:
+        return "ok"
+    if KERNEL_STATUS_MIN <= rc <= KERNEL_STATUS_MAX:
+        return "kernel_status"
+    if ABI_ERROR_MIN <= rc <= ABI_ERROR_MAX:
+        return "abi_error"
+    return "unknown"
 
 
 def wire_bytes_for(dtype: str, numel: int) -> int:

@@ -87,7 +87,29 @@ class TestStateMachine(unittest.TestCase):
         self.assertEqual(s._request_id, 2)
 
 
-class TestKernelStatusBand(unittest.TestCase):
+class TestReturnCodeBands(unittest.TestCase):
+    """The rc partition is part of the ABI, so misfiling a code is a test failure.
+
+    1004 is an ABI/marshaling error -- the call was malformed and the kernel
+    never ran. Calling it a "kernel error" is a category mistake: only 1..999
+    means the kernel executed and reported something.
+    """
+
+    def test_bands_classify_correctly(self):
+        from helion._compiler.qualcomm.device import abi
+
+        self.assertEqual(abi.rc_band(abi.HEX_OK), "ok")
+        self.assertEqual(abi.rc_band(201), "kernel_status")
+        self.assertEqual(abi.rc_band(abi.HEX_ERR_IN_TOO_SHORT), "abi_error")
+        self.assertEqual(abi.rc_band(abi.HEX_ERR_ABI_VERSION), "abi_error")
+        self.assertEqual(abi.rc_band(2000), "unknown")
+
+    def test_every_abi_error_is_in_the_abi_band(self):
+        from helion._compiler.qualcomm.device import abi
+
+        for code in abi.ERROR_NAMES:
+            self.assertEqual(abi.rc_band(code), "abi_error", f"{code} misfiled")
+
     def test_vtcm_status_is_below_the_abi_band(self):
         # kernel status must not collide with ABI/marshaling errors (1000+),
         # so a VTCM acquisition failure can never read as a wire-level error

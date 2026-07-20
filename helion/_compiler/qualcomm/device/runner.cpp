@@ -114,8 +114,9 @@ void load_input(BufArg &b, const char *name) {
  *     TERMINATES the runner. The host then sees EOF and marks the session
  *     invalidated. Continuing after a desync would silently answer request N
  *     with request M's result.
- *   * an ABI or kernel error is NOT a session failure: it ends that one invoke
- *     and the session stays usable.
+ *   * neither an ABI error (1000-1999, the call was malformed and the kernel
+ *     never ran) nor a kernel status (1-999, it ran and reported an outcome)
+ *     is a session failure: each ends that one invoke, session stays usable.
  *
  * There is deliberately no auto-reopen: a session that died must be visible as
  * dead, not quietly replaced by a new one wearing the same id.

@@ -352,10 +352,13 @@ class ResidentSession:
       non-monotonic ``request_id`` terminates the runner; the host sees EOF and
       marks the session INVALIDATED. Answering request N with request M's result
       is worse than failing.
-    * **An ABI or kernel error does NOT invalidate.** That is the kernel's
-      answer, not the transport's death, and the session stays usable -- the
-      distinction the caller needs in order to decide whether a retry is even
-      meaningful.
+    * **Neither an ABI error nor a kernel status invalidates.** They are two
+      different things -- an ABI error (1000-1999) means the call was malformed
+      and the kernel never ran; a kernel status (1-999) means it ran and
+      reported an outcome -- but both are answers, not the transport's death,
+      and the session stays usable either way. Only the transport dying takes
+      the session with it, which is the distinction a caller needs to decide
+      whether a retry is even meaningful.
     """
 
     def __init__(
