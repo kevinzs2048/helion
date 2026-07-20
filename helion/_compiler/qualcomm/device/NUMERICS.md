@@ -79,3 +79,49 @@ degenerated to scalar would also match. Every claim that `PATH_FAST` was taken
 is backed by disassembling the built skel and counting vector loads/stores/adds
 in the kernel body (`hvx_evidence`). Note the mnemonic is `vmemu`, not `vmem`;
 grepping for the latter reports zero on a body full of vector traffic.
+
+## The dequant epilogue's error model is NOT the one its tolerance was derived for
+
+**Found by the M5-D0 audit, 2026-07-20.** This is a gap in the evidence, not a
+wrong answer: the HVX dequant epilogue computes the intended formula, but with
+operations whose rounding behaviour was never analysed.
+
+`tolerance.py` derives the dequant envelope under a stated assumption:
+
+> "(c) the inter-block sum runs on DSP SCALAR IEEE (u=2^-24), an implementation
+> choice ... **NOT a measurement -- re-eval if it moves to qf32 (2^-13**,
+> magnitude-mismatch #6) or the block count grows large."
+
+The committed HVX epilogue (`matmul_region_codegen.py`, the `scale_acc` emission)
+does that sum with `Q6_Vqf32_vadd_VsfVsf`, and the scale multiply with
+`Q6_Vqf32_vmpy_VsfVsf`:
+
+```
+of[i] = Vsf_equals_Vqf32( Vqf32_vadd_VsfVsf( of[i],
+            Vsf_equals_Vqf32( Vqf32_vmpy_VsfVsf( Vsf_equals_Vw(rd[i]), _d ) ) ) )
+```
+
+So it is already in the state the note says requires re-derivation, and the
+re-derivation never happened. The cause is the ISA limitation at the top of this
+file: v73 has no IEEE fp32 vector multiply or add, so a vector epilogue has no
+other option.
+
+**Consequences, and what is NOT being claimed:**
+
+* the HVX dequant path is marked `qf32_epilogue_unvalidated`
+  (`numerics_status.py`). It is not disabled or deleted -- it works and it is
+  fast -- but it may not be called production-ready, and **its correctness may
+  not be argued from the existing tolerance entry**, which is about a different
+  set of operations;
+* re-deriving the qf32 envelope is deferred to M5-D2. This file records the
+  contradiction so that nobody re-discovers it as a mystery residual;
+* the SCALAR epilogue (`f32_epilogue.py`) uses true IEEE scalar ops -- exactly
+  what the tolerance entry assumed -- and is therefore judged by BIT EQUALITY
+  against a per-operation fp32 reference, not by any envelope. On passing that
+  on-device it is marked `scalar_ieee_validated`, which is the only float status
+  the production-ready check accepts.
+
+The ordering itself was audited and is NOT in question: convert per K-block ->
+multiply by the per-(K-block, column) weight scale -> accumulate in ascending d.
+The activation scale is per row and is applied once after the sum. Only the
+arithmetic DOMAIN of the vector path is unvalidated.

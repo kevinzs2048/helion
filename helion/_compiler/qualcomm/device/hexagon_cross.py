@@ -146,8 +146,14 @@ def cross_compile_skel(
     adapter_c: str,
     workdir: Path,
     toolchain: CrossToolchain | None = None,
+    numerics_status: str = "unknown",
 ) -> BuildResult:
-    """Compile kernel + adapter + fixed wrapper + qaic skel into a DSP6 ``.so``."""
+    """Compile kernel + adapter + fixed wrapper + qaic skel into a DSP6 ``.so``.
+
+    ``numerics_status`` travels with the artifact (see ``numerics_status.py``).
+    A path whose error model has not been established must be identifiable from
+    the build, not from somebody remembering which one it was.
+    """
     tc = toolchain or CrossToolchain.from_env()
     d = device_dir()
     workdir.mkdir(parents=True, exist_ok=True)
