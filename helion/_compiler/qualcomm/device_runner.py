@@ -1,0 +1,201 @@
+"""Device execution for the explicit quantized API.
+
+This is the seam ``hexagon_quantized_matmul(execution="device")`` calls. It owns
+the three things that make a real dispatch different from a board experiment:
+
+* **the kernel build is cached on what changes the source** -- ABI, mode, layout,
+  arch, codegen text, flags, numerics contract. Never on M/N/K: the generated C
+  is a runtime loop and does not mention them, so a shape in the key would only
+  force rebuilds that produce a byte-identical artifact;
+* **the resident session is reused** per build. Opening a FastRPC domain is the
+  expensive part, and a caller that pays it per call is measuring the wrong
+  thing;
+* **evidence is collected from the run**, not asserted about it. The counters
+  build reports fallback lanes and partial DDR bytes from the device itself, and
+  the route decision, build id, packed-weight cache id and session id all travel
+  back with the result.
+
+There is deliberately no fallback to host anywhere in here. If the device path
+cannot run, the caller gets an exception: silently returning host numbers under
+``execution="device"`` would make every measurement and every judge meaningless.
+"""
+
+from __future__ import annotations
+
+import tempfile
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from . import fused
+from . import quantized_api as api
+from . import routing as rt
+from .device import hexagon_cross as hx
+from .device import hexagon_runner as hr
+from .hexagon_device import DeviceConfig
+
+
+@dataclass
+class _Build:
+    so_path: Path
+    build_id: str
+    cache_id: str
+    compile_s: float
+    skel_bytes: int
+    generated_c_bytes: int
+
+
+class DeviceRunnerError(RuntimeError):
+    """The device path could not run. Never downgraded to a host result."""
+
+
+class HexagonDeviceRunner:
+    """Compiles once per kernel, opens one session per build, invokes many times.
+
+    ``counters=True`` (the default) builds the diagnostic variant, whose out0
+    carries a 24-byte counter tail beyond the ``[M, N]`` result. The tensor
+    handed back is still exactly ``[M, N]`` float32 -- the tail is evidence, not
+    output -- and ``counters=False`` gives the strict production buffer contract.
+    """
+
+    def __init__(self, cfg: DeviceConfig | None = None, *,
+                 workdir: Path | None = None, counters: bool = True) -> None:
+        self.cfg = cfg or DeviceConfig.from_env()
+        self.root = Path(workdir or tempfile.mkdtemp(prefix="helion_qapi_"))
+        self.io = self.root / "io"
+        self.io.mkdir(parents=True, exist_ok=True)
+        self.counters = counters
+        self._builds: dict[str, _Build] = {}
+        self._sessions: dict[str, hr.ResidentSession] = {}
+        self._runner_bin: Path | None = None
+        self.stats = {"kernel_builds": 0, "kernel_cache_hits": 0,
+                      "sessions_opened": 0, "session_reuses": 0, "invocations": 0}
+
+    # -- artifacts ------------------------------------------------------------
+    def _runner(self) -> Path:
+        if self._runner_bin is None:
+            self._runner_bin = hr.build_runner(self.root / "runner").path
+        return self._runner_bin
+
+    def build_for(self, mode: int, *, hvx: bool = True,
+                  fast_fake: bool = False) -> _Build:
+        """Cross-compile, or reuse an artifact whose key is unchanged."""
+        import time
+
+        key = api.kernel_build_key(mode, hvx=hvx, fast_fake=fast_fake,
+                                   arch=rt.SUPPORTED_ARCH)
+        cid = key.cache_id
+        if cid in self._builds:
+            self.stats["kernel_cache_hits"] += 1
+            return self._builds[cid]
+        src = fused.kernel_c()
+        t0 = time.time()
+        res = hx.cross_compile_skel(
+            src, fused.adapter_c(mode, hvx=hvx, with_counters=self.counters),
+            self.root / f"build_{cid[:12]}")
+        b = _Build(so_path=res.so_path, build_id=res.build_id, cache_id=cid,
+                   compile_s=time.time() - t0,
+                   skel_bytes=res.so_path.stat().st_size,
+                   generated_c_bytes=len(src))
+        self._builds[cid] = b
+        self.stats["kernel_builds"] += 1
+        return b
+
+    def _session(self, b: _Build) -> hr.ResidentSession:
+        s = self._sessions.get(b.cache_id)
+        if s is not None and s.state is hr.SessionState.OPEN:
+            self.stats["session_reuses"] += 1
+            return s
+        if s is not None:
+            # A dead session must not be silently replaced under the same
+            # identity -- it is dropped and a new one is opened explicitly.
+            self._sessions.pop(b.cache_id, None)
+        s = hr.ResidentSession(self.cfg, b.so_path, self._runner(),
+                               f"qapi_{b.cache_id[:12]}")
+        s.open()
+        self._sessions[b.cache_id] = s
+        self.stats["sessions_opened"] += 1
+        return s
+
+    # -- the call the API makes ----------------------------------------------
+    def __call__(self, act: np.ndarray, handle: api.PackedWeightHandle,
+                 ascale: np.ndarray, decision: rt.RouteDecision) -> torch.Tensor:
+        if decision.selected_path is rt.Path.LEGACY:
+            raise DeviceRunnerError(
+                f"routing did not select a device path: {decision.reason} "
+                f"{list(decision.unsupported_reasons)}")
+        # One build per board path: SLOW is the coordinate-addressed scalar,
+        # FAST_FAKE the HVX nest with a scalar body, FAST the real thing.
+        fast_fake = decision.selected_path is rt.Path.FAST_FAKE
+        hvx = decision.selected_path is rt.Path.FAST
+        mode = decision.mode
+        if mode is None:
+            raise DeviceRunnerError("route decision carries no device mode")
+        m, k = act.shape
+        n = handle.n
+        b = self.build_for(mode, hvx=hvx, fast_fake=fast_fake)
+        sess = self._session(b)
+        rid = "q" + uuid.uuid4().hex[:10]
+        extra = fused.CN_SLOTS * 4 if self.counters else 0
+        out_file = self.io / f"{rid}_out.bin"
+        out_file.unlink(missing_ok=True)
+        inputs = [
+            (_w(self.io / f"{rid}_a.bin", act.tobytes()), act.size),
+            (_w(self.io / f"{rid}_b.bin", handle.blob), len(handle.blob)),
+            (_w(self.io / f"{rid}_s.bin", ascale.astype(np.float32).tobytes()),
+             ascale.size * 4),
+        ]
+        res = sess.invoke(rid, inputs, m * n * 4 + extra, out_file,
+                          mode=mode, M=m, N=n, K=k, timeout=300.0)
+        self.stats["invocations"] += 1
+        if res.rpc_rc != 0:
+            raise DeviceRunnerError(
+                f"device returned kernel status {res.rpc_rc} "
+                f"(mode={mode}, layout={handle.layout_name}, shape M{m} K{k} N{n})")
+        raw = out_file.read_bytes()
+        # copy: frombuffer is read-only and torch warns about undefined
+        # behaviour on non-writable tensors
+        vals = np.frombuffer(raw[: m * n * 4], dtype=np.float32).reshape(
+            m, n).copy()
+        cnt = (np.frombuffer(raw[m * n * 4:], dtype=np.int32).tolist()
+               if extra else None)
+        t = torch.from_numpy(vals)
+        t.helion_route_evidence = {
+            **decision.as_evidence(),
+            "execution": "device",
+            "kernel_build_id": b.build_id,
+            "kernel_cache_id": b.cache_id,
+            "packed_cache_id": handle.cache_id,
+            "session_id": sess.session_id,
+            "rpc_count": 1,
+            "rpc_rc": res.rpc_rc,
+            "counters": dict(zip(fused.CN_NAMES, cnt)) if cnt else None,
+            "fallback_lanes": (cnt[fused.CN_FB] if cnt else None),
+            "partial_ddr_bytes": (cnt[fused.CN_PARTIAL_BYTES] if cnt else None),
+            "invoke_us": hr.invoke_us(res.status),
+            "canary_ok": hr.canary_ok(res.status),
+            "packed": handle.as_evidence(),
+        }
+        return t
+
+    def close(self) -> None:
+        for s in self._sessions.values():
+            try:
+                s.close()
+            except Exception:  # a session already dead is not a new failure
+                pass
+        self._sessions.clear()
+
+    def __enter__(self) -> "HexagonDeviceRunner":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+
+def _w(p: Path, data: bytes) -> Path:
+    p.write_bytes(data)
+    return p

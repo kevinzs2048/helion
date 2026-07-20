@@ -242,13 +242,13 @@ class KernelBuildKey:
             "flags_sha256", "numerics_contract")).encode())[:32]
 
 
-def kernel_build_key(mode: int, *, hvx: bool = True,
+def kernel_build_key(mode: int, *, hvx: bool = True, fast_fake: bool = False,
                      arch: str = rt.SUPPORTED_ARCH) -> KernelBuildKey:
     from .device import abi
     from .device import hexagon_cross as hx
 
     layout = fused.MODE_LAYOUT[mode]
-    src = fused.kernel_c() + fused.adapter_c(mode, hvx=hvx)
+    src = fused.kernel_c() + fused.adapter_c(mode, hvx=hvx, fast_fake=fast_fake)
     return KernelBuildKey(
         abi_version=abi.ABI_VERSION, mode=mode, layout_id=layout, arch=arch,
         source_sha256=_sha(src.encode()),

@@ -128,6 +128,55 @@ int fused_scalar(const unsigned char* act, const void* wp, const float* wscale,
     return HEX_OK;
 }
 
+/* ---- fused FAST_FAKE -------------------------------------------------------
+ * The HVX loop NEST (m, n_tile, d, lane) with a scalar body. It settles the
+ * tile / K-block / accumulator-reset structure at bitwise-zero residual before
+ * any vector instruction exists, so a later divergence is attributable to an
+ * instruction rather than to the iteration order. Per lane the operation
+ * sequence is identical to fused_scalar, so the two must agree bit-for-bit. */
+int fused_fast_fake(const unsigned char* act, const void* wp, const float* wscale,
+                    const float* ascale, float* out, int M, int K, int N,
+                    int is_q4, int* counters) {
+    const int D = K / 256;
+    const int n_tiles = N / 64;
+    for (int i = 0; i < D * N; ++i) {
+        int rc = hepi_scale_ok(wscale[i]);
+        if (rc != HEX_OK) return rc;
+    }
+    for (int m = 0; m < M; ++m) {
+        int rc = hepi_scale_ok(ascale[m]);
+        if (rc != HEX_OK) return rc;
+    }
+    if (counters) for (int i = 0; i < 6; ++i) counters[i] = 0;
+    for (int m = 0; m < M; ++m) {
+        for (int nt = 0; nt < n_tiles; ++nt) {
+            float acc[64];
+            for (int j = 0; j < 64; ++j) acc[j] = 0.0f;
+            for (int d = 0; d < D; ++d) {          /* strictly ascending */
+                int asum = 0;
+                if (is_q4) {
+                    for (int kk = 0; kk < 256; ++kk) asum += act[m * K + d * 256 + kk];
+                }
+                for (int j = 0; j < 64; ++j) {
+                    const int n = nt * 64 + j;
+                    int p = hfu_dot_block(act, wp, K, N, m, d, n, is_q4, asum);
+                    float pf_ = (float)p;
+                    float term = pf_ * wscale[d * N + n];
+                    acc[j] = acc[j] + term;
+                }
+                if (counters) { counters[3] += 64; counters[4] += 64; }
+            }
+            for (int j = 0; j < 64; ++j) {
+                float o = acc[j] * ascale[m];      /* per-row, applied ONCE */
+                if (!hepi_finite(o)) return HEX_KSTAT_NUMERIC_OVERFLOW;
+                out[m * N + nt * 64 + j] = o;
+                if (counters) counters[0]++;
+            }
+        }
+    }
+    return HEX_OK;
+}
+
 /* ---- fused HVX -------------------------------------------------------------
  * State across d is TWO fp32 accumulator vectors for the current 64-column
  * tile. No [M,D,N] array is declared, allocated or written; the only scratch is
@@ -259,13 +308,15 @@ int fused_hvx(const unsigned char* act, const void* wp, const float* wscale,
 """
 
 
-def adapter_c(mode: int, hvx: bool = True, with_counters: bool = False) -> str:
+def adapter_c(mode: int, hvx: bool = True, with_counters: bool = False,
+              fast_fake: bool = False) -> str:
     if mode not in MODE_LAYOUT:
         raise KeyError(f"unknown fused mode {mode}")
     is_q4 = 1 if mode == MODE_Q4_FUSED_U8_F32_V1 else 0
     layout = ("HPK_LAYOUT_HELION_Q4X4X2_KBLOCK_V1" if is_q4
               else "HPK_LAYOUT_HELION_Q8X4X2_KBLOCK_V1")
-    fn = "fused_hvx" if hvx else "fused_scalar"
+    fn = ("fused_fast_fake" if fast_fake
+          else "fused_hvx" if hvx else "fused_scalar")
     extra = CN_SLOTS * 4 if with_counters else 0
     cptr = f"(int*)(void*)(out0 + M * N * 4)" if with_counters else "0"
     return f"""#include "helion_hexagon_abi.h"
