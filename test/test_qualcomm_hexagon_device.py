@@ -50,7 +50,7 @@ if __name__ == "__main__":
 
 
 class TestMarshalAssert(unittest.TestCase):
-    """ABI v1 marshaling assert: wire unit is BYTES for every dtype.
+    """ABI marshaling assert: wire unit is BYTES for every dtype.
 
     The old float-unit pseudo-byte convention is gone; what these cover is the
     pit family that outlived it -- element counts passed where bytes belong,
@@ -154,6 +154,18 @@ class TestAbiVersion(unittest.TestCase):
         with self.assertRaises(DeviceDispatchError) as cm:
             assert_abi_version(abi.ABI_VERSION, abi.ABI_VERSION + 1)
         self.assertEqual(cm.exception.returncode, abi.HEX_ERR_ABI_VERSION)
+
+    def test_error_codes_are_positive(self):
+        """FastRPC remaps a NEGATIVE method return value, so ABI codes must be
+        positive. Measured on v73: -1 came back as 78 and -1001 as 512, i.e.
+        every distinct error arrived as the same opaque number and the host
+        could not tell them apart. Small positive values pass through unchanged
+        (7 -> 7). This guards the fix from being undone."""
+        from helion._compiler.qualcomm.device import abi
+
+        for code, name in abi.ERROR_NAMES.items():
+            self.assertGreater(code, 0, f"{name}: negative codes do not survive FastRPC")
+            self.assertGreaterEqual(code, 1000, f"{name}: reserve <1000 for kernel status")
 
     def test_int4_ceil_rule(self):
         from helion._compiler.qualcomm.device import abi
@@ -324,3 +336,38 @@ def abi_mod():
     from helion._compiler.qualcomm.device import abi
 
     return abi
+
+
+@unittest.skipUnless(
+    os.environ.get("HEXAGON_SDK_ROOT") and os.environ.get("HELION_HEXAGON_NDK"),
+    "needs HEXAGON_SDK_ROOT + HELION_HEXAGON_NDK (ARM64 runner toolchain)",
+)
+class TestRunnerBuild(unittest.TestCase):
+    """M4.2: the fixed ARM64 runner is built once per ABI and is stale-proof."""
+
+    def test_builds_aarch64_and_pins_manifest(self):
+        import tempfile
+        from pathlib import Path
+
+        from helion._compiler.qualcomm.device import hexagon_runner as hr
+
+        w = Path(tempfile.mkdtemp(prefix="helion_m42_"))
+        b = hr.build_runner(w)
+        self.assertIn("AArch64", hr.assert_aarch64_elf(b.path))
+        tc = hr.NdkToolchain.from_env()
+        rec = hr.assert_runner_loadable(w, hr.runner_fingerprint(tc, Path(os.environ["HEXAGON_SDK_ROOT"])))
+        self.assertEqual(rec["abi_version"], abi_mod().ABI_VERSION)
+        # the device has no libc++_shared.so, so the runner must be statically linked
+        self.assertIn("-static-libstdc++", rec["ldflags"])
+
+    def test_missing_ndk_fails_loud(self):
+        from helion._compiler.qualcomm.device.hexagon_cross import CrossCompileError
+        from helion._compiler.qualcomm.device.hexagon_runner import NdkToolchain
+
+        saved = os.environ.pop("HELION_HEXAGON_NDK", None)
+        try:
+            with self.assertRaises(CrossCompileError):
+                NdkToolchain.from_env()
+        finally:
+            if saved is not None:
+                os.environ["HELION_HEXAGON_NDK"] = saved

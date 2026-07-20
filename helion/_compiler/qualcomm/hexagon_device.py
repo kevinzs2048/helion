@@ -27,12 +27,18 @@ class DeviceDispatchError(exc.BackendUnsupported):
     """A deployment-layer step failed loud (build / deploy / dispatch / readback)."""
 
     def __init__(self, step: str, returncode: int, detail: str) -> None:
+        # Keep enough detail to diagnose: the deployment layer's whole job is
+        # to report its OWN failure, and a truncated message (200 chars used to
+        # cut off exactly the linker/loader line that named the cause) pushes the
+        # diagnosis back onto the numerical anchor -- the thing this class exists
+        # to protect. `detail` keeps the untruncated text for callers.
         super().__init__(
             "qualcomm",
-            f"device dispatch [{step}] failed rc={returncode}: {detail[:200]}",
+            f"device dispatch [{step}] failed rc={returncode}: {detail[:2000]}",
         )
         self.step = step
         self.returncode = returncode
+        self.detail = detail
 
 
 class SessionInvalidatedError(DeviceDispatchError):

@@ -1,4 +1,4 @@
-"""Helion Hexagon wire ABI v1 -- single source of truth for host AND skel.
+"""Helion Hexagon wire ABI (v2) -- single source of truth for host AND skel.
 
 The IDL (``helion_hexagon.idl``) fixes the transport signature; this module
 fixes everything the signature does not express: the version handshake, the
@@ -20,7 +20,7 @@ from dataclasses import dataclass
 # Bump ONLY when the wire signature or these contracts change; qaic reruns then,
 # and the skel wrapper is regenerated. A host/skel mismatch fails before any
 # kernel work runs (the skel wrapper checks this first).
-ABI_VERSION = 1
+ABI_VERSION = 2
 
 # --- buffer arity ------------------------------------------------------------
 # Fixed 3-in / 1-out (tech-lead decision):
@@ -34,14 +34,18 @@ ABI_NUM_INPUTS = 3
 ABI_NUM_OUTPUTS = 1
 
 # --- deployment-layer error codes (skel -> host) -----------------------------
-# Negative so they never collide with a kernel's own non-negative status. Each
-# one names a failure the numerical anchor must NEVER be the first to notice.
+# POSITIVE, and >= 1000 by convention. v1 used negative codes and they did not
+# survive the wire: FastRPC remaps a negative method return value (measured on
+# v73: -1 -> 78, -1001 -> 512), so every distinct ABI error arrived as the same
+# opaque 512 and the host could not tell them apart. Small positive values pass
+# through unchanged (measured: 7 -> 7), so the codes are positive now. A kernel's
+# own status must therefore stay below 1000.
 HEX_OK = 0
-HEX_ERR_ABI_VERSION = -1001  # host/skel ABI skew
-HEX_ERR_OUT_TOO_SHORT = -1002  # out0Len < what the kernel writes
-HEX_ERR_BAD_MODE = -1003  # unknown mode selector
-HEX_ERR_IN_TOO_SHORT = -1004  # an input shorter than the declared shape needs
-HEX_ERR_NULL_USED_BUF = -1005  # a buffer with logical len > 0 arrived NULL
+HEX_ERR_ABI_VERSION = 1001  # host/skel ABI skew
+HEX_ERR_OUT_TOO_SHORT = 1002  # out0Len < what the kernel writes
+HEX_ERR_BAD_MODE = 1003  # unknown mode selector
+HEX_ERR_IN_TOO_SHORT = 1004  # an input shorter than the declared shape needs
+HEX_ERR_NULL_USED_BUF = 1005  # a buffer with logical len > 0 arrived NULL
 
 ERROR_NAMES = {
     HEX_ERR_ABI_VERSION: "ABI version mismatch (host vs skel)",
@@ -133,7 +137,7 @@ def render_c_header() -> str:
 
 @dataclass(frozen=True)
 class MarshalSpec:
-    """One dispatch buffer's declared marshaling contract (ABI v1, bytes).
+    """One dispatch buffer's declared marshaling contract (bytes).
 
     ``numel`` and ``dtype`` describe the logical tensor; ``wire_bytes`` is what
     is actually handed to the transport. Declaring all three lets the assert
