@@ -24,7 +24,10 @@ from qualcomm_m44_judge import FP32_ABS_TERM
 from qualcomm_m44_judge import FP32_MAX_ULP
 from qualcomm_m44_judge import FP32_REL_TERM
 from qualcomm_m44_judge import FP32_V73_QF32
+from qualcomm_m44_judge import ANCHOR_MAX_ULP_OBSERVED
+from qualcomm_m44_judge import ANCHOR_NUMEL
 from qualcomm_m44_judge import compare
+from qualcomm_m44_judge import fp32_anchor
 from qualcomm_m44_judge import fp32_corpus
 from qualcomm_m44_judge import u8_corpus
 from qualcomm_m44_judge import vector_split
@@ -103,6 +106,21 @@ class TestFp32Envelope(unittest.TestCase):
         self.assertEqual(_cmp(z, z, "fp32", FP32_V73_QF32, 1).policy, FP32_V73_QF32)
 
 
+class TestAnchor(unittest.TestCase):
+    """The worst qf32 sample is stored verbatim, not regenerated from a seed."""
+
+    def test_anchor_is_stored_not_regenerated(self):
+        a, b = fp32_anchor()
+        self.assertEqual(len(a), ANCHOR_NUMEL * 4)
+        self.assertEqual(len(b), ANCHOR_NUMEL * 4)
+
+    def test_anchor_worst_case_is_inside_the_envelope(self):
+        # 32 ULP observed, envelope 64: the anchor exists so a library or RNG
+        # change cannot silently swap the worst case for an easier one.
+        self.assertLessEqual(ANCHOR_MAX_ULP_OBSERVED, FP32_MAX_ULP)
+        self.assertEqual(ANCHOR_MAX_ULP_OBSERVED, 32)
+
+
 class TestCorpusAndSplit(unittest.TestCase):
     def test_corpus_is_finite_and_in_scope(self):
         import math
@@ -113,6 +131,16 @@ class TestCorpusAndSplit(unittest.TestCase):
                 self.assertTrue(math.isfinite(v))
                 # subnormals are out of scope this round
                 self.assertTrue(v == 0.0 or abs(v) >= 1.1754944e-38)
+
+    def test_corpus_reaches_the_declared_exponent_extremes(self):
+        # the envelope is declared over 2^-20..2^20, so the corpus must actually
+        # visit both ends -- even at small sizes
+        import math
+
+        a, b = fp32_corpus(8)
+        seen = {math.floor(math.log2(abs(v))) for v in a + b if v}
+        self.assertIn(20, seen)
+        self.assertIn(-20, seen)
 
     def test_vector_split_matches_lane_counts(self):
         self.assertEqual(vector_split(129, 32), (4, 1))

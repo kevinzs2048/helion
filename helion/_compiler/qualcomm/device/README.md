@@ -1,0 +1,29 @@
+# Hexagon device layer
+
+Everything that turns generated C into something a Hexagon DSP actually runs,
+and everything that must be true for the result to be trustworthy.
+
+| file | role |
+|---|---|
+| `helion_hexagon.idl` | the wire ABI. Fixed and generic: qaic runs **once per ABI version**, never per JIT kernel. |
+| `abi.py` | single source of truth for host *and* skel: version, arity, dtype length rules, error codes. Renders `helion_hexagon_abi.h`. |
+| `helion_hexagon_{h,_skel.c,_stub.c}` | qaic products. Regenerate only when the IDL changes. |
+| `skel_wrapper.c` | fixed DSP-side wrapper: version handshake, buffer sanity, then delegate to the per-kernel adapter. |
+| `hexagon_cross.py` | Hexagon cross-compile + build manifest + the three stale-artifact gates. |
+| `runner.cpp` / `hexagon_runner.py` | fixed ARM64 runner and its build/deploy/invoke orchestration. |
+| **`NUMERICS.md`** | **which paths are bit-exact and which are not, and why.** Read this before treating a non-bit-exact fp32 result as a regression. |
+
+## Two things worth knowing before debugging anything here
+
+**fp32 vector add on v73 is not bit-identical to scalar.** This is an ISA
+limitation, not a bug: v73 has no IEEE fp32 vector add, so the only path goes
+through a `qf32` intermediate that carries fewer mantissa bits. Integer paths
+(and therefore int8/int4) stay bit-exact. The measurement, the disassembly that
+proves it, and the fixed envelope that bounds it are all in
+[`NUMERICS.md`](NUMERICS.md).
+
+**A build that did not run leaves the previous artifact behind.** Three gates
+close that: the target is deleted before compiling, the object must post-date
+its sources, and the manifest fingerprint must match before anything is loaded
+or deployed. The remote directory is `remote_dir/build_id/run_id` for the same
+reason -- a rerun must never land among another run's files.

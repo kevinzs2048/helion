@@ -336,26 +336,54 @@ def compare(
 def fp32_corpus(numel: int) -> tuple[list[float], list[float]]:
     """Deterministic fp32 inputs spanning the declared scope.
 
-    Covers signs, near-cancellation, several exponent decades from about 2^-20
-    to 2^20, and results that land close to zero while staying normal. NaN, Inf
-    and subnormals are OUT of scope this round.
+    The exponent walks with a stride coprime to the sweep length, so even the
+    smallest sizes visit the whole 2^-20..2^20 range instead of only its low
+    end (a plain ``i // 8`` bucket would need 328 elements to finish one lap).
+    The first eight slots are pinned to the extremes and their neighbouring
+    representable values, so 2^+-20 is exercised even at n=8.
+
+    Covers: signs, near-cancellation, the full declared exponent sweep, extreme
+    cross-exponent adds where the smaller operand vanishes entirely, and results
+    landing close to zero while staying normal. NaN, Inf and subnormals are OUT
+    of scope this round.
     """
+    import math
+
+    big = float(2**20)
+    small = float(2**-20)
+    # pinned extremes: the value itself and its nearest representable neighbours
+    pinned: list[tuple[float, float]] = [
+        (big, big),
+        (-big, math.nextafter(big, math.inf)),
+        (small, small),
+        (-small, math.nextafter(small, 0.0)),
+        (big, small),  # extreme cross-exponent: small vanishes into big
+        (-big, math.nextafter(-big, 0.0)),  # near-total cancellation at 2^20
+        (small, math.nextafter(-small, 0.0)),  # near-total cancellation at 2^-20
+        (math.nextafter(big, 0.0), -big),
+    ]
     a: list[float] = []
     b: list[float] = []
     for i in range(numel):
-        k = i % 8
-        e = float(2 ** (((i // 8) % 21) - 10))  # 2^-10 .. 2^10 per operand
-        if k == 0:  # plain positive
+        if i < len(pinned):
+            x, y = pinned[i]
+            a.append(x)
+            b.append(y)
+            continue
+        j = i - len(pinned)
+        e = float(2 ** (((j * 13) % 41) - 20))  # stride 13 is coprime to 41
+        k = j % 8
+        if k == 0:
             x, y = 1.25 * e, 2.5 * e
-        elif k == 1:  # plain negative
+        elif k == 1:
             x, y = -3.75 * e, -0.5 * e
-        elif k == 2:  # mixed sign
+        elif k == 2:
             x, y = 7.5 * e, -1.25 * e
-        elif k == 3:  # near cancellation (result close to 0, still normal)
+        elif k == 3:  # near cancellation, result close to 0 but still normal
             x, y = 1.0000001 * e, -1.0 * e
-        elif k == 4:  # wide exponent gap: small vanishes into large
+        elif k == 4:  # wide exponent gap within the sweep
             x, y = 1048576.0 * e, 9.5367431640625e-07 * e
-        elif k == 5:  # equal magnitudes, exact doubling
+        elif k == 5:
             x, y = 3.0 * e, 3.0 * e
         elif k == 6:  # odd mantissas, rounding-sensitive
             x, y = 1.3333333 * e, 2.6666667 * e
@@ -364,6 +392,48 @@ def fp32_corpus(numel: int) -> tuple[list[float], list[float]]:
         a.append(x)
         b.append(y)
     return a, b
+
+
+# --- permanent regression anchor ---------------------------------------------
+# The exact 128-element fp32 input pair that produced the WORST qf32 divergence
+# observed so far: 64/128 lanes differing, ULP set {0,1,2,4,8,32}, max 32 ULP,
+# max relative 2.747e-06. It is stored verbatim rather than regenerated from a
+# seed, so no RNG or library version change can silently replace the worst case
+# with an easier one. If this ever exceeds the envelope, that is a finding --
+# not a reason to widen the envelope.
+ANCHOR_NUMEL = 128
+ANCHOR_MAX_ULP_OBSERVED = 32
+_ANCHOR_IN0_B64 = (
+    "5cURv/BAwj/xWSo+LBvjvood4z/gtPw+28pRv08NpT+D7QhApHvcvwqc0z/wMoG/x5P4Pwlx"
+    "Wz+Rxwa+7HeBv+caDL6Xog+/j4+APa7WlD7C/JY+WnYzvWGQib7LiOK+GF71vutERj9jvM8/"
+    "K3R8v5VdDD7ZWpW/vgdYv2WQqL9n9Q4/ZcGSv/uiSj4HeJq/ANQKv+ZAAj9viUQ//2UPv1g3"
+    "AT68R4Y/nyMkv+wehz8SixI//CWjP3GrZz86kRU+inqvPPjnHz/3Oi/AvUMQv35cij7yJm0/"
+    "fk6ZPfIwUz9JtHU/Xpivv3qhfz+kWRi+T8Bhv3Vqmj/TQRc/yDQ0v/U4xj+GHoc8g+ZeQGn6"
+    "cz8ucRK/iZZUP8CEyb8j5iM/F5vtPAoPjT/HBXI/WTIKwL1TFb/OF+c+Dn9WPnY8rb2/tgq/"
+    "gRYgP62/2753zPg+wJBlPThDSb/j/04/M3CavjdK1D42ePK9NDXDPyIMkr4iq4I+/8rHP4u0"
+    "M7+FZNa/fEAJP9kdiT+HZeO/SB7vPgJFGL4k3AM/QizUvnhHRj/DsWU9dmdiPl/K+70GTRU+"
+    "57GaPyhV3r+GvZA+sAapP6nLC0CJVvG9OM/avn3pnj6cl2q+ovXOvib4Tr2QyW+/Hyk6PTsd"
+    "wr158aQ/LzYIP5VyK79pBpe/XSRIQMe4R74="
+)
+_ANCHOR_IN1_B64 = (
+    "DvGkvwXTmb+kj6m+OJIBvzhqmb/hQP6/E6uuP6Iosj+qc0o+HkuevqShfj+eAO8+xa2fv507"
+    "Ar9Aadc/aafdPw6et79aix2/DsQBwB0q379GmxA+hzl4P7l15j7MfWu/1eFBv8ZP/L9uycq/"
+    "HwL4Pmae4D//dp4/g+rsP6P+k76tLPc/qWRGP2R/9D1XBLq+u1cUvv2hxz+HpLA+CnZQP+fX"
+    "07+Rqc8+n1fZvoSRHb1kZsQ/DjEqvj8MJD/oB4W+P3/+v1BkYz+R1JK/jNIUv8wZUL/Jk6m/"
+    "hv/9PLqfUT91Qnu/lJKZvyHqvD+EHqK/JZwFwEXFvL5ouZw8Gf/dvWHhJj9GsJM/90bHPRFj"
+    "Yj8GHqu/7IquP0ZYAD8pnqg/MMDVPjyXIb8jKlm/BNiLv7Y7rr8U4ZI8cJ0kP+6Qxz6xS+I/"
+    "tERCv8qj5L9hCiQ9nX/4PRO4Lj/p26O/pSjmu5Df+z0KTzLAeCMMv5JMVz/nHiY/VSGqPeaQ"
+    "FMDLI0o+D0kmPuVqp792R867Z028P7TXZj8fB2c/yy6Fv6EEUT+6am4/qP2JPw8k5j4BNC7A"
+    "FRW+PXOUzr9Aaka7PXPkP9WcGz9N+2+/QaxRP/omzb4d9xU/G6gmPyGnpb/JMxE/Prs2v4tI"
+    "CD/RjN6+cUY0v4ieQD+HNYu/AnGCv43gmL8="
+)
+
+
+def fp32_anchor() -> tuple[bytes, bytes]:
+    """The stored worst-case qf32 input pair (raw little-endian fp32 bytes)."""
+    import base64 as _b64
+
+    return _b64.b64decode(_ANCHOR_IN0_B64), _b64.b64decode(_ANCHOR_IN1_B64)
 
 
 def u8_corpus(n: int) -> tuple[bytes, bytes]:
