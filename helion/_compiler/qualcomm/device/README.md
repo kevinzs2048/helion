@@ -15,6 +15,22 @@ and everything that must be true for the result to be trustworthy.
 | `helion_pack_format.h` | generated C view of the packed-weight blob header (drift-tested against `pack_format.py`). |
 | **[`../PACK_FORMAT.md`](../PACK_FORMAT.md)** | **the packed-weight layout contract.** Read this before comparing packed bytes against another repo's. |
 
+## Which entry reaches which kernel
+
+| entry | path |
+|---|---|
+| graph `mm(uint8, int8)` / `addmm` | **legacy only** |
+| `quantized_api.hexagon_quantized_matmul` | **fused Hexagon path** |
+
+The graph path is not wired to the fused kernels and must not be described as
+though it were. The M5-F1.0 audit found the matched subgraph carries no scale of
+either kind -- no activation scale, no weight scale, and no packer call anywhere
+in the production chain -- so it cannot express what the fused kernel needs.
+Supplying one would mean fabricating a number the caller never gave. The explicit
+API is therefore the only supported entry, and it takes the activation scale as a
+required argument. Extending the graph matcher to recognise a dequant pattern is
+a separate project.
+
 ## Two things worth knowing before debugging anything here
 
 **fp32 vector add on v73 is not bit-identical to scalar.** This is an ISA
