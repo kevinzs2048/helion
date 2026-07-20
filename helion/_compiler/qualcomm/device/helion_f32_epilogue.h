@@ -6,6 +6,8 @@
 
 #define HELION_MODE_Q8_PARTIAL_EPILOGUE_F32_V1 12
 #define HELION_MODE_Q4_PARTIAL_EPILOGUE_F32_V1 13
+#define HELION_MODE_Q8_PARTIAL_EPILOGUE_F32_HVX_V1 14
+#define HELION_MODE_Q4_PARTIAL_EPILOGUE_F32_HVX_V1 15
 
 #define HEX_KSTAT_SCALE_NOT_FINITE     240   /* a scale is NaN or infinite */
 #define HEX_KSTAT_SCALE_NEGATIVE       241   /* a scale is negative or -0.0 (+0.0 is legal) */

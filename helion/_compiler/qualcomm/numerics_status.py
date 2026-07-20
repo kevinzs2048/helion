@@ -32,6 +32,12 @@ SCALAR_IEEE_VALIDATED = "scalar_ieee_validated"
 # been derived. Usable, measurable, not production-ready.
 QF32_EPILOGUE_UNVALIDATED = "qf32_epilogue_unvalidated"
 
+# The qf32 vector epilogue, measured against the scalar IEEE gold and found
+# inside the V73_QF32_EPILOGUE envelope, WITH the subnormal / non-finite domain
+# routed to scalar. Architecture-specific by construction: the envelope rests on
+# v73's qf32 behaviour and does not transfer to another ISA.
+QF32_EPILOGUE_VALIDATED_V73 = "qf32_epilogue_validated_v73"
+
 # Integer-only paths: no rounding exists, so there is nothing to validate.
 INTEGER_EXACT = "integer_exact"
 
@@ -40,6 +46,7 @@ UNKNOWN = "unknown"
 
 ALL_STATUSES = (
     SCALAR_IEEE_VALIDATED,
+    QF32_EPILOGUE_VALIDATED_V73,
     QF32_EPILOGUE_UNVALIDATED,
     INTEGER_EXACT,
     UNKNOWN,
@@ -48,7 +55,9 @@ ALL_STATUSES = (
 # The ONLY statuses a production-ready check may accept. Kept as an explicit
 # allow-list rather than a deny-list: a status added later is not production
 # ready until someone says so.
-PRODUCTION_READY_STATUSES = frozenset({SCALAR_IEEE_VALIDATED, INTEGER_EXACT})
+PRODUCTION_READY_STATUSES = frozenset(
+    {SCALAR_IEEE_VALIDATED, QF32_EPILOGUE_VALIDATED_V73, INTEGER_EXACT}
+)
 
 STATUS_REASONS = {
     SCALAR_IEEE_VALIDATED: (
@@ -57,6 +66,11 @@ STATUS_REASONS = {
     QF32_EPILOGUE_UNVALIDATED: (
         "qf32 intermediates; the tolerance entry was derived for scalar IEEE "
         "(u=2^-24) and explicitly requires re-derivation for qf32 (u=2^-13)"
+    ),
+    QF32_EPILOGUE_VALIDATED_V73: (
+        "inside the V73_QF32_EPILOGUE envelope on v73, with the subnormal "
+        "and non-finite domain routed to the scalar path; NOT transferable "
+        "to another architecture"
     ),
     INTEGER_EXACT: "integer arithmetic; no rounding to model",
     UNKNOWN: "no evidence recorded",

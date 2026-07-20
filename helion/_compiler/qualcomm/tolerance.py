@@ -236,6 +236,53 @@ HVX_INSTRUCTION_U: dict[str, InstrError] = {
 # replays). The abstract-contract-redefinition problem is thus DOWNGRADED to a
 # measured account -- the debt now has a repayment path.
 
+    # v73 QF32 EPILOGUE -- a NEW entry, added alongside the scalar IEEE one rather
+    # than replacing it. The two describe DIFFERENT arithmetic and both are live:
+    # the scalar epilogue is bit-judged, the vector one is envelope-judged.
+    #
+    # Why this exists: the dequant entry below derives its envelope assuming the
+    # inter-block sum runs on scalar IEEE (u=2^-24) and says to re-evaluate "if
+    # it moves to qf32 (2^-13)". The committed HVX epilogue was ALREADY doing the
+    # sum in qf32, so that entry never applied to it (M5-D0). This is the
+    # re-derivation, and it is stated per-element and absolutely:
+    #
+    #   u_q = 2^-13 (SPECIFICATION, deliberately conservative: M5-D2.0 measured
+    #                the qf32 add at ~2^-19 and the multiply at ~2^-23)
+    #   gamma(k) = k*u_q / (1 - k*u_q)
+    #   S[m,n]   = SUM_d |float32(partial[m,d,n]) * wscale[d,n]|
+    #   B[m,n]   = 2*gamma(2D+2)*|ascale[m]|*S[m,n] + 2*ulp32(scalar_ref[m,n])
+    #   accept iff |hvx - scalar| <= B
+    #
+    # The bound is built from the sum of ABSOLUTE term magnitudes, not from the
+    # result: under cancellation the result is near zero while the terms are not,
+    # and a relative criterion would call an ordinary rounding catastrophic. The
+    # 2*ulp32 term keeps B meaningful where S is tiny. 2D+2 counts the roundings
+    # (a multiply and an add per K-block, the final scale multiply, the narrowing);
+    # the leading 2 is the safety factor and is FIXED -- it may not be raised
+    # after looking at a measurement.
+    #
+    # DOMAIN. Not every input is in scope, and the excluded ones are routed to
+    # the scalar path rather than covered by a wider bound:
+    #   * subnormal scales, or a subnormal accumulator / final product -- M5-D2.0
+    #     measured the qf32 MULTIPLY at rel 2^-2 there (the add is fine at
+    #     2^-23), so those lanes are recomputed in the D1 scalar order and are
+    #     bit-identical to it by construction;
+    #   * non-finite values -- refused up front by the scale contract (240/241)
+    #     and by the non-finite-output status (242).
+    # Implementation: qf32_envelope.py. Status gate: numerics_status.py.
+    "V73_QF32_EPILOGUE": InstrError(
+        rounding=2.0**-13,
+        margin=2.0,
+        note="v73 qf32 vector epilogue (no IEEE fp32 vector mul/add on this "
+        "ISA). Per-element ABSOLUTE envelope B = 2*gamma(2D+2,2^-13)*|ascale|*"
+        "SUM_d|partial*wscale| + 2*ulp32(scalar_ref); judged against the SCALAR "
+        "IEEE epilogue, which is itself bit-judged (M5-D1). HANGS ON: u_q=2^-13 "
+        "as a specification (measured better: add ~2^-19, mul ~2^-23, M5-D2.0), "
+        "the frozen operation order (ascending d, activation scale applied once "
+        "after the sum), -ffp-contract=off, and the subnormal/non-finite domain "
+        "being EXCLUDED and routed to scalar. Does NOT supersede the scalar IEEE "
+        "entry; both paths exist and are judged differently.",
+    ),
     "HEXKL_MATMUL_Q4": InstrError(
         rounding=FP32_UNIT_ROUNDOFF,
         margin=1.0,
