@@ -1,0 +1,43 @@
+/* Helion Hexagon JIT wire ABI -- version 1.
+ *
+ * FIXED, GENERIC ABI (tech-lead decision A): qaic runs ONCE per ABI version,
+ * never per JIT kernel. Each JIT kernel only does
+ *     generate kernel C -> Hexagon compile -> link with the fixed skel wrapper.
+ * Designing or regenerating an IDL per kernel is forbidden.
+ *
+ * Buffers are `sequence<octet>` -- the wire unit is BYTES, natively, because
+ * this backend must carry int4 / int8 / fp16 / fp32 alike. The prototype's
+ * `sequence<float>` + "pass bytes, divide by 4" convention is deliberately NOT
+ * carried over: it is a pseudo-byte convention that only works for 4-byte
+ * dtypes and has repeatedly produced silent zero-length outputs.
+ *
+ * Arity is fixed 3-in / 1-out:
+ *     add      -> in0, in1
+ *     RMSNorm  -> in0 (x), in1 (weight)
+ *     matmul   -> in0 (activation), in1 (packed weight)
+ *     in2      -> bias / residual / future metadata headroom
+ * An UNUSED input has logical length 0 (the wrapper may pass an aligned dummy
+ * pointer if the transport rejects null, but the logical byte count stays 0).
+ *
+ * Scalars are EXPLICIT. `eps` no longer secretly carries a mode: the prototype
+ * rode a `md` dispatch code on the float `eps` argument, which made one IDL
+ * serve a hundred kernels at the cost of an undocumented overload. ABI v1
+ * separates them -- `abi_version` is checked before any kernel work runs, so a
+ * host/skel version skew fails at the call boundary instead of producing
+ * garbage.
+ */
+
+#include "AEEStdDef.idl"
+#include "remote.idl"
+
+interface helion_hexagon : remote_handle64 {
+
+   long run(in long abi_version,
+            in long mode,
+            in long M, in long N, in long K,
+            in float eps,
+            in sequence<octet> in0,
+            in sequence<octet> in1,
+            in sequence<octet> in2,
+            rout sequence<octet> out0);
+};

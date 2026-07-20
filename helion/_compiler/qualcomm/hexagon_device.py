@@ -19,6 +19,8 @@ import subprocess
 from dataclasses import dataclass
 
 from ... import exc
+from .device import abi
+from .device.abi import MarshalSpec as MarshalSpec  # re-export: ABI v1 owns it
 
 
 class DeviceDispatchError(exc.BackendUnsupported):
@@ -86,53 +88,64 @@ class DeviceConfig:
         )
 
 
-@dataclass(frozen=True)
-class MarshalSpec:
-    """One dispatch buffer's declared marshaling contract.
+def assert_abi_version(host_version: int, skel_version: int) -> None:
+    """Fail loud BEFORE dispatch if host and skel disagree on the wire ABI.
 
-    ``float_units`` is the length passed to the remote call (the transport
-    marshals in float units, NOT bytes -- the recurring pit). ``kernel_bytes``
-    is what the kernel actually reads/writes. ``writes`` marks an output buffer.
+    A version skew is the one failure that can make every downstream check pass
+    while the bytes mean something else entirely, so it is checked at the call
+    boundary rather than inferred from wrong numbers later.
     """
-
-    name: str
-    float_units: int
-    kernel_bytes: int
-    writes: bool
+    if host_version != skel_version:
+        raise DeviceDispatchError(
+            "abi",
+            abi.HEX_ERR_ABI_VERSION,
+            f"ABI version mismatch: host={host_version} skel={skel_version}; "
+            "rebuild the skel (qaic + wrapper) for this ABI version",
+        )
 
 
 def assert_marshaling(specs: list[MarshalSpec]) -> None:
-    """Fail loud at the CALL SITE if any buffer's marshaled length disagrees
-    with what the kernel reads/writes.
+    """Fail loud at the CALL SITE if a buffer's wire length disagrees with the
+    dtype/shape it claims to carry.
 
-    This closes -- structurally, at the marshaling layer -- the pit that has
-    recurred N times: a length passed in the wrong unit (the transport marshals
-    floats, kernels count bytes) or an output length left at 0 (so the kernel's
-    write is never copied back, silently producing zeros). Both are marshaling-
-    layer bugs; catching them here keeps the numerical anchor reserved for actual
-    numerical wrongness, not deployment-layer failure leaking downstream. Run in
-    BOTH verify and production -- it is correctness, not a debug aid.
+    ABI v1 marshals in BYTES for every dtype, so the old "float units" pit is
+    gone by construction. What remains -- and what this closes -- is the family
+    it belonged to: a length that is element-counted for a multi-byte dtype, an
+    int4 length that forgot two nibbles share a byte, or an output length left
+    at 0 so the kernel's write is never copied back (silent zeros). All are
+    marshaling-layer bugs; catching them here keeps the numerical anchor
+    reserved for actual numerical wrongness. Run in BOTH verify and production
+    -- it is correctness, not a debug aid.
     """
     for s in specs:
-        if s.kernel_bytes % 4 != 0:
+        if s.dtype not in abi.DTYPE_BITS:
             raise DeviceDispatchError(
-                "marshal",
-                0,
-                f"{s.name}: kernel_bytes={s.kernel_bytes} not a multiple of 4 "
-                "(float marshaling unit); the byte<->float conversion is unsound",
+                "marshal", 0, f"{s.name}: unknown ABI dtype {s.dtype!r}"
             )
-        expected_units = s.kernel_bytes // 4
-        if s.float_units != expected_units:
+        multiple = abi.DTYPE_BYTE_MULTIPLE[s.dtype]
+        if s.wire_bytes % multiple != 0:
             raise DeviceDispatchError(
                 "marshal",
                 0,
-                f"{s.name}: marshaled float_units={s.float_units} != "
-                f"{expected_units} (= kernel_bytes {s.kernel_bytes} / 4). A "
-                + (
-                    "0-length output is never copied back -> silent zeros"
-                    if s.writes and s.float_units == 0
+                f"{s.name}: wire_bytes={s.wire_bytes} is not a multiple of "
+                f"{multiple} required by dtype {s.dtype}",
+            )
+        expected = abi.wire_bytes_for(s.dtype, s.numel)
+        if s.wire_bytes != expected:
+            hint = (
+                "a 0-length output is never copied back -> silent zeros"
+                if s.writes and s.wire_bytes == 0 and s.numel > 0
+                else (
+                    "looks like an ELEMENT count was passed where BYTES belong"
+                    if s.wire_bytes == s.numel and expected != s.numel
                     else "the kernel reads/writes past the marshaled region"
-                ),
+                )
+            )
+            raise DeviceDispatchError(
+                "marshal",
+                0,
+                f"{s.name}: wire_bytes={s.wire_bytes} != {expected} "
+                f"(= {s.numel} x {s.dtype}); {hint}",
             )
 
 

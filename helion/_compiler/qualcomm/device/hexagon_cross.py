@@ -1,0 +1,251 @@
+"""Hexagon cross-compilation for JIT kernels (M4.1).
+
+This is a real cross backend: it invokes the Hexagon toolchain and produces a
+DSP6 shared object. It NEVER silently falls back to the host ``g++`` -- a host
+build and a device build differ in overflow, shift, alignment and aliasing
+behaviour, so a silent fallback would let a host-only result masquerade as a
+board result. A missing toolchain fails loud.
+
+Two structural guards, both learned the hard way:
+
+* **Stale artifacts.** A build that did not actually run leaves the previous
+  ``.so`` in place, and every downstream number then describes yesterday's code.
+  Three gates close it: the target is deleted before the compile, its mtime must
+  post-date every source, and the recorded fingerprint must match what the
+  loader expects.
+* **Fingerprint, not timestamp alone.** The manifest pins the generated C, the
+  ABI version, the compiler and its version, the ISA/HVX flags and the fixed
+  wrapper. Any of those changing while the ``.so`` stays put is exactly the
+  case a timestamp cannot see.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+from dataclasses import dataclass
+from dataclasses import field
+from pathlib import Path
+
+from .... import exc
+from . import abi
+
+# ISA / codegen flags. v73 + 128-byte HVX matches the board this backend
+# targets; ``-ffp-contract=off`` keeps the compiler from fusing multiply-add
+# (which would make a "bit-exact vs slow path" comparison fail for reasons that
+# have nothing to do with the kernel).
+DSP_ARCH_DEFAULT = "v73"
+HVX_LENGTH = "128B"
+CODEGEN_FLAGS = ("-mhvx", f"-mhvx-length={HVX_LENGTH}", "-O2", "-ffp-contract=off")
+MANIFEST_NAME = "build_manifest.json"
+SKEL_SO_NAME = "libhelion_hexagon_skel.so"  # fixed: the qaic URI names this file
+
+
+class CrossCompileError(exc.BackendUnsupported):
+    """The Hexagon toolchain step failed, or refused to run at all."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__("qualcomm", f"hexagon cross-compile: {detail}")
+
+
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@dataclass(frozen=True)
+class CrossToolchain:
+    """Resolved Hexagon toolchain + the ISA it targets."""
+
+    sdk_root: Path
+    clang: Path
+    version: str
+    dsp_arch: str
+
+    @classmethod
+    def from_env(cls, dsp_arch: str | None = None) -> "CrossToolchain":
+        """Resolve from ``HEXAGON_SDK_ROOT``; absent toolchain fails loud."""
+        root = os.environ.get("HEXAGON_SDK_ROOT")
+        if not root:
+            raise CrossCompileError(
+                "HEXAGON_SDK_ROOT is not set; the cross backend does not fall "
+                "back to the host compiler (a host build is not a board result)"
+            )
+        sdk = Path(root)
+        candidates = sorted((sdk / "tools" / "HEXAGON_Tools").glob("*/Tools/bin/hexagon-clang"))
+        if not candidates:
+            raise CrossCompileError(f"no hexagon-clang under {sdk}/tools/HEXAGON_Tools")
+        clang = candidates[-1]
+        out = subprocess.run(
+            [str(clang), "--version"], capture_output=True, text=True, check=True
+        ).stdout
+        return cls(
+            sdk_root=sdk,
+            clang=clang,
+            version=out.splitlines()[0].strip(),
+            dsp_arch=dsp_arch or os.environ.get("HELION_HEXAGON_DSP_ARCH", DSP_ARCH_DEFAULT),
+        )
+
+    def include_flags(self, device_dir: Path) -> list[str]:
+        return [
+            f"-I{self.sdk_root}/incs",
+            f"-I{self.sdk_root}/incs/stddef",
+            f"-I{self.sdk_root}/ipc/fastrpc/incs",
+            f"-I{device_dir}",
+        ]
+
+
+@dataclass(frozen=True)
+class BuildResult:
+    """A built skel plus the fingerprint that says what it actually contains."""
+
+    so_path: Path
+    manifest_path: Path
+    fingerprint: dict[str, object] = field(default_factory=dict)
+
+    @property
+    def build_id(self) -> str:
+        """Stable hash of the fingerprint -- names the remote dir, so a run can
+        never land in a directory holding another build's leftovers."""
+        return hashlib.sha256(
+            json.dumps(self.fingerprint, sort_keys=True).encode()
+        ).hexdigest()[:16]
+
+
+def device_dir() -> Path:
+    return Path(__file__).parent
+
+
+def build_fingerprint(
+    kernel_c: str, adapter_c: str, toolchain: CrossToolchain
+) -> dict[str, object]:
+    """Everything whose change must invalidate a built ``.so``."""
+    d = device_dir()
+    return {
+        "abi_version": abi.ABI_VERSION,
+        "kernel_c_sha256": _sha256_text(kernel_c),
+        "adapter_c_sha256": _sha256_text(adapter_c),
+        "wrapper_sha256": _sha256_file(d / "skel_wrapper.c"),
+        "skel_sha256": _sha256_file(d / "helion_hexagon_skel.c"),
+        "abi_header_sha256": _sha256_file(d / "helion_hexagon_abi.h"),
+        "compiler": str(toolchain.clang),
+        "compiler_version": toolchain.version,
+        "dsp_arch": toolchain.dsp_arch,
+        "codegen_flags": list(CODEGEN_FLAGS),
+    }
+
+
+def cross_compile_skel(
+    kernel_c: str,
+    adapter_c: str,
+    workdir: Path,
+    toolchain: CrossToolchain | None = None,
+) -> BuildResult:
+    """Compile kernel + adapter + fixed wrapper + qaic skel into a DSP6 ``.so``."""
+    tc = toolchain or CrossToolchain.from_env()
+    d = device_dir()
+    workdir.mkdir(parents=True, exist_ok=True)
+    kernel_path = workdir / "kernel.c"
+    adapter_path = workdir / "adapter.c"
+    kernel_path.write_text(kernel_c)
+    adapter_path.write_text(adapter_c)
+    so = workdir / SKEL_SO_NAME
+    manifest = workdir / MANIFEST_NAME
+
+    # STALE gate 1: delete the target. A compile that does not run then leaves
+    # NOTHING to load, instead of leaving yesterday's object to be trusted.
+    so.unlink(missing_ok=True)
+    manifest.unlink(missing_ok=True)
+
+    sources = [
+        d / "helion_hexagon_skel.c",
+        d / "skel_wrapper.c",
+        adapter_path,
+        kernel_path,
+    ]
+    cmd = [
+        str(tc.clang),
+        f"-m{tc.dsp_arch}",
+        *CODEGEN_FLAGS,
+        "-fPIC",
+        "-shared",
+        *[str(s) for s in sources],
+        *tc.include_flags(d),
+        "-o",
+        str(so),
+    ]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise CrossCompileError(
+            f"rc={r.returncode}\ncmd: {' '.join(cmd)}\n{r.stderr or r.stdout}"
+        )
+    if not so.is_file():
+        raise CrossCompileError(f"compiler reported success but {so} is missing")
+
+    # STALE gate 2: the object must post-date every source that went into it.
+    so_mtime = so.stat().st_mtime
+    for s in sources:
+        if s.stat().st_mtime > so_mtime:
+            raise CrossCompileError(
+                f"STALE: {so.name} is older than source {s.name}; the build did "
+                "not actually rebuild"
+            )
+
+    fp = build_fingerprint(kernel_c, adapter_c, tc)
+    fp["so_sha256"] = _sha256_file(so)
+    manifest.write_text(json.dumps(fp, indent=2, sort_keys=True))
+    return BuildResult(so_path=so, manifest_path=manifest, fingerprint=fp)
+
+
+def assert_hexagon_elf(so_path: Path) -> str:
+    """Fail loud unless the artifact really is a Hexagon (DSP6) ELF.
+
+    Proves the cross backend actually cross-compiled -- an x86 object here would
+    mean a silent host fallback, the one failure this module exists to prevent.
+    """
+    readelf = shutil.which("readelf")
+    if readelf is None:
+        raise CrossCompileError("readelf not found; cannot verify the ELF target")
+    out = subprocess.run(
+        [readelf, "-h", str(so_path)], capture_output=True, text=True, check=True
+    ).stdout
+    machine = next(
+        (ln.split(":", 1)[1].strip() for ln in out.splitlines() if "Machine:" in ln), ""
+    )
+    if "DSP6" not in machine:
+        raise CrossCompileError(
+            f"{so_path.name} targets {machine!r}, not a Hexagon DSP6 object "
+            "(a host-compiled artifact must never reach the board path)"
+        )
+    return machine
+
+
+def assert_loadable(result_dir: Path, expected: dict[str, object]) -> dict[str, object]:
+    """STALE gate 3: refuse an artifact whose manifest does not match.
+
+    Timestamps cannot see "same file date, different compiler flags". The
+    fingerprint can, so the loader compares it before anything is deployed.
+    """
+    manifest = result_dir / MANIFEST_NAME
+    so = result_dir / SKEL_SO_NAME
+    if not manifest.is_file() or not so.is_file():
+        raise CrossCompileError(f"no built skel in {result_dir} (missing .so/manifest)")
+    recorded = json.loads(manifest.read_text())
+    mismatched = {
+        k: (expected[k], recorded.get(k)) for k in expected if recorded.get(k) != expected[k]
+    }
+    if mismatched:
+        raise CrossCompileError(
+            f"manifest mismatch, refusing to load {so.name}: {mismatched}"
+        )
+    if recorded.get("so_sha256") != _sha256_file(so):
+        raise CrossCompileError(
+            f"{so.name} content does not match its manifest (object changed after build)"
+        )
+    return recorded
