@@ -249,6 +249,8 @@ ABI errors: the call marshalled fine, the kernel ran and refused its weights).
 | 219 | `scale_elems`/`sumw_elems` wrong |
 | 220 | `total_bytes` inconsistent with the sections |
 | 221 | dtype id wrong for the layout |
+| 222 | a reserved header word carries data |
+| 223 | an inter-section alignment gap is not zero (see below) |
 
 Checks run in that order — identity first, then agreement with the call, then the
 section map — so a foreign format is reported as a foreign format rather than as
@@ -264,6 +266,20 @@ K % 256 == 0        and        N % 64 == 0
 production kernel holds 2 accumulators. All real decode shapes satisfy both
 (512 / 2048 / 8192 / 128256 are all `% 64 == 0`). `N = 64` is the single-tile
 case and reduces to the original layout.
+
+**Section offsets are CANONICAL, not merely self-consistent.** They must equal
+the values the length formula produces. A blob carrying an extra aligned hole can
+satisfy every range, overlap and total rule and still not be this format;
+accepting it would let a producer invent a layout this document does not
+describe, so it is refused (216) whether or not the hole is zero-filled. Both
+validators — host Python and device C — enforce this; they disagreed about
+exactly this point once, and the device side was the permissive one.
+
+Consequently there is no padding REGION at all. Status 223 is therefore
+unreachable at v1 geometry (`K*N` and `(K/256)*N*4` are both multiples of 128, so
+every align-up is a no-op) and is retained as the guard that fires the day the
+geometry constants move and a real gap appears: unaccounted bytes inside a
+length-checked blob get refused rather than ignored.
 
 **There is no padding and no tail path.** A partial K-block would have to be
 zero-filled and then excluded from `sumw` — and a `sumw` that silently includes

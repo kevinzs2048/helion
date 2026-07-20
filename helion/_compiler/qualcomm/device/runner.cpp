@@ -68,6 +68,44 @@ long long now_us() {
     return (long long)ts.tv_sec * 1000000LL + ts.tv_nsec / 1000;
 }
 
+/* Runner CONTROL-PROTOCOL version. Deliberately NOT the ABI version: the wire
+ * ABI is the DSP call signature, this is the host<->runner JSON. They move for
+ * different reasons, and reusing one number for both means a protocol change
+ * either forces a spurious ABI bump or hides behind an unchanged one. */
+#define HELION_RUNNER_PROTOCOL_VERSION 1
+
+/* Guard suffix after EVERY rpcmem allocation. A kernel that writes one element
+ * past its declared output does not crash -- it quietly corrupts whatever the
+ * allocator placed next, and the run still looks clean. The pattern is
+ * position-dependent so that a block copy of a constant region cannot restore
+ * it by accident.
+ *
+ * The pointer handed to the RPC is always the allocation BASE, and the length is
+ * always the exact LOGICAL byte count -- the canary lives beyond that length and
+ * is invisible to the callee. No sub-range/offset pointer is ever passed. */
+static const int CANARY_BYTES = 64;
+
+unsigned char canary_byte(int i) { return (unsigned char)(0xC5 ^ (i * 31)); }
+
+/* A zero-length (declared-unused) buffer still gets one real byte, so the canary
+ * never starts at offset 0 where the dummy write would clobber it. */
+int canary_off(int logical) { return logical > 0 ? logical : 1; }
+int alloc_size(int logical) { return canary_off(logical) + CANARY_BYTES; }
+
+void fill_canary(unsigned char *base, int logical) {
+    unsigned char *c = base + canary_off(logical);
+    for (int i = 0; i < CANARY_BYTES; ++i) c[i] = canary_byte(i);
+}
+
+int canary_intact(const unsigned char *base, int logical) {
+    if (!base) return 1;
+    const unsigned char *c = base + canary_off(logical);
+    for (int i = 0; i < CANARY_BYTES; ++i) {
+        if (c[i] != canary_byte(i)) return 0;
+    }
+    return 1;
+}
+
 long file_size(const std::string &path) {
     std::FILE *f = std::fopen(path.c_str(), "rb");
     if (!f) return -1;
@@ -86,9 +124,10 @@ void load_input(BufArg &b, const char *name) {
         /* Declared-unused. Some FastRPC builds reject a null pointer even at
          * length 0, so hand over a 1-byte aligned allocation -- the LOGICAL
          * length stays 0 and the kernel must not read it. */
-        b.mem = static_cast<unsigned char *>(rpcmem_alloc(25, 1, 1));
+        b.mem = static_cast<unsigned char *>(rpcmem_alloc(25, 1, alloc_size(0)));
         if (!b.mem) fail("alloc", std::string(name) + ": rpcmem_alloc(dummy) failed");
         b.mem[0] = 0;
+        fill_canary(b.mem, 0);
         return;
     }
     if (b.path.empty()) {
@@ -100,8 +139,9 @@ void load_input(BufArg &b, const char *name) {
         fail("input", std::string(name) + ": declared " + std::to_string(b.bytes) +
                           " bytes but file holds " + std::to_string(real));
     }
-    b.mem = static_cast<unsigned char *>(rpcmem_alloc(25, 1, b.bytes));
+    b.mem = static_cast<unsigned char *>(rpcmem_alloc(25, 1, alloc_size(b.bytes)));
     if (!b.mem) fail("alloc", std::string(name) + ": rpcmem_alloc failed");
+    fill_canary(b.mem, b.bytes);
     std::FILE *f = std::fopen(b.path.c_str(), "rb");
     if (!f) fail("input", std::string(name) + ": reopen failed");
     if (std::fread(b.mem, 1, static_cast<size_t>(b.bytes), f) !=
@@ -205,9 +245,10 @@ bool json_num(const std::string &line, const char *key, long long *out) {
  * a leak across a hundred invokes is visible rather than inferred. */
 void load_input_res(BufArg &b, const char *name) {
     if (b.bytes == 0) {
-        b.mem = rpc_alloc(1);   /* aligned dummy; LOGICAL length stays 0 */
+        b.mem = rpc_alloc(alloc_size(0));  /* aligned dummy; LOGICAL length stays 0 */
         if (!b.mem) protocol_abort(std::string(name) + ": dummy alloc failed");
         b.mem[0] = 0;
+        fill_canary(b.mem, 0);
         return;
     }
     if (b.path.empty()) protocol_abort(std::string(name) + ": bytes>0 but no path");
@@ -216,8 +257,9 @@ void load_input_res(BufArg &b, const char *name) {
         protocol_abort(std::string(name) + ": declared " + std::to_string(b.bytes) +
                        " but file holds " + std::to_string(real));
     }
-    b.mem = rpc_alloc(b.bytes);
+    b.mem = rpc_alloc(alloc_size(b.bytes));
     if (!b.mem) protocol_abort(std::string(name) + ": rpcmem_alloc failed");
+    fill_canary(b.mem, b.bytes);
     std::FILE *f = std::fopen(b.path.c_str(), "rb");
     if (!f) protocol_abort(std::string(name) + ": reopen failed");
     const size_t got = std::fread(b.mem, 1, (size_t)b.bytes, f);
@@ -246,10 +288,12 @@ void write_output_res(const BufArg &out) {
 
 int resident_main(const std::string &session_id, const std::string &build_id) {
     std::printf(
-        "{\"event\":\"ready\",\"abi_version\":%d,\"build_id\":\"%s\","
-        "\"session_id\":\"%s\",\"pid\":%d,\"fd_count\":%d}\n",
-        HELION_HEXAGON_ABI_VERSION, build_id.c_str(), session_id.c_str(),
-        (int)getpid(), fd_count());
+        "{\"event\":\"ready\",\"abi_version\":%d,\"protocol_version\":%d,"
+        "\"build_id\":\"%s\",\"session_id\":\"%s\",\"pid\":%d,"
+        "\"canary_bytes\":%d,\"fd_count\":%d}\n",
+        HELION_HEXAGON_ABI_VERSION, HELION_RUNNER_PROTOCOL_VERSION,
+        build_id.c_str(), session_id.c_str(), (int)getpid(), CANARY_BYTES,
+        fd_count());
     std::fflush(stdout);
 
     remote_rpc_control_unsigned_module um;
@@ -323,9 +367,10 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
         BufArg out;
         out.path = outp;
         out.bytes = (int)ob;
-        out.mem = rpc_alloc(out.bytes);
+        out.mem = rpc_alloc(alloc_size(out.bytes));
         if (!out.mem) protocol_abort("out0 rpcmem_alloc failed");
         std::memset(out.mem, 0xA5, (size_t)out.bytes);
+        fill_canary(out.mem, out.bytes);
 
         /* Timed around the FastRPC call ONLY: this is the number a perf claim
          * may quote. It excludes build, adb push/pull and session open, all of
@@ -343,6 +388,10 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
         const long long invoke_us = now_us() - t0_us;
         if (rc == HEX_OK) ++g_invoke_ok; else ++g_invoke_fail;
 
+        const int canary_ok =
+            canary_intact(in[0].mem, in[0].bytes) && canary_intact(in[1].mem, in[1].bytes) &&
+            canary_intact(in[2].mem, in[2].bytes) && canary_intact(out.mem, out.bytes);
+
         write_output_res(out);
         for (int i = 0; i < 3; ++i) rpc_free(in[i].mem);
         rpc_free(out.mem);
@@ -350,9 +399,9 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
         std::printf(
             "{\"op\":\"invoke\",\"session_id\":\"%s\",\"request_id\":%lld,"
             "\"run_id\":\"%s\",\"rpc_rc\":%d,\"output_bytes\":%d,"
-            "\"invoke_us\":%lld,\"fd_count\":%d}\n",
+            "\"invoke_us\":%lld,\"canary_ok\":%d,\"fd_count\":%d}\n",
             session_id.c_str(), rid, runid.c_str(), rc, out.bytes, invoke_us,
-            fd_count());
+            canary_ok, fd_count());
         std::fflush(stdout);
     }
     /* EOF without an explicit close: the host loses the session. Close the
@@ -394,11 +443,12 @@ int main(int argc, char **argv) {
     /* No rpcmem_init(): this FastRPC build auto-initializes and does not even
      * export the symbol (libcdsprpc exports alloc/alloc2/free/to_fd only). */
     for (int i = 0; i < 3; ++i) load_input(in[i], ("in" + std::to_string(i)).c_str());
-    out.mem = static_cast<unsigned char *>(rpcmem_alloc(25, 1, out.bytes));
+    out.mem = static_cast<unsigned char *>(rpcmem_alloc(25, 1, alloc_size(out.bytes)));
     if (!out.mem) fail("alloc", "out0: rpcmem_alloc failed");
     /* Sentinel, not zero: if the kernel never writes, a zeroed buffer looks
      * exactly like a kernel that legitimately produced zeros. */
     std::memset(out.mem, 0xA5, static_cast<size_t>(out.bytes));
+    fill_canary(out.mem, out.bytes);
 
     /* Enable the UNSIGNED PD before opening. A JIT-built skel is not signed, and
      * without this the DSP simply refuses to load it -- surfacing as a bare
@@ -421,6 +471,32 @@ int main(int argc, char **argv) {
                                       out.mem, out.bytes);
     helion_hexagon_close(h);
 
+    /* Guard check BEFORE anything else touches the buffers. */
+    const int canary_ok =
+        canary_intact(in[0].mem, in[0].bytes) && canary_intact(in[1].mem, in[1].bytes) &&
+        canary_intact(in[2].mem, in[2].bytes) && canary_intact(out.mem, out.bytes);
+
+    /* --dump-io=DIR writes every buffer back as the DEVICE sees it after the
+     * call -- logical bytes plus the guard suffix. The host then hashes the
+     * logical region against what it sent (proving the callee did not mutate an
+     * input) and checks the suffix itself, rather than trusting a boolean the
+     * runner computed. Off by default; this is a guardrail instrument, not part
+     * of the normal round trip. */
+    const std::string dump_dir = opt(argc, argv, "dump-io", false);
+    if (!dump_dir.empty()) {
+        const char *names[4] = {"in0", "in1", "in2", "out0"};
+        const BufArg *bufs[4] = {&in[0], &in[1], &in[2], &out};
+        for (int i = 0; i < 4; ++i) {
+            if (!bufs[i]->mem) continue;
+            const std::string dp = dump_dir + "/" + names[i] + ".post";
+            std::FILE *df = std::fopen(dp.c_str(), "wb");
+            if (!df) fail("dump", "cannot create " + dp);
+            const size_t nb = (size_t)alloc_size(bufs[i]->bytes);
+            const size_t dw = std::fwrite(bufs[i]->mem, 1, nb, df);
+            if (std::fclose(df) != 0 || dw != nb) fail("dump", "short write to " + dp);
+        }
+    }
+
     /* Write to a temp name, then rename: a failed or truncated run must never
      * leave a partial file that a later step reads as a result. */
     const std::string tmp = out.path + ".part";
@@ -439,9 +515,11 @@ int main(int argc, char **argv) {
     }
 
     std::printf(
-        "{\"abi_version\":%d,\"build_id\":\"%s\",\"run_id\":\"%s\","
-        "\"rpc_rc\":%d,\"output_bytes\":%d}\n",
-        abi_version, build_id.c_str(), run_id.c_str(), rc, out.bytes);
+        "{\"abi_version\":%d,\"protocol_version\":%d,\"build_id\":\"%s\","
+        "\"run_id\":\"%s\",\"rpc_rc\":%d,\"output_bytes\":%d,"
+        "\"canary_ok\":%d,\"canary_bytes\":%d}\n",
+        abi_version, HELION_RUNNER_PROTOCOL_VERSION, build_id.c_str(),
+        run_id.c_str(), rc, out.bytes, canary_ok, CANARY_BYTES);
 
     /* Free every allocation: the runner is invoked once per call, and a leaked
      * ION buffer accumulates across runs until allocation starts failing. */

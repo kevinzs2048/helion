@@ -10,6 +10,7 @@
 #define HPK_FORMAT_VERSION 1
 #define HPK_HEADER_BYTES   128
 #define HPK_HEADER_WORDS   32
+#define HPK_RESERVED_FROM  26
 #define HPK_SECTION_ALIGN  128
 #define HPK_ENDIAN_PROBE   0x01020304u
 #define HPK_FLAG_LE        1
@@ -73,5 +74,7 @@
 #define HEX_KSTAT_BLOB_BAD_ELEMS             219   /* blob scale/sumw element count is wrong */
 #define HEX_KSTAT_BLOB_BAD_TOTAL             220   /* blob total_bytes inconsistent with its sections */
 #define HEX_KSTAT_BLOB_BAD_DTYPE             221   /* blob dtype does not match its layout */
+#define HEX_KSTAT_BLOB_RESERVED_NONZERO      222   /* a reserved header word is not zero */
+#define HEX_KSTAT_BLOB_PAD_NONZERO           223   /* an inter-section alignment gap is not zero */
 
 #endif /* HELION_PACK_FORMAT_H */

@@ -679,6 +679,46 @@ class TestBlobRejection(unittest.TestCase):
         rc = pf.validate_blob(b, self.K, self.N)
         self.assertEqual(rc, pf.HEX_KSTAT_BLOB_BAD_TOTAL)
 
+    def test_reserved_header_word_carrying_data(self):
+        """Reserved means reserved: a blob using one would be reinterpreted the
+        day a real field claims that word."""
+        for word in range(26, pf.HEADER_WORDS):
+            with self.subTest(word=word):
+                b = bytearray(self._blob())
+                b[word * 4 : word * 4 + 4] = (1).to_bytes(4, "little")
+                self.assertEqual(
+                    pf.validate_blob(bytes(b), self.K, self.N),
+                    pf.HEX_KSTAT_BLOB_RESERVED_NONZERO,
+                )
+
+    def test_an_introduced_alignment_gap_is_refused(self):
+        """The natural gap is EMPTY at every accepted shape, and offsets must be
+        canonical -- so this format has no padding region at all."""
+        blob = bytes(self._blob())
+        geo = pf.blob_geometry(pf.LAYOUT_HELION_Q8X4X2_KBLOCK_V1, self.K, self.N)
+        self.assertEqual(geo.scale_off - (geo.packed_off + geo.packed_bytes), 0)
+        gap = 128
+        out = bytearray(blob[: pf.HEADER_BYTES]) + bytes(gap)
+        out += blob[geo.packed_off : geo.packed_off + geo.packed_bytes]
+        out += blob[geo.scale_off : geo.scale_off + geo.scale_bytes]
+        out += blob[geo.sumw_off : geo.sumw_off + geo.sumw_bytes]
+        po = pf.HEADER_BYTES + gap
+        so = po + geo.packed_bytes
+        uo = so + geo.scale_bytes
+        for field, value in (("packed_off", po), ("scale_off", so),
+                             ("sumw_off", uo), ("total_bytes", uo + geo.sumw_bytes)):
+            i = pf.FIELD_INDEX[field] * 4
+            out[i : i + 4] = int(value).to_bytes(4, "little")
+        # Refused whether or not the hole is zero-filled: offsets must be the
+        # CANONICAL ones, so this format simply has no padding region.
+        self.assertEqual(
+            pf.validate_blob(bytes(out), self.K, self.N), pf.HEX_KSTAT_BLOB_BAD_SECTION
+        )
+        out[pf.HEADER_BYTES + 7] = 1
+        self.assertEqual(
+            pf.validate_blob(bytes(out), self.K, self.N), pf.HEX_KSTAT_BLOB_BAD_SECTION
+        )
+
     def test_scale_shape_mismatch_is_refused_at_build_time(self):
         w = torch.from_numpy(coord_weight(self.K, self.N))
         with self.assertRaises(pf.PackFormatError) as cm:

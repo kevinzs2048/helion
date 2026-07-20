@@ -33,6 +33,15 @@ from .hexagon_cross import _sha256_text
 from .hexagon_cross import device_dir
 
 RUNNER_NAME = "helion_runner"
+# Version of the host<->runner JSON control protocol. SEPARATE from the wire ABI
+# on purpose: the ABI is the DSP call signature, this is the process protocol,
+# and they change for unrelated reasons. Bump when a field's MEANING changes or a
+# required field is added/removed -- purely ADDITIVE optional fields do not need
+# a bump, because every parser here ignores keys it does not know.
+RUNNER_PROTOCOL_VERSION = 1
+# Guard suffix the runner allocates after every rpcmem buffer. The RPC still
+# receives the exact logical length; this is beyond it.
+RUNNER_CANARY_BYTES = 64
 RUNNER_MANIFEST = "runner_manifest.json"
 RUNNER_CFLAGS = ("-O2", "-fPIE")
 RUNNER_LDFLAGS = ("-fPIE", "-pie", "-static-libstdc++")  # static libc++: the device has no libc++_shared.so
@@ -178,6 +187,24 @@ def assert_runner_loadable(workdir: Path, expected: dict[str, object]) -> dict[s
     return recorded
 
 
+def invoke_us(status: dict[str, object]) -> float | None:
+    """Device-side duration of the FastRPC call, or None if not reported.
+
+    OPTIONAL by contract. It covers the ``helion_hexagon_run`` call only --
+    monotonic clock, no build, no adb push/pull, no session open -- and an
+    ordinary caller must work against a runner that does not report it. Reading
+    it with ``status["invoke_us"]`` would make a perfectly good run raise.
+    """
+    v = status.get("invoke_us")
+    return None if v is None else float(v)
+
+
+def canary_ok(status: dict[str, object]) -> bool | None:
+    """Whether every guard suffix survived the call; None if not reported."""
+    v = status.get("canary_ok")
+    return None if v is None else bool(v)
+
+
 # `_sha256_text` is re-exported for callers that fingerprint generated sources.
 __all__ = [
     "NdkToolchain",
@@ -185,6 +212,8 @@ __all__ = [
     "assert_aarch64_elf",
     "assert_runner_loadable",
     "build_runner",
+    "canary_ok",
+    "invoke_us",
     "runner_fingerprint",
     "_sha256_text",
 ]
@@ -236,6 +265,7 @@ def run_on_device(
     N: int = 0,
     K: int = 0,
     eps: float = 0.0,
+    dump_io: Path | None = None,
 ) -> RunResult:
     """Deploy into ``remote_dir/build_id/run_id`` and invoke once.
 
@@ -273,6 +303,8 @@ def run_on_device(
         f"--out0={remote}/out0.bin",
         f"--out0-bytes={out_bytes}",
     ]
+    if dump_io is not None:
+        args.append(f"--dump-io={remote}")
     for i, (path, nbytes) in enumerate(inputs):
         if nbytes > 0:
             if path is None:
@@ -293,6 +325,15 @@ def run_on_device(
     if not line:
         raise DeviceDispatchError("invoke", 0, f"runner produced no JSON status:\n{out}")
     status = _json.loads(line)
+    if dump_io is not None:
+        # Pull what the DEVICE holds after the call, so input immutability and
+        # the guard suffix are checked against real post-call bytes rather than
+        # against a boolean the runner reported about itself.
+        dump_io.mkdir(parents=True, exist_ok=True)
+        for name in ("in0", "in1", "in2", "out0"):
+            dst = dump_io / f"{name}.post"
+            dst.unlink(missing_ok=True)
+            _sh(_adb(cfg, "pull", f"{remote}/{name}.post", str(dst)), f"pull-{name}")
     if status.get("run_id") != run_id or status.get("build_id") != build_id:
         raise DeviceDispatchError(
             "invoke", 0, f"status identifies a different run: {status}"
@@ -488,6 +529,14 @@ class ResidentSession:
         )
         line = self._readline(timeout)
         self.ready = json.loads(line)
+        got = self.ready.get("protocol_version")
+        if got != RUNNER_PROTOCOL_VERSION:
+            self._kill()
+            raise DeviceDispatchError(
+                "session", 0,
+                f"runner control-protocol {got!r} != host {RUNNER_PROTOCOL_VERSION} "
+                f"-- rebuild the runner (this is the JSON protocol, NOT the wire ABI)",
+            )
         if self.ready.get("event") != "ready" or self.ready.get("session_id") != self.session_id:
             raise self._invalidate(f"bad READY: {line[:160]}")
         self.state = SessionState.OPEN

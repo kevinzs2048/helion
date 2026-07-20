@@ -142,6 +142,13 @@ HEX_KSTAT_BLOB_BAD_ALIGN = 218  # section start not 128-aligned
 HEX_KSTAT_BLOB_BAD_ELEMS = 219  # scale/sumw count != (K/k_block)*N
 HEX_KSTAT_BLOB_BAD_TOTAL = 220  # total_bytes inconsistent with the sections
 HEX_KSTAT_BLOB_BAD_DTYPE = 221  # dtype_id wrong for the layout
+HEX_KSTAT_BLOB_RESERVED_NONZERO = 222  # a reserved header word carries data
+# Unreachable at v1 geometry (K*N and (K/256)*N*4 are both multiples of 128, so
+# every align-up is a no-op and no gap exists) AND unreachable while offsets must
+# be canonical. Kept as the guard that fires the day the geometry constants move
+# and a real gap appears -- at which point unaccounted bytes inside a
+# length-checked blob must be refused, not ignored.
+HEX_KSTAT_BLOB_PAD_NONZERO = 223  # an inter-section alignment gap is not zero
 
 BLOB_STATUS_NAMES = {
     HEX_KSTAT_BLOB_BAD_MAGIC: "blob magic is not HPK1",
@@ -156,6 +163,8 @@ BLOB_STATUS_NAMES = {
     HEX_KSTAT_BLOB_BAD_ELEMS: "blob scale/sumw element count is wrong",
     HEX_KSTAT_BLOB_BAD_TOTAL: "blob total_bytes inconsistent with its sections",
     HEX_KSTAT_BLOB_BAD_DTYPE: "blob dtype does not match its layout",
+    HEX_KSTAT_BLOB_RESERVED_NONZERO: "a reserved header word is not zero",
+    HEX_KSTAT_BLOB_PAD_NONZERO: "an inter-section alignment gap is not zero",
 }
 
 
@@ -419,10 +428,34 @@ def validate_blob(buf: bytes, k: int, n: int) -> int:
     for (o1, n1), (o2, _) in zip(ordered, ordered[1:]):
         if o1 + n1 > o2:
             return HEX_KSTAT_BLOB_BAD_SECTION
+    # Offsets must be the CANONICAL ones from the length formula, not merely
+    # self-consistent. A blob with an extra aligned hole can satisfy every
+    # range/overlap/total rule and still not be this format; accepting it would
+    # let a producer invent a layout the contract does not describe.
+    if (h["packed_off"], h["scale_off"], h["sumw_off"]) != (
+        geo.packed_off, geo.scale_off, geo.sumw_off
+    ):
+        return HEX_KSTAT_BLOB_BAD_SECTION
+
     if h["total_bytes"] != geo.total_bytes:
         return HEX_KSTAT_BLOB_BAD_TOTAL
     if len(buf) < h["total_bytes"]:
         return HEX_KSTAT_BLOB_TRUNCATED
+    # Reserved words are reserved: a future field may take one, and a blob that
+    # already carries data there would be silently reinterpreted at that point.
+    words = struct.unpack(f"<{HEADER_WORDS}I", buf[:HEADER_BYTES])
+    if any(words[i] for i in range(_RESERVED_FROM, HEADER_WORDS)):
+        return HEX_KSTAT_BLOB_RESERVED_NONZERO
+    # Alignment gaps must be zero. At every accepted shape the gaps are EMPTY
+    # (K*N and (K/256)*N*4 are both multiples of 128), so this is a guard on a
+    # geometry change rather than on today's data -- but a non-zero gap is
+    # unaccounted bytes inside a length-checked blob, so it is refused rather
+    # than ignored.
+    prev_end = HEADER_BYTES
+    for off, nb in ordered:
+        if any(buf[prev_end:off]):
+            return HEX_KSTAT_BLOB_PAD_NONZERO
+        prev_end = off + nb
     return 0
 
 
@@ -451,6 +484,8 @@ def render_c_header() -> str:
             ("HEX_KSTAT_BLOB_BAD_ELEMS", HEX_KSTAT_BLOB_BAD_ELEMS),
             ("HEX_KSTAT_BLOB_BAD_TOTAL", HEX_KSTAT_BLOB_BAD_TOTAL),
             ("HEX_KSTAT_BLOB_BAD_DTYPE", HEX_KSTAT_BLOB_BAD_DTYPE),
+            ("HEX_KSTAT_BLOB_RESERVED_NONZERO", HEX_KSTAT_BLOB_RESERVED_NONZERO),
+            ("HEX_KSTAT_BLOB_PAD_NONZERO", HEX_KSTAT_BLOB_PAD_NONZERO),
         )
     )
     return f"""/* GENERATED from helion/_compiler/qualcomm/pack_format.py -- DO NOT EDIT.
@@ -465,6 +500,7 @@ def render_c_header() -> str:
 #define HPK_FORMAT_VERSION {PACK_FORMAT_VERSION}
 #define HPK_HEADER_BYTES   {HEADER_BYTES}
 #define HPK_HEADER_WORDS   {HEADER_WORDS}
+#define HPK_RESERVED_FROM  {_RESERVED_FROM}
 #define HPK_SECTION_ALIGN  {SECTION_ALIGN}
 #define HPK_ENDIAN_PROBE   0x{ENDIAN_PROBE:08X}u
 #define HPK_FLAG_LE        {FLAG_LITTLE_ENDIAN}

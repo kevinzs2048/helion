@@ -166,9 +166,39 @@ int hpk_check(const unsigned char* b, int blen, int K, int N, hpk_map* mp) {
         if (!(po + pb <= so || so + sb <= po)) return HEX_KSTAT_BLOB_BAD_SECTION;
         if (!(po + pb <= uo || uo + ub <= po)) return HEX_KSTAT_BLOB_BAD_SECTION;
         if (!(so + sb <= uo || uo + ub <= so)) return HEX_KSTAT_BLOB_BAD_SECTION;
+        {   /* CANONICAL offsets, not merely self-consistent ones -- see the
+             * matching rule in pack_format.validate_blob. */
+            unsigned int cpo = HPK_HEADER_BYTES;
+            unsigned int cso = (cpo + pb + HPK_SECTION_ALIGN - 1u) /
+                               HPK_SECTION_ALIGN * HPK_SECTION_ALIGN;
+            unsigned int cuo = (cso + sb + HPK_SECTION_ALIGN - 1u) /
+                               HPK_SECTION_ALIGN * HPK_SECTION_ALIGN;
+            if (po != cpo || so != cso || uo != cuo) return HEX_KSTAT_BLOB_BAD_SECTION;
+            if (tb != cuo + ub) return HEX_KSTAT_BLOB_BAD_TOTAL;
+        }
         if ((int)tb != (int)(uo + ub) && (int)tb != (int)(so + sb) &&
             (int)tb != (int)(po + pb)) return HEX_KSTAT_BLOB_BAD_TOTAL;
         if (blen < (int)tb) return HEX_KSTAT_BLOB_TRUNCATED;
+        {   /* Reserved words are reserved: a future field may claim one, and a
+             * blob already carrying data there would be silently reinterpreted
+             * at that point rather than rejected now. */
+            int w;
+            for (w = HPK_RESERVED_FROM; w < HPK_HEADER_WORDS; ++w)
+                if (h[w] != 0u) return HEX_KSTAT_BLOB_RESERVED_NONZERO;
+        }
+        {   /* Alignment gaps must be zero. At every accepted shape the gaps are
+             * EMPTY (K*N and (K/256)*N*4 are both multiples of 128), so these
+             * loops normally run zero times -- they guard a geometry change.
+             * Non-zero gap bytes are unaccounted data inside a length-checked
+             * blob, so they are refused rather than ignored. */
+            unsigned int g;
+            for (g = HPK_HEADER_BYTES; g < po; ++g)
+                if (b[g]) return HEX_KSTAT_BLOB_PAD_NONZERO;
+            for (g = po + pb; g < so; ++g)
+                if (b[g]) return HEX_KSTAT_BLOB_PAD_NONZERO;
+            for (g = so + sb; g < uo; ++g)
+                if (b[g]) return HEX_KSTAT_BLOB_PAD_NONZERO;
+        }
         mp->packed_off = (int)po; mp->scale_off = (int)so;
         mp->sumw_off = (int)uo;   mp->d = D;
     }

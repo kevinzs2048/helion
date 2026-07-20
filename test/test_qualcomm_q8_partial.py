@@ -21,6 +21,7 @@ import numpy as np
 from helion._compiler.qualcomm import pack_format as pf
 from helion._compiler.qualcomm import q8_partial as qp
 from helion._compiler.qualcomm.device import abi
+from helion._compiler.qualcomm.device import hexagon_runner as hr
 
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -232,6 +233,60 @@ class TestNegativeControlsAreReal(unittest.TestCase):
         names = [n for n, _w, _s in judge.NEGATIVE_CONTROLS]
         self.assertEqual(sorted(names),
                          ["acc_carry", "drop_kchunk", "lane_swap", "wrong_stride"])
+
+
+class TestRunnerControlProtocol(unittest.TestCase):
+    """The runner JSON is a protocol in its own right, versioned separately."""
+
+    def test_protocol_version_is_not_the_abi_version(self):
+        """Two numbers because they move for unrelated reasons: reusing the ABI
+        version would either force a spurious ABI bump or hide a protocol change
+        behind an unchanged one."""
+        self.assertIsInstance(hr.RUNNER_PROTOCOL_VERSION, int)
+        src = (Path(hr.__file__).parent / "runner.cpp").read_text()
+        self.assertIn(
+            f"#define HELION_RUNNER_PROTOCOL_VERSION {hr.RUNNER_PROTOCOL_VERSION}", src
+        )
+        self.assertIn('\\"protocol_version\\"', src)
+
+    def test_invoke_us_is_optional(self):
+        """An ordinary caller must work against a runner that does not report it;
+        status["invoke_us"] would raise on a perfectly good run."""
+        self.assertIsNone(hr.invoke_us({"rpc_rc": 0}))
+        self.assertEqual(hr.invoke_us({"invoke_us": 1234}), 1234.0)
+
+    def test_canary_ok_is_optional(self):
+        self.assertIsNone(hr.canary_ok({"rpc_rc": 0}))
+        self.assertIs(hr.canary_ok({"canary_ok": 1}), True)
+        self.assertIs(hr.canary_ok({"canary_ok": 0}), False)
+
+    def test_helpers_ignore_unknown_fields(self):
+        """Forward compatibility: a newer runner may add fields, and a parser
+        that rejects unknown keys would read that as corruption."""
+        status = {"rpc_rc": 0, "invoke_us": 7, "canary_ok": 1,
+                  "a_field_from_the_future": {"nested": [1, 2]}}
+        self.assertEqual(hr.invoke_us(status), 7.0)
+        self.assertIs(hr.canary_ok(status), True)
+
+    def test_invoke_us_uses_a_monotonic_clock(self):
+        src = (Path(hr.__file__).parent / "runner.cpp").read_text()
+        self.assertIn("CLOCK_MONOTONIC", src)
+        # measured around the FastRPC call only -- not around push/pull/open
+        i = src.index("const long long t0_us = now_us();")
+        j = src.index("const long long invoke_us = now_us() - t0_us;")
+        between = src[i:j]
+        self.assertIn("helion_hexagon_run(", between)
+        for outside in ("adb", "rpcmem_alloc", "fopen", "helion_hexagon_open"):
+            self.assertNotIn(outside, between)
+
+    def test_canary_is_beyond_the_declared_length(self):
+        """The RPC must still receive the EXACT logical byte count."""
+        src = (Path(hr.__file__).parent / "runner.cpp").read_text()
+        self.assertIn("int canary_off(int logical) { return logical > 0 ? logical : 1; }", src)
+        self.assertIn("alloc_size(out.bytes)", src)
+        # the call passes out.bytes, NOT alloc_size(out.bytes)
+        self.assertIn("out.mem, out.bytes);", src)
+        self.assertEqual(hr.RUNNER_CANARY_BYTES, 64)
 
 
 class TestMismatchLocator(unittest.TestCase):
