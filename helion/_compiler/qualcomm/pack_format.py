@@ -168,6 +168,25 @@ BLOB_STATUS_NAMES = {
 }
 
 
+# --- mode-contract statuses (shared by every partial mode) --------------------
+# These are the EXACT-length / empty-in2 requirements a partial mode imposes, as
+# opposed to the blob being corrupt. Defined once: Q8 and Q4 mean exactly the
+# same thing by them, and two copies would be two things to keep in step.
+HEX_KSTAT_IN2_NOT_EMPTY = 230  # in2 must be logically empty in v1
+HEX_KSTAT_ACT_LEN = 231  # in0Len != M*K
+HEX_KSTAT_OUT_LEN = 232  # out0Len != M*D*N*4
+HEX_KSTAT_BAD_M = 233  # M <= 0
+HEX_KSTAT_PARTIAL_RANGE = 234  # a partial escaped int32 (checked, not assumed)
+
+MODE_STATUS_NAMES = {
+    HEX_KSTAT_IN2_NOT_EMPTY: "in2 must be logically empty in a v1 partial mode",
+    HEX_KSTAT_ACT_LEN: "in0Len != M*K (activation is uint8 [M, K])",
+    HEX_KSTAT_OUT_LEN: "out0Len != M*(K/256)*N*4 (partial is int32 [M, D, N])",
+    HEX_KSTAT_BAD_M: "M must be >= 1",
+    HEX_KSTAT_PARTIAL_RANGE: "partial outside int32 range",
+}
+
+
 class PackFormatError(ValueError):
     """Raised host-side for a blob the DSP would reject."""
 
@@ -361,7 +380,10 @@ def build_blob(
     return bytes(out)
 
 
-def validate_blob(buf: bytes, k: int, n: int) -> int:
+def validate_blob(
+    buf: bytes, k: int, n: int,
+    expect_layout: int = LAYOUT_HELION_Q8X4X2_KBLOCK_V1,
+) -> int:
     """Host mirror of the DSP's acceptance check. Returns 0 or a kernel status.
 
     Deliberately ordered the way the DSP checks: identity first (magic, version,
@@ -379,11 +401,14 @@ def validate_blob(buf: bytes, k: int, n: int) -> int:
     if h["format_version"] != PACK_FORMAT_VERSION:
         return HEX_KSTAT_BLOB_BAD_VERSION
     lid = h["layout_id"]
-    if lid not in LAYOUT_NAMES:
+    if lid != expect_layout:
+        # Known-but-wrong (a Q8 blob handed to the Q4 mode) is a caller mistake;
+        # an unregistered id is a corrupt or foreign file. Different answers.
+        if lid in LAYOUT_NAMES:
+            return HEX_KSTAT_BLOB_LAYOUT_UNSUPPORTED
         return HEX_KSTAT_BLOB_LAYOUT_UNKNOWN
-    if lid not in LAYOUTS_SUPPORTED_BY_DSP_V1:
-        return HEX_KSTAT_BLOB_LAYOUT_UNSUPPORTED
-    if h["dtype_id"] != DT_INT8:
+    want_dtype = DT_INT4 if lid == LAYOUT_HELION_Q4X4X2_KBLOCK_V1 else DT_INT8
+    if h["dtype_id"] != want_dtype:
         return HEX_KSTAT_BLOB_BAD_DTYPE
     if h["k"] != k or h["n"] != n:
         return HEX_KSTAT_BLOB_SHAPE_MISMATCH
@@ -459,6 +484,119 @@ def validate_blob(buf: bytes, k: int, n: int) -> int:
     return 0
 
 
+# --- the DEVICE-side validator ------------------------------------------------
+# ONE implementation, shared by every mode and parameterized by the layout the
+# caller expects. `validate_blob` above is its host mirror and runs the same
+# checks in the same order; keeping a second copy per mode is precisely how the
+# host and device validators came to disagree about canonical offsets.
+BLOB_CHECK_C = '''
+#include "helion_hexagon_abi.h"
+#include "helion_pack_format.h"
+
+int hpk_check(const unsigned char* b, int blen, int K, int N,
+              unsigned int expect_layout, hpk_map* mp) {
+    /* int4 packs two logical elements per byte; every other expectation is
+     * identical, so the modes share ONE validator rather than a copy each. */
+    const int is_q4 = (expect_layout == HPK_LAYOUT_HELION_Q4X4X2_KBLOCK_V1);
+    const unsigned int want_dtype = is_q4 ? HPK_DT_INT4 : HPK_DT_INT8;
+    if (blen < HPK_HEADER_BYTES) return HEX_KSTAT_BLOB_TRUNCATED;
+    const unsigned int* h = (const unsigned int*)(const void*)b;
+    /* identity first: a foreign blob must be reported as foreign, not as bad
+     * offsets. */
+    if (h[HPK_W_MAGIC] != HPK_MAGIC) return HEX_KSTAT_BLOB_BAD_MAGIC;
+    if (h[HPK_W_ENDIAN_PROBE] != HPK_ENDIAN_PROBE) return HEX_KSTAT_BLOB_BAD_MAGIC;
+    if (!(h[HPK_W_FLAGS] & HPK_FLAG_LE)) return HEX_KSTAT_BLOB_BAD_MAGIC;
+    if (h[HPK_W_FORMAT_VERSION] != HPK_FORMAT_VERSION) return HEX_KSTAT_BLOB_BAD_VERSION;
+    {
+        unsigned int lid = h[HPK_W_LAYOUT_ID];
+        if (lid != expect_layout) {
+            /* A layout this build KNOWS but this mode does not want is reported
+             * differently from junk: handing a Q8 blob to the Q4 mode is a
+             * caller mistake, not a corrupt file. */
+            if (lid == HPK_LAYOUT_HELION_Q8X4X2_KBLOCK_V1 ||
+                lid == HPK_LAYOUT_HELION_Q4X4X2_KBLOCK_V1 ||
+                lid == HPK_LAYOUT_PROTO_Q8X4X2_NBLOCK_V1)
+                return HEX_KSTAT_BLOB_LAYOUT_UNSUPPORTED;
+            return HEX_KSTAT_BLOB_LAYOUT_UNKNOWN;
+        }
+    }
+    if (h[HPK_W_DTYPE_ID] != want_dtype) return HEX_KSTAT_BLOB_BAD_DTYPE;
+    /* agreement with the call */
+    if ((int)h[HPK_W_K] != K || (int)h[HPK_W_N] != N) return HEX_KSTAT_BLOB_SHAPE_MISMATCH;
+    if (K <= 0 || N <= 0) return HEX_KSTAT_BLOB_SHAPE_MISMATCH;
+    if ((K % HPK_K_BLOCK) != 0 || (N % HPK_N_TILE) != 0) return HEX_KSTAT_BLOB_SHAPE_MISMATCH;
+    if (h[HPK_W_K_BLOCK] != HPK_K_BLOCK || h[HPK_W_N_TILE] != HPK_N_TILE ||
+        h[HPK_W_LANES] != HPK_LANES || h[HPK_W_KJ] != HPK_KJ ||
+        h[HPK_W_NBLK_TILE] != HPK_NBLK_TILE ||
+        h[HPK_W_HEADER_BYTES] != HPK_HEADER_BYTES) return HEX_KSTAT_BLOB_BAD_GEOMETRY;
+    if (h[HPK_W_ALIGN] != HPK_SECTION_ALIGN) return HEX_KSTAT_BLOB_BAD_ALIGN;
+    /* section map */
+    {
+        int D = K / HPK_K_BLOCK;
+        int elems = D * N;
+        unsigned int po = h[HPK_W_PACKED_OFF], pb = h[HPK_W_PACKED_BYTES];
+        unsigned int so = h[HPK_W_SCALE_OFF], sb = h[HPK_W_SCALE_BYTES];
+        unsigned int uo = h[HPK_W_SUMW_OFF], ub = h[HPK_W_SUMW_BYTES];
+        unsigned int tb = h[HPK_W_TOTAL_BYTES];
+        if ((int)h[HPK_W_SCALE_ELEMS] != elems || (int)h[HPK_W_SUMW_ELEMS] != elems)
+            return HEX_KSTAT_BLOB_BAD_ELEMS;
+        if (h[HPK_W_SCALE_DTYPE_ID] != HPK_DT_FP32 ||
+            h[HPK_W_SUMW_DTYPE_ID] != HPK_DT_INT32) return HEX_KSTAT_BLOB_BAD_DTYPE;
+        unsigned int want_pb = is_q4 ? ((unsigned int)K * (unsigned int)N) / 2u
+                                     : ((unsigned int)K * (unsigned int)N);
+        if (pb != want_pb ||
+            sb != (unsigned int)elems * 4u ||
+            ub != (unsigned int)elems * 4u) return HEX_KSTAT_BLOB_BAD_SECTION;
+        if ((po % HPK_SECTION_ALIGN) || (so % HPK_SECTION_ALIGN) ||
+            (uo % HPK_SECTION_ALIGN)) return HEX_KSTAT_BLOB_BAD_ALIGN;
+        if (po < HPK_HEADER_BYTES || so < HPK_HEADER_BYTES || uo < HPK_HEADER_BYTES)
+            return HEX_KSTAT_BLOB_BAD_SECTION;
+        if (po + pb > tb || so + sb > tb || uo + ub > tb) return HEX_KSTAT_BLOB_BAD_SECTION;
+        /* pairwise disjoint (three sections: check the three pairs directly) */
+        if (!(po + pb <= so || so + sb <= po)) return HEX_KSTAT_BLOB_BAD_SECTION;
+        if (!(po + pb <= uo || uo + ub <= po)) return HEX_KSTAT_BLOB_BAD_SECTION;
+        if (!(so + sb <= uo || uo + ub <= so)) return HEX_KSTAT_BLOB_BAD_SECTION;
+        {   /* CANONICAL offsets, not merely self-consistent ones -- see the
+             * matching rule in pack_format.validate_blob. */
+            unsigned int cpo = HPK_HEADER_BYTES;
+            unsigned int cso = (cpo + pb + HPK_SECTION_ALIGN - 1u) /
+                               HPK_SECTION_ALIGN * HPK_SECTION_ALIGN;
+            unsigned int cuo = (cso + sb + HPK_SECTION_ALIGN - 1u) /
+                               HPK_SECTION_ALIGN * HPK_SECTION_ALIGN;
+            if (po != cpo || so != cso || uo != cuo) return HEX_KSTAT_BLOB_BAD_SECTION;
+            if (tb != cuo + ub) return HEX_KSTAT_BLOB_BAD_TOTAL;
+        }
+        if ((int)tb != (int)(uo + ub) && (int)tb != (int)(so + sb) &&
+            (int)tb != (int)(po + pb)) return HEX_KSTAT_BLOB_BAD_TOTAL;
+        if (blen < (int)tb) return HEX_KSTAT_BLOB_TRUNCATED;
+        {   /* Reserved words are reserved: a future field may claim one, and a
+             * blob already carrying data there would be silently reinterpreted
+             * at that point rather than rejected now. */
+            int w;
+            for (w = HPK_RESERVED_FROM; w < HPK_HEADER_WORDS; ++w)
+                if (h[w] != 0u) return HEX_KSTAT_BLOB_RESERVED_NONZERO;
+        }
+        {   /* Alignment gaps must be zero. At every accepted shape the gaps are
+             * EMPTY (K*N and (K/256)*N*4 are both multiples of 128), so these
+             * loops normally run zero times -- they guard a geometry change.
+             * Non-zero gap bytes are unaccounted data inside a length-checked
+             * blob, so they are refused rather than ignored. */
+            unsigned int g;
+            for (g = HPK_HEADER_BYTES; g < po; ++g)
+                if (b[g]) return HEX_KSTAT_BLOB_PAD_NONZERO;
+            for (g = po + pb; g < so; ++g)
+                if (b[g]) return HEX_KSTAT_BLOB_PAD_NONZERO;
+            for (g = so + sb; g < uo; ++g)
+                if (b[g]) return HEX_KSTAT_BLOB_PAD_NONZERO;
+        }
+        mp->packed_off = (int)po; mp->scale_off = (int)so;
+        mp->sumw_off = (int)uo;   mp->d = D;
+    }
+    return HEX_OK;
+}
+'''
+
+
 def render_c_header() -> str:
     """Render the C view. Generated, with a drift test -- same rule as the ABI."""
     fields = "\n".join(
@@ -486,6 +624,16 @@ def render_c_header() -> str:
             ("HEX_KSTAT_BLOB_BAD_DTYPE", HEX_KSTAT_BLOB_BAD_DTYPE),
             ("HEX_KSTAT_BLOB_RESERVED_NONZERO", HEX_KSTAT_BLOB_RESERVED_NONZERO),
             ("HEX_KSTAT_BLOB_PAD_NONZERO", HEX_KSTAT_BLOB_PAD_NONZERO),
+        )
+    )
+    modes = "\n".join(
+        f"#define {name:<28} {value:<5} /* {MODE_STATUS_NAMES[value]} */"
+        for name, value in (
+            ("HEX_KSTAT_IN2_NOT_EMPTY", HEX_KSTAT_IN2_NOT_EMPTY),
+            ("HEX_KSTAT_ACT_LEN", HEX_KSTAT_ACT_LEN),
+            ("HEX_KSTAT_OUT_LEN", HEX_KSTAT_OUT_LEN),
+            ("HEX_KSTAT_BAD_M", HEX_KSTAT_BAD_M),
+            ("HEX_KSTAT_PARTIAL_RANGE", HEX_KSTAT_PARTIAL_RANGE),
         )
     )
     return f"""/* GENERATED from helion/_compiler/qualcomm/pack_format.py -- DO NOT EDIT.
@@ -521,11 +669,22 @@ def render_c_header() -> str:
 /* layout ids -- the DSP reads this, it NEVER infers layout from the bytes */
 {layouts}
 
+/* Section map resolved from a validated header. The kernel and the adapter are
+ * separate translation units, so these are declared here rather than being
+ * static in one of them. */
+typedef struct {{ int packed_off, scale_off, sumw_off, d; }} hpk_map;
+
+int hpk_check(const unsigned char* blob, int blen, int K, int N,
+              unsigned int expect_layout, hpk_map* mp);
+
 /* header word indices (u32, little-endian) */
 {fields}
 
 /* blob rejection statuses (kernel-status band 1..999) */
 {stats}
+
+/* mode-contract statuses, shared by every partial mode */
+{modes}
 
 #endif /* HELION_PACK_FORMAT_H */
 """

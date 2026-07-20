@@ -64,14 +64,15 @@ def split_dump(path: Path, logical: int) -> tuple[bytes, bytes]:
     return raw[:logical], raw[off:]
 
 
-def insert_gap(blob: bytes, k: int, n: int, gap: int = 128) -> bytearray:
+def insert_gap(blob: bytes, k: int, n: int, gap: int = 128,
+               layout: int = pf.LAYOUT_HELION_Q8X4X2_KBLOCK_V1) -> bytearray:
     """Rebuild the blob with a real ``gap``-byte alignment hole after the header.
 
     Every consistency rule still holds -- offsets stay 128-aligned, sections stay
     disjoint and in range, ``total_bytes`` still equals the end of the last
     section -- so this reaches the gap rule instead of tripping an earlier check.
     """
-    geo = pf.blob_geometry(pf.LAYOUT_HELION_Q8X4X2_KBLOCK_V1, k, n)
+    geo = pf.blob_geometry(layout, k, n)
     out = bytearray(blob[: pf.HEADER_BYTES])
     out += b"\x00" * gap
     out += blob[geo.packed_off : geo.packed_off + geo.packed_bytes]

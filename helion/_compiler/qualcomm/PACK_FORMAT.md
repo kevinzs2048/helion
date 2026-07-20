@@ -32,10 +32,10 @@ the ID and never infers layout from bytes, and the cross-repo out-gate is
 
 Bare `q8x4x2` is retired as an identifier.
 
-| name | id | produced by | consumed by DSP v1 |
+| name | id | produced by | consumed by |
 |---|---|---|---|
 | `HELION_Q8X4X2_KBLOCK_V1` | 1 | Helion | **yes** |
-| `HELION_Q4X4X2_KBLOCK_V1` | 2 | Helion | no (int4 is a later milestone) |
+| `HELION_Q4X4X2_KBLOCK_V1` | 2 | Helion | **yes**, by `Q4_PARTIAL_U8_V1` only |
 | `PROTO_Q8X4X2_NBLOCK_V1` | 101 | prototype repo only | no — rejected distinctly |
 
 101 is registered precisely so a prototype blob is refused as *a known foreign
@@ -231,8 +231,13 @@ The C view is generated from `pack_format.py` into
 
 ### Rejection
 
-DSP v1 accepts `HELION_Q8X4X2_KBLOCK_V1` only. Everything else is refused with a
-**distinct** kernel status in the `1..999` band (they are kernel statuses, not
+Each kernel mode accepts EXACTLY ONE layout, which it passes to the validator
+explicitly (`Q8_PARTIAL_U8_V1` -> layout 1, `Q4_PARTIAL_U8_V1` -> layout 2).
+There is ONE validator implementation, shared by both modes and by the host, for
+the reason recorded below: two copies of this check drifted apart once already.
+A layout the build knows but the calling mode did not ask for -- a Q8 blob handed
+to the Q4 mode -- is reported as 212, distinctly from an unregistered id (213).
+Everything else is refused with a **distinct** kernel status in the `1..999` band (they are kernel statuses, not
 ABI errors: the call marshalled fine, the kernel ran and refused its weights).
 
 | code | meaning |
