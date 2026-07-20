@@ -12,6 +12,8 @@ and everything that must be true for the result to be trustworthy.
 | `hexagon_cross.py` | Hexagon cross-compile + build manifest + the three stale-artifact gates. |
 | `runner.cpp` / `hexagon_runner.py` | fixed ARM64 runner and its build/deploy/invoke orchestration. |
 | **`NUMERICS.md`** | **which paths are bit-exact and which are not, and why.** Read this before treating a non-bit-exact fp32 result as a regression. |
+| `helion_pack_format.h` | generated C view of the packed-weight blob header (drift-tested against `pack_format.py`). |
+| **[`../PACK_FORMAT.md`](../PACK_FORMAT.md)** | **the packed-weight layout contract.** Read this before comparing packed bytes against another repo's. |
 
 ## Two things worth knowing before debugging anything here
 
@@ -21,6 +23,14 @@ through a `qf32` intermediate that carries fewer mantissa bits. Integer paths
 (and therefore int8/int4) stay bit-exact. The measurement, the disassembly that
 proves it, and the fixed envelope that bounds it are all in
 [`NUMERICS.md`](NUMERICS.md).
+
+**"q8x4x2" named two different layouts.** This backend's packed-weight order and
+the `hexagon-decode-prototype` repo's order shared a name, and their bodies are
+byte-identical at `K=256` and different at every larger `K`. Every layout now
+carries an explicit ID that the DSP reads rather than infers, and the cross-repo
+check is semantic (`unpack(pack(W)) == W`), not byte equality. Details, both
+coordinate formulas, and the rejection codes are in
+[`../PACK_FORMAT.md`](../PACK_FORMAT.md).
 
 **A build that did not run leaves the previous artifact behind.** Three gates
 close that: the target is deleted before compiling, the object must post-date

@@ -1,0 +1,104 @@
+{
+  "note": "Fixtures for HELION_Q8X4X2_KBLOCK_V1. Weights/scales are coordinate-derived, not random -- reconstructible from this file.",
+  "format_version": 1,
+  "layout_id": 1,
+  "layout_name": "HELION_Q8X4X2_KBLOCK_V1",
+  "provenance": {
+    "helion_commit": "cad4f364f1f2dbaee56048f75a0ce62908cd4301",
+    "helion_weight_pack_sha256": "0b7c68da040b5282c2c78daf041360f1d731f7220c548f828980a5319bc3de0a",
+    "helion_pack_format_sha256": "61a7ad869f48fd24c7794db9485b4aaac397a4427b8d3992f16de5b649841530",
+    "prototype_repo": "/home/kevin/hexagon-decode-prototype",
+    "prototype_commit": "b316c32298470a33a8c2c076e6b601eefdc1a08b",
+    "prototype_gen_common_sha256": "93030a54fab38fec96614b02b1d2d9d47de4f3b70d68a0aee5aa7b217ab983db",
+    "prototype_layout_name": "PROTO_Q8X4X2_NBLOCK_V1"
+  },
+  "cases": [
+    {
+      "k": 256,
+      "n": 64,
+      "weight_pattern": "coord_weight",
+      "scale_pattern": "coord_scales",
+      "total_bytes": 17024,
+      "sha256": {
+        "blob": "231035878400a02c6999a4ed0dd0b350f22aaa00d24f8793091e4debaf3aec8b",
+        "header": "c52c87ecf2c0194d7f7d009057c06e72be135044efc6737661d9be619fce5884",
+        "packed": "704a32c2db59341d5838595ada374271ce9f4ba52c5c197dd73c67d57c1e76bb",
+        "scale": "5082b4cfff151a6f47d81191b20b2b54ccaf0e1a7ff3f7cbb3da4e0333f826ba",
+        "sumw": "69920f675fcab4bea59dd4f33e1fcc73af5464ad68bbd364f339274d9f0e9eb1",
+        "prototype_body": "704a32c2db59341d5838595ada374271ce9f4ba52c5c197dd73c67d57c1e76bb"
+      },
+      "helion_body_equals_prototype_body": true,
+      "sumw_checksum": 845,
+      "blob_file": "q8_k256_n64.blob"
+    },
+    {
+      "k": 256,
+      "n": 128,
+      "weight_pattern": "coord_weight",
+      "scale_pattern": "coord_scales",
+      "total_bytes": 33920,
+      "sha256": {
+        "blob": "3f97a0cf67cfa8c9bdf38909872d293e731538c202c3db43519dcdf3e7b86021",
+        "header": "09ea92c345a92e8b24e1177e1969eb8ee746d249fabb365d822a78222d8b8131",
+        "packed": "19b65dd7b0bab6165703971d3efbe8e303f2cb1aec8366e1595eaf0bf39c370b",
+        "scale": "b469fb04e561007539412869efb7ca59ed3e23ba48d3739e28b3e0e900988517",
+        "sumw": "45ccfa5d6e3c32002e10513fc1323fbb23766ccebc9a04ef5fde9f2e595d4178",
+        "prototype_body": "19b65dd7b0bab6165703971d3efbe8e303f2cb1aec8366e1595eaf0bf39c370b"
+      },
+      "helion_body_equals_prototype_body": true,
+      "sumw_checksum": 5918
+    },
+    {
+      "k": 512,
+      "n": 64,
+      "weight_pattern": "coord_weight",
+      "scale_pattern": "coord_scales",
+      "total_bytes": 33920,
+      "sha256": {
+        "blob": "f5fbde0521d7112286c29cd3071bf51ece7601fa23eb057d0698d6088102f955",
+        "header": "67010c311cb9edcd1f31243adb098b4b075c3c2f4f7366a205b880ad16240e9c",
+        "packed": "e0c476e6edca1889ea407ad35ddafecc0e70cb3489b1ce00be1d362a2a78715c",
+        "scale": "ae284f808c255b39afc578c283a14d37f40a664a39f509c66f847119c005fd4a",
+        "sumw": "e5d57000eec5d1cc5a87f0a12e2a633eea9a5d60c023aebc8ee66a5c6ef2d889",
+        "prototype_body": "aa620e9698d1cec62bb0f2c7f2cd2be41ff97c5e08d2a76b0114828f42ad33f2"
+      },
+      "helion_body_equals_prototype_body": false,
+      "sumw_checksum": -16111
+    },
+    {
+      "k": 512,
+      "n": 128,
+      "weight_pattern": "coord_weight",
+      "scale_pattern": "coord_scales",
+      "total_bytes": 67712,
+      "sha256": {
+        "blob": "75853a53bc0fc04306a9cf73628d952ebeb42eb416e9f1a1cf1d6c6805ab833e",
+        "header": "e0b2a30018752f6b4410903e07a72a8493c595e5468764f19072fc4a38a461f6",
+        "packed": "39a6ed8c236b4e41c4f3d656a5f5eec98a04789e1d5609dd5dd9554f48663add",
+        "scale": "097febb66bd41418ca1b70193287c7732b72ffef8ebd004652e4683d25300e7f",
+        "sumw": "dcb4402a41cad09993cb612c8864e8d088ad096418b52d54a4a93fb5c48076fc",
+        "prototype_body": "bf676f3d02affcc8bd2bf94ad29886ca4c0fa941fcb71437dd20fd17e8034125"
+      },
+      "helion_body_equals_prototype_body": false,
+      "sumw_checksum": -17395,
+      "blob_file": "q8_k512_n128.blob"
+    },
+    {
+      "k": 2048,
+      "n": 512,
+      "weight_pattern": "coord_weight",
+      "scale_pattern": "coord_scales",
+      "total_bytes": 1081472,
+      "sha256": {
+        "blob": "0ffef8ec676b7c1afec8acb6ec305dd02f4da2e68ac1324f26f8e37541ab3f36",
+        "header": "16ff2a021e28c88f691eda32555432b1ef7ddb5ffdf2e27d1ff2f6a4f85082c4",
+        "packed": "b1a472fa67e4d36b89e68b05bfa03f7a6f23702aac15e92deeeaf4e4d4127e7f",
+        "scale": "a8f981ed4d4875521bbf628cd1f393016eb04d2970471392b71d8ee7a303b3d5",
+        "sumw": "1428ee66cb695773ae5070d92373a1380e365f96f1e60fdeae0eaa36f36d98dd",
+        "prototype_body": "cdd192e332154335efd336ff8303e44d7f954008cac9e82c6a2f2f0641901c06"
+      },
+      "helion_body_equals_prototype_body": false,
+      "sumw_checksum": -634372
+    }
+  ]
+}
