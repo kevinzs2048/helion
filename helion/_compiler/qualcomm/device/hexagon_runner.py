@@ -19,8 +19,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import select
 import subprocess
+import uuid
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 from . import abi
@@ -315,3 +318,258 @@ def run_on_device(
         remote_dir=remote,
         status=status,
     )
+
+
+# --- resident session (M4.5) -------------------------------------------------
+
+class SessionState(str, Enum):
+    """CREATED -> OPEN -> CLOSED, or -> INVALIDATED from anywhere.
+
+    The transitions are enforced, not documented: a resident session is the
+    first lifecycle-bearing state on this backend, and the two ways it goes
+    wrong (using a dead session, and silently resurrecting one) are both
+    invisible unless the state machine refuses them.
+    """
+
+    CREATED = "created"
+    OPEN = "open"
+    CLOSED = "closed"
+    INVALIDATED = "invalidated"
+
+
+class ResidentSession:
+    """One long-lived runner process holding one FastRPC domain handle.
+
+    Opening a domain is expensive, so production wants it held across invokes.
+    What that buys in latency it costs in failure modes, and those are handled
+    explicitly here:
+
+    * **No transparent restart.** A session that died stays dead. Re-opening
+      under the same identity would let a caller believe state survived that did
+      not -- so ``invoke`` on a CLOSED or INVALIDATED session raises locally,
+      without touching the device.
+    * **Protocol corruption invalidates.** Bad JSON, a wrong ``session_id`` or a
+      non-monotonic ``request_id`` terminates the runner; the host sees EOF and
+      marks the session INVALIDATED. Answering request N with request M's result
+      is worse than failing.
+    * **An ABI or kernel error does NOT invalidate.** That is the kernel's
+      answer, not the transport's death, and the session stays usable -- the
+      distinction the caller needs in order to decide whether a retry is even
+      meaningful.
+    """
+
+    def __init__(
+        self,
+        cfg,
+        skel_so: Path,
+        runner_bin: Path,
+        build_id: str,
+        session_id: str | None = None,
+    ) -> None:
+        self.cfg = cfg
+        self.skel_so = skel_so
+        self.runner_bin = runner_bin
+        self.build_id = build_id
+        self.session_id = session_id or ("s" + uuid.uuid4().hex[:12])
+        self.state = SessionState.CREATED
+        self.remote_dir = f"{cfg.remote_dir}/{build_id}/{self.session_id}"
+        self.ready: dict[str, object] = {}
+        self.stats: dict[str, object] = {}
+        self._proc: subprocess.Popen[str] | None = None
+        self._request_id = 0
+
+    # -- state helpers --------------------------------------------------------
+    def _require_open(self, what: str) -> None:
+        from ..hexagon_device import SessionInvalidatedError
+
+        if self.state is SessionState.OPEN:
+            return
+        if self.state is SessionState.INVALIDATED:
+            raise SessionInvalidatedError(
+                what, 0, f"session {self.session_id} is INVALIDATED; reopen explicitly"
+            )
+        raise SessionInvalidatedError(
+            what, 0, f"session {self.session_id} is {self.state.value}, not open"
+        )
+
+    def _invalidate(self, why: str):
+        from ..hexagon_device import SessionInvalidatedError
+
+        self.state = SessionState.INVALIDATED
+        self._kill()
+        return SessionInvalidatedError("session", 0, f"{self.session_id}: {why}")
+
+    def _kill(self) -> None:
+        """Kill the local adb client AND the remote runner.
+
+        Killing the adb client does NOT terminate the process on the device --
+        it keeps running, holding its FastRPC domain handle, and accumulates one
+        orphan per timeout until the DSP refuses new sessions. This is why READY
+        carries the runner's pid: it is the only handle the host has on the
+        remote process once the pipe is gone.
+        """
+        if self._proc and self._proc.poll() is None:
+            self._proc.kill()
+            self._proc.wait(timeout=10)
+        pid = self.ready.get("pid")
+        if pid:
+            subprocess.run(
+                _adb(self.cfg, "shell", f"kill -9 {int(pid)} 2>/dev/null; true"),
+                capture_output=True,
+                text=True,
+            )
+            self.ready = {**self.ready, "pid": 0}  # do not re-kill a reused pid
+
+    # -- protocol -------------------------------------------------------------
+    def _readline(self, timeout: float) -> str:
+        """Read one protocol line, or invalidate on EOF/timeout."""
+        assert self._proc is not None and self._proc.stdout is not None
+        ready, _, _ = select.select([self._proc.stdout], [], [], timeout)
+        if not ready:
+            raise self._invalidate(f"no response within {timeout}s (runner killed)")
+        line = self._proc.stdout.readline()
+        if not line:
+            raise self._invalidate("runner produced EOF (process died)")
+        return line.strip()
+
+    def _request(self, payload: dict[str, object], timeout: float) -> dict[str, object]:
+        assert self._proc is not None and self._proc.stdin is not None
+        self._request_id += 1
+        payload = {
+            **payload,
+            "session_id": self.session_id,
+            "request_id": self._request_id,
+        }
+        try:
+            self._proc.stdin.write(json.dumps(payload, separators=(",", ":")) + "\n")
+            self._proc.stdin.flush()
+        except BrokenPipeError as e:
+            raise self._invalidate("stdin closed (runner died)") from e
+        line = self._readline(timeout)
+        try:
+            resp = json.loads(line)
+        except json.JSONDecodeError as e:
+            raise self._invalidate(f"malformed response: {line[:120]}") from e
+        # Out-of-order or foreign responses are corruption, not a retryable blip.
+        if resp.get("session_id") != self.session_id:
+            raise self._invalidate(f"response for another session: {resp}")
+        if resp.get("request_id") != self._request_id:
+            raise self._invalidate(
+                f"response out of order: got {resp.get('request_id')}, "
+                f"expected {self._request_id}"
+            )
+        return resp
+
+    # -- lifecycle ------------------------------------------------------------
+    def open(self, timeout: float = 60.0) -> dict[str, object]:
+        from ..hexagon_device import DeviceDispatchError
+
+        if self.state is not SessionState.CREATED:
+            raise DeviceDispatchError(
+                "session", 0, f"session may be opened once; state is {self.state.value}"
+            )
+        _sh(_adb(self.cfg, "shell", f"mkdir -p {self.remote_dir}"), "mkdir-session")
+        _sh(_adb(self.cfg, "push", str(self.skel_so), f"{self.remote_dir}/"), "push-skel")
+        _sh(_adb(self.cfg, "push", str(self.runner_bin), f"{self.remote_dir}/"), "push-runner")
+        _sh(_adb(self.cfg, "shell", f"chmod 755 {self.remote_dir}/{RUNNER_NAME}"), "chmod")
+        env = f"ADSP_LIBRARY_PATH={self.remote_dir} LD_LIBRARY_PATH={self.remote_dir}:/vendor/lib64"
+        cmd = _adb(
+            self.cfg,
+            "shell",
+            f"cd {self.remote_dir} && {env} ./{RUNNER_NAME} --resident "
+            f"--session-id={self.session_id} --build-id={self.build_id}",
+        )
+        self._proc = subprocess.Popen(
+            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, bufsize=1,
+        )
+        line = self._readline(timeout)
+        self.ready = json.loads(line)
+        if self.ready.get("event") != "ready" or self.ready.get("session_id") != self.session_id:
+            raise self._invalidate(f"bad READY: {line[:160]}")
+        self.state = SessionState.OPEN
+        return self.ready
+
+    def invoke(
+        self,
+        run_id: str,
+        inputs: list[tuple[Path | None, int]],
+        out_bytes: int,
+        local_out: Path,
+        abi_version: int = abi.ABI_VERSION,
+        mode: int = 0,
+        M: int = 0,
+        N: int = 0,
+        K: int = 0,
+        eps: float = 0.0,
+        timeout: float = 60.0,
+    ) -> RunResult:
+        from ..hexagon_device import DeviceDispatchError
+
+        self._require_open("invoke")
+        rdir = f"{self.remote_dir}/{run_id}"
+        _sh(_adb(self.cfg, "shell", f"mkdir -p {rdir}"), "mkdir-run")
+        req: dict[str, object] = {
+            "op": "invoke", "run_id": run_id, "abi": abi_version, "mode": mode,
+            "M": M, "N": N, "K": K, "eps": int(eps),
+            "out0": f"{rdir}/out0.bin", "out0_bytes": out_bytes,
+        }
+        for i, (path, nbytes) in enumerate(inputs):
+            if nbytes > 0:
+                if path is None:
+                    raise DeviceDispatchError("args", 0, f"in{i}: bytes>0 but no file")
+                _sh(_adb(self.cfg, "push", str(path), f"{rdir}/in{i}.bin"), f"push-in{i}")
+                req[f"in{i}"] = f"{rdir}/in{i}.bin"
+            req[f"in{i}_bytes"] = nbytes
+        resp = self._request(req, timeout)
+
+        local_out.unlink(missing_ok=True)  # never read a previous run's file
+        _sh(_adb(self.cfg, "pull", f"{rdir}/out0.bin", str(local_out)), "pull-out")
+        got = local_out.stat().st_size
+        if got != out_bytes:
+            raise DeviceDispatchError("pull", 0, f"pulled {got}, declared {out_bytes}")
+        return RunResult(
+            rpc_rc=int(resp["rpc_rc"]), output_path=local_out,
+            output_bytes=int(resp["output_bytes"]), build_id=self.build_id,
+            run_id=run_id, remote_dir=rdir, status=resp,
+        )
+
+    def close(self, timeout: float = 30.0) -> dict[str, object]:
+        """Close once for real; a second close is an idempotent local no-op.
+
+        The no-op must not create a new handle -- "close twice" is a caller bug
+        worth tolerating, "reopen on close" is a leak worth refusing.
+        """
+        if self.state in (SessionState.CLOSED, SessionState.INVALIDATED):
+            return self.stats
+        self._require_open("close")
+        try:
+            self.stats = self._request({"op": "close"}, timeout)
+        finally:
+            self._kill()
+            self.state = SessionState.CLOSED
+        return self.stats
+
+    def kill_runner(self) -> None:
+        """Test hook: simulate mid-life death. The session is NOT invalidated
+        here -- the next invoke must be what discovers it, which is the whole
+        behaviour under test."""
+        self._kill()
+
+    def stderr_text(self) -> str:
+        if self._proc and self._proc.stderr:
+            try:
+                return self._proc.stderr.read() or ""
+            except ValueError:
+                return ""
+        return ""
+
+    def __enter__(self) -> "ResidentSession":
+        self.open()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        if self.state is SessionState.OPEN:
+            self.close()
+        else:
+            self._kill()

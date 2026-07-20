@@ -493,3 +493,106 @@ def hvx_evidence(so_path: Path, sdk_root: Path, symbol: str) -> dict[str, object
 
 def new_run_id() -> str:
     return "r" + uuid.uuid4().hex[:12]
+
+
+# --------------------------------------------------------------- VTCM probe
+# Kernel status codes live BELOW 1000 (1000+ is the ABI/marshaling band), so a
+# VTCM acquisition failure can never be mistaken for a wire-level error.
+HEX_KSTAT_VTCM_ACQUIRE_FAILED = 201
+HEX_KSTAT_VTCM_VERIFY_FAILED = 202
+
+VTCM_PROBE_BYTES = 4096
+VTCM_PATTERN = 0x5A3C
+
+VTCM_KERNEL = """/* VTCM probe: acquire, write, verify and release WITHIN one RPC.
+ *
+ * The discipline this exists to prove: a VTCM lease taken in one FastRPC method
+ * is NOT mapped in another. Reserving in open() and dereferencing in run() is
+ * the classic 0x8000040D fault, so this kernel acquires and releases inside
+ * every single call and keeps NO static/global VTCM pointer between calls --
+ * there is deliberately no place to cache one.
+ *
+ * `request_id` is written into the buffer and read back, so the check proves
+ * THIS call's data round-tripped, not that some earlier call's data survived.
+ */
+#include "HAP_compute_res.h"
+#include "helion_hexagon_abi.h"
+
+#define KSTAT_VTCM_ACQUIRE_FAILED 201
+#define KSTAT_VTCM_VERIFY_FAILED  202
+
+int helion_vtcm_probe(int request_id, int fail_inject, unsigned int *out_checksum,
+                      unsigned int *out_bytes){
+    unsigned int vsz = 4096;
+    if (fail_inject) return KSTAT_VTCM_ACQUIRE_FAILED;   /* injected, no acquire */
+
+    compute_res_attr_t attr;
+    HAP_compute_res_attr_init(&attr);
+    HAP_compute_res_attr_set_serialize(&attr, 0);
+    HAP_compute_res_attr_set_cache_mode(&attr, 1);
+    HAP_compute_res_attr_set_vtcm_param_v2(&attr, vsz, vsz, vsz);
+    unsigned int rctx = HAP_compute_res_acquire(&attr, 1000000);
+    if (!rctx) return KSTAT_VTCM_ACQUIRE_FAILED;
+
+    void *p = 0;
+    unsigned int got = vsz;
+    if (HAP_compute_res_attr_get_vtcm_ptr_v2(&attr, &p, &got) != 0 || !p) {
+        HAP_compute_res_release(rctx);
+        return KSTAT_VTCM_ACQUIRE_FAILED;
+    }
+
+    /* Latch in THIS call's context before touching it -- the reservation alone
+     * does not make the mapping live here. */
+    HAP_compute_res_acquire_cached(rctx, 1000000);
+
+    volatile unsigned int *v = (volatile unsigned int *)p;
+    const unsigned int n = got / 4u;
+    for (unsigned int i = 0; i < n; ++i)
+        v[i] = ((unsigned int)request_id << 16) ^ (0x5A3Cu + i);
+
+    unsigned int sum = 0;
+    int bad = 0;
+    for (unsigned int i = 0; i < n; ++i) {
+        unsigned int want = ((unsigned int)request_id << 16) ^ (0x5A3Cu + i);
+        if (v[i] != want) bad = 1;
+        sum += v[i];
+    }
+
+    HAP_compute_res_release_cached(rctx);
+    HAP_compute_res_release(rctx);
+    if (bad) return KSTAT_VTCM_VERIFY_FAILED;
+    *out_checksum = sum;
+    /* Report the size actually granted: VTCM is handed out at the hardware's
+     * granularity, which need not equal the request, and the host cannot model
+     * the checksum without knowing it. */
+    *out_bytes = got;
+    return HEX_OK;
+}
+"""
+
+VTCM_ADAPTER = """#include "helion_hexagon_abi.h"
+int helion_vtcm_probe(int request_id, int fail_inject, unsigned int *out_checksum,
+                      unsigned int *out_bytes);
+int helion_kernel_entry(int mode,int M,int N,int K,float eps,
+    const unsigned char* in0,int in0Len,const unsigned char* in1,int in1Len,
+    const unsigned char* in2,int in2Len,unsigned char* out0,int out0Len){
+    (void)eps;(void)in0;(void)in0Len;(void)in1;(void)in1Len;(void)in2;(void)in2Len;
+    (void)mode;(void)K;
+    if(out0Len < 12) return HEX_ERR_OUT_TOO_SHORT;
+    unsigned int cks = 0, nb = 0;
+    int st = helion_vtcm_probe(M, N, &cks, &nb);   /* M=request_id, N=fail_inject */
+    ((unsigned int*)out0)[0] = (unsigned int)st;
+    ((unsigned int*)out0)[1] = cks;
+    ((unsigned int*)out0)[2] = nb;
+    return st;   /* kernel status travels as the rc; <1000 by construction */
+}
+"""
+
+
+def vtcm_expected_checksum(request_id: int, nbytes: int = VTCM_PROBE_BYTES) -> int:
+    """The checksum the probe must report for this request_id."""
+    n = nbytes // 4
+    total = 0
+    for i in range(n):
+        total = (total + (((request_id << 16) & 0xFFFFFFFF) ^ ((VTCM_PATTERN + i) & 0xFFFFFFFF))) & 0xFFFFFFFF
+    return total

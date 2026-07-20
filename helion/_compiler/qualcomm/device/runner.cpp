@@ -19,9 +19,14 @@
  * that a later step reads as a result.
  */
 
+#include <dirent.h>
+#include <unistd.h>
+
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iostream>
 #include <string>
 #include <vector>
 
@@ -98,9 +103,255 @@ void load_input(BufArg &b, const char *name) {
     std::fclose(f);
 }
 
+
+/* ---------------------------------------------------------------- resident --
+ * A resident session keeps ONE FastRPC domain handle across many invokes. That
+ * is the whole point (open is expensive), and it is also the first lifecycle
+ * state this runner has ever held -- so the failure modes it introduces are
+ * handled explicitly rather than papered over:
+ *
+ *   * protocol corruption (bad JSON, wrong session, non-monotonic request_id)
+ *     TERMINATES the runner. The host then sees EOF and marks the session
+ *     invalidated. Continuing after a desync would silently answer request N
+ *     with request M's result.
+ *   * an ABI or kernel error is NOT a session failure: it ends that one invoke
+ *     and the session stays usable.
+ *
+ * There is deliberately no auto-reopen: a session that died must be visible as
+ * dead, not quietly replaced by a new one wearing the same id.
+ */
+
+long g_rpcmem_allocs = 0, g_rpcmem_frees = 0;
+long g_domain_opens = 0, g_domain_closes = 0;
+long g_invoke_ok = 0, g_invoke_fail = 0;
+
+unsigned char *rpc_alloc(int bytes) {
+    void *p = rpcmem_alloc(25, 1, bytes);
+    if (p) ++g_rpcmem_allocs;
+    return static_cast<unsigned char *>(p);
+}
+
+void rpc_free(unsigned char *p) {
+    if (p) { rpcmem_free(p); ++g_rpcmem_frees; }
+}
+
+/* Open FDs, read from /proc/self/fd. A resident session that leaks a handle
+ * shows up here long before allocation starts failing. */
+int fd_count() {
+    DIR *d = opendir("/proc/self/fd");
+    if (!d) return -1;
+    int n = 0;
+    while (struct dirent *e = readdir(d)) {
+        if (e->d_name[0] != '.') ++n;
+    }
+    closedir(d);
+    return n;
+}
+
+/* Minimal flat-JSON field readers. Both sides of this protocol are machine
+ * generated, so a full parser would be weight without benefit -- but anything
+ * these cannot read is treated as corruption, never guessed at. */
+bool json_str(const std::string &line, const char *key, std::string *out) {
+    /* Tolerate whitespace after the colon: a serializer that pretty-prints
+     * `"k": "v"` is still valid JSON, and a parser that only accepts `"k":"v"`
+     * rejects it as corruption -- which then looks like a dead runner. */
+    const std::string pat = std::string("\"") + key + "\":";
+    const size_t a = line.find(pat);
+    if (a == std::string::npos) return false;
+    size_t b = a + pat.size();
+    while (b < line.size() && line[b] == ' ') ++b;
+    if (b >= line.size() || line[b] != '"') return false;
+    ++b;
+    const size_t e = line.find('"', b);
+    if (e == std::string::npos) return false;
+    *out = line.substr(b, e - b);
+    return true;
+}
+
+bool json_num(const std::string &line, const char *key, long long *out) {
+    const std::string pat = std::string("\"") + key + "\":";
+    const size_t a = line.find(pat);
+    if (a == std::string::npos) return false;
+    size_t b = a + pat.size();
+    while (b < line.size() && (line[b] == ' ')) ++b;
+    const size_t st = b;
+    if (b < line.size() && (line[b] == '-' || line[b] == '+')) ++b;
+    while (b < line.size() && (isdigit((unsigned char)line[b]) || line[b] == '.')) ++b;
+    if (b == st) return false;
+    *out = std::atoll(line.substr(st, b - st).c_str());
+    return true;
+}
+
+[[noreturn]] void protocol_abort(const std::string &why) {
+    /* stderr, never stdout: stdout carries protocol only. Exiting is what makes
+     * the session invalid on the host side -- there is no "recover and hope". */
+    std::fprintf(stderr, "runner[protocol]: %s\n", why.c_str());
+    std::fflush(stderr);
+    std::exit(3);
+}
+
+/* Resident-mode input load. Same contract as the one-shot path -- the declared
+ * byte count must equal the file's real size -- but allocations are counted, so
+ * a leak across a hundred invokes is visible rather than inferred. */
+void load_input_res(BufArg &b, const char *name) {
+    if (b.bytes == 0) {
+        b.mem = rpc_alloc(1);   /* aligned dummy; LOGICAL length stays 0 */
+        if (!b.mem) protocol_abort(std::string(name) + ": dummy alloc failed");
+        b.mem[0] = 0;
+        return;
+    }
+    if (b.path.empty()) protocol_abort(std::string(name) + ": bytes>0 but no path");
+    const long real = file_size(b.path);
+    if (real != b.bytes) {
+        protocol_abort(std::string(name) + ": declared " + std::to_string(b.bytes) +
+                       " but file holds " + std::to_string(real));
+    }
+    b.mem = rpc_alloc(b.bytes);
+    if (!b.mem) protocol_abort(std::string(name) + ": rpcmem_alloc failed");
+    std::FILE *f = std::fopen(b.path.c_str(), "rb");
+    if (!f) protocol_abort(std::string(name) + ": reopen failed");
+    const size_t got = std::fread(b.mem, 1, (size_t)b.bytes, f);
+    std::fclose(f);
+    if (got != (size_t)b.bytes) protocol_abort(std::string(name) + ": short read");
+}
+
+/* Temp-then-rename, as in the one-shot path: a failed invoke must never leave a
+ * partial file that the next step reads as this invoke's result. */
+void write_output_res(const BufArg &out) {
+    const std::string tmp = out.path + ".part";
+    std::remove(tmp.c_str());
+    std::FILE *f = std::fopen(tmp.c_str(), "wb");
+    if (!f) protocol_abort("cannot create " + tmp);
+    const size_t wrote = std::fwrite(out.mem, 1, (size_t)out.bytes, f);
+    const int cerr_ = std::fclose(f);
+    if (wrote != (size_t)out.bytes || cerr_ != 0) {
+        std::remove(tmp.c_str());
+        protocol_abort("short write to " + tmp);
+    }
+    std::remove(out.path.c_str());
+    if (std::rename(tmp.c_str(), out.path.c_str()) != 0) {
+        protocol_abort("rename to " + out.path + " failed");
+    }
+}
+
+int resident_main(const std::string &session_id, const std::string &build_id) {
+    std::printf(
+        "{\"event\":\"ready\",\"abi_version\":%d,\"build_id\":\"%s\","
+        "\"session_id\":\"%s\",\"pid\":%d,\"fd_count\":%d}\n",
+        HELION_HEXAGON_ABI_VERSION, build_id.c_str(), session_id.c_str(),
+        (int)getpid(), fd_count());
+    std::fflush(stdout);
+
+    remote_rpc_control_unsigned_module um;
+    um.domain = CDSP_DOMAIN_ID;
+    um.enable = 1;
+    if (remote_session_control(DSPRPC_CONTROL_UNSIGNED_MODULE, &um, sizeof(um)) != 0) {
+        protocol_abort("unsigned PD enable failed");
+    }
+    remote_handle64 h = static_cast<remote_handle64>(-1);
+    const int orc = helion_hexagon_open(helion_hexagon_URI "&_dom=cdsp", &h);
+    if (orc != 0) protocol_abort("open rc=" + std::to_string(orc));
+    ++g_domain_opens;
+
+    long long last_request = 0;
+    std::string line;
+    while (std::getline(std::cin, line)) {
+        if (line.empty()) continue;
+        std::string op, sid;
+        long long rid = 0;
+        if (!json_str(line, "op", &op) || !json_str(line, "session_id", &sid) ||
+            !json_num(line, "request_id", &rid)) {
+            protocol_abort("malformed request: " + line.substr(0, 120));
+        }
+        if (sid != session_id) protocol_abort("session_id mismatch: " + sid);
+        if (rid <= last_request) {
+            protocol_abort("request_id not monotonic: " + std::to_string(rid) +
+                           " after " + std::to_string(last_request));
+        }
+        last_request = rid;
+
+        if (op == "close") {
+            helion_hexagon_close(h);
+            ++g_domain_closes;
+            std::printf(
+                "{\"op\":\"close\",\"session_id\":\"%s\",\"request_id\":%lld,"
+                "\"status\":\"closed\",\"fd_count\":%d,\"rpcmem_alloc\":%ld,"
+                "\"rpcmem_free\":%ld,\"domain_open\":%ld,\"domain_close\":%ld,"
+                "\"invoke_ok\":%ld,\"invoke_fail\":%ld}\n",
+                session_id.c_str(), rid, fd_count(), g_rpcmem_allocs, g_rpcmem_frees,
+                g_domain_opens, g_domain_closes, g_invoke_ok, g_invoke_fail);
+            std::fflush(stdout);
+            return 0;
+        }
+        if (op != "invoke") protocol_abort("unknown op: " + op);
+
+        long long mode = 0, M = 0, N = 0, K = 0, ob = 0;
+        double eps = 0;
+        std::string outp, runid;
+        json_num(line, "mode", &mode);
+        json_num(line, "M", &M);
+        json_num(line, "N", &N);
+        json_num(line, "K", &K);
+        { long long e = 0; if (json_num(line, "eps", &e)) eps = (double)e; }
+        if (!json_str(line, "run_id", &runid) || !json_str(line, "out0", &outp) ||
+            !json_num(line, "out0_bytes", &ob) || ob <= 0) {
+            protocol_abort("invoke missing run_id/out0/out0_bytes");
+        }
+        long long abiv = HELION_HEXAGON_ABI_VERSION;
+        json_num(line, "abi", &abiv);
+
+        BufArg in[3];
+        for (int i = 0; i < 3; ++i) {
+            const std::string tag = "in" + std::to_string(i);
+            std::string p;
+            long long nb = 0;
+            if (json_str(line, tag.c_str(), &p)) in[i].path = p;
+            json_num(line, (tag + "_bytes").c_str(), &nb);
+            in[i].bytes = (int)nb;
+            load_input_res(in[i], tag.c_str());
+        }
+        BufArg out;
+        out.path = outp;
+        out.bytes = (int)ob;
+        out.mem = rpc_alloc(out.bytes);
+        if (!out.mem) protocol_abort("out0 rpcmem_alloc failed");
+        std::memset(out.mem, 0xA5, (size_t)out.bytes);
+
+        const int rc = helion_hexagon_run(h, (int)abiv, (int)mode, (int)M, (int)N,
+                                          (int)K, (float)eps,
+                                          in[0].mem, in[0].bytes,
+                                          in[1].mem, in[1].bytes,
+                                          in[2].mem, in[2].bytes,
+                                          out.mem, out.bytes);
+        if (rc == HEX_OK) ++g_invoke_ok; else ++g_invoke_fail;
+
+        write_output_res(out);
+        for (int i = 0; i < 3; ++i) rpc_free(in[i].mem);
+        rpc_free(out.mem);
+
+        std::printf(
+            "{\"op\":\"invoke\",\"session_id\":\"%s\",\"request_id\":%lld,"
+            "\"run_id\":\"%s\",\"rpc_rc\":%d,\"output_bytes\":%d,"
+            "\"fd_count\":%d}\n",
+            session_id.c_str(), rid, runid.c_str(), rc, out.bytes, fd_count());
+        std::fflush(stdout);
+    }
+    /* EOF without an explicit close: the host loses the session. Close the
+     * domain so the handle is not leaked on the way out. */
+    helion_hexagon_close(h);
+    ++g_domain_closes;
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--resident") == 0) {
+            return resident_main(opt(argc, argv, "session-id", true),
+                                 opt(argc, argv, "build-id", true));
+        }
+    }
     const std::string build_id = opt(argc, argv, "build-id", true);
     const std::string run_id = opt(argc, argv, "run-id", true);
     const int abi_version = std::atoi(opt(argc, argv, "abi", true).c_str());
