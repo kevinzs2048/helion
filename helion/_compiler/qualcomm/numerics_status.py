@@ -38,6 +38,13 @@ QF32_EPILOGUE_UNVALIDATED = "qf32_epilogue_unvalidated"
 # v73's qf32 behaviour and does not transfer to another ISA.
 QF32_EPILOGUE_VALIDATED_V73 = "qf32_epilogue_validated_v73"
 
+# The FUSED matmuls: integer dot and qf32 epilogue in one pass, verified
+# bit-identical to the staged chain (same arithmetic, same order -- fusing moves
+# where the partial lives, not what it means) and inside the same envelope
+# against the scalar gold. Same v73 restriction and same subnormal domain.
+Q8_FUSED_QF32_VALIDATED_V73 = "q8_fused_qf32_validated_v73"
+Q4_FUSED_QF32_VALIDATED_V73 = "q4_fused_qf32_validated_v73"
+
 # Integer-only paths: no rounding exists, so there is nothing to validate.
 INTEGER_EXACT = "integer_exact"
 
@@ -47,6 +54,8 @@ UNKNOWN = "unknown"
 ALL_STATUSES = (
     SCALAR_IEEE_VALIDATED,
     QF32_EPILOGUE_VALIDATED_V73,
+    Q8_FUSED_QF32_VALIDATED_V73,
+    Q4_FUSED_QF32_VALIDATED_V73,
     QF32_EPILOGUE_UNVALIDATED,
     INTEGER_EXACT,
     UNKNOWN,
@@ -56,7 +65,13 @@ ALL_STATUSES = (
 # allow-list rather than a deny-list: a status added later is not production
 # ready until someone says so.
 PRODUCTION_READY_STATUSES = frozenset(
-    {SCALAR_IEEE_VALIDATED, QF32_EPILOGUE_VALIDATED_V73, INTEGER_EXACT}
+    {
+        SCALAR_IEEE_VALIDATED,
+        QF32_EPILOGUE_VALIDATED_V73,
+        Q8_FUSED_QF32_VALIDATED_V73,
+        Q4_FUSED_QF32_VALIDATED_V73,
+        INTEGER_EXACT,
+    }
 )
 
 STATUS_REASONS = {
@@ -71,6 +86,14 @@ STATUS_REASONS = {
         "inside the V73_QF32_EPILOGUE envelope on v73, with the subnormal "
         "and non-finite domain routed to the scalar path; NOT transferable "
         "to another architecture"
+    ),
+    Q8_FUSED_QF32_VALIDATED_V73: (
+        "fused Q8 matmul: bit-identical to the staged chain and inside "
+        "V73_QF32_EPILOGUE against the scalar gold, on v73"
+    ),
+    Q4_FUSED_QF32_VALIDATED_V73: (
+        "fused Q4 matmul: bit-identical to the staged chain and inside "
+        "V73_QF32_EPILOGUE against the scalar gold, on v73"
     ),
     INTEGER_EXACT: "integer arithmetic; no rounding to model",
     UNKNOWN: "no evidence recorded",
