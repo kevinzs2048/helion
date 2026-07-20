@@ -14,13 +14,15 @@ and everything that must be true for the result to be trustworthy.
 | **`NUMERICS.md`** | **which paths are bit-exact and which are not, and why.** Read this before treating a non-bit-exact fp32 result as a regression. |
 | `helion_pack_format.h` | generated C view of the packed-weight blob header (drift-tested against `pack_format.py`). |
 | **[`../PACK_FORMAT.md`](../PACK_FORMAT.md)** | **the packed-weight layout contract.** Read this before comparing packed bytes against another repo's. |
+| **[`../QUANTIZED_API.md`](../QUANTIZED_API.md)** | **how to call the fused int8/int4 path**, and what the two performance ratios mean. |
+| [`../MERGE_CHECKLIST.md`](../MERGE_CHECKLIST.md) | M5 branch inventory and the recommended merge order. |
 
 ## Which entry reaches which kernel
 
 | entry | path |
 |---|---|
 | graph `mm(uint8, int8)` / `addmm` | **legacy only** |
-| `quantized_api.hexagon_quantized_matmul` | **fused Hexagon path** |
+| `quantized_api.hexagon_quantized_matmul` | **fused Hexagon path** (QCS8550, Hexagon v73 DSP/HVX) |
 
 The graph path is not wired to the fused kernels and must not be described as
 though it were. The M5-F1.0 audit found the matched subgraph carries no scale of

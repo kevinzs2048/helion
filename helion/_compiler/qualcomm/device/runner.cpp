@@ -399,9 +399,10 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
         std::printf(
             "{\"op\":\"invoke\",\"session_id\":\"%s\",\"request_id\":%lld,"
             "\"run_id\":\"%s\",\"rpc_rc\":%d,\"output_bytes\":%d,"
-            "\"invoke_us\":%lld,\"canary_ok\":%d,\"fd_count\":%d}\n",
+            "\"invoke_us\":%lld,\"canary_ok\":%d,\"mode\":%d,"
+            "\"fd_count\":%d}\n",
             session_id.c_str(), rid, runid.c_str(), rc, out.bytes, invoke_us,
-            canary_ok, fd_count());
+            canary_ok, (int)mode, fd_count());
         std::fflush(stdout);
     }
     /* EOF without an explicit close: the host loses the session. Close the

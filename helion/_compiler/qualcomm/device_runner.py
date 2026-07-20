@@ -73,6 +73,12 @@ class HexagonDeviceRunner:
         self._runner_bin: Path | None = None
         self.stats = {"kernel_builds": 0, "kernel_cache_hits": 0,
                       "sessions_opened": 0, "session_reuses": 0, "invocations": 0}
+        # Packed weights are owned by the CALLER, so the runner cannot cache
+        # them -- but it can record which ones it has already seen, which is what
+        # makes "blob hit" a checkable claim rather than an inference from the
+        # handle being the same object.
+        self._seen_blobs: set[str] = set()
+        self._last = {"kernel": None, "session": None, "blob": None}
 
     # -- artifacts ------------------------------------------------------------
     def _runner(self) -> Path:
@@ -90,7 +96,9 @@ class HexagonDeviceRunner:
         cid = key.cache_id
         if cid in self._builds:
             self.stats["kernel_cache_hits"] += 1
+            self._last["kernel"] = "hit"
             return self._builds[cid]
+        self._last["kernel"] = "miss"
         src = fused.kernel_c()
         t0 = time.time()
         res = hx.cross_compile_skel(
@@ -108,7 +116,9 @@ class HexagonDeviceRunner:
         s = self._sessions.get(b.cache_id)
         if s is not None and s.state is hr.SessionState.OPEN:
             self.stats["session_reuses"] += 1
+            self._last["session"] = "hit"
             return s
+        self._last["session"] = "miss"
         if s is not None:
             # A dead session must not be silently replaced under the same
             # identity -- it is dropped and a new one is opened explicitly.
@@ -136,6 +146,8 @@ class HexagonDeviceRunner:
             raise DeviceRunnerError("route decision carries no device mode")
         m, k = act.shape
         n = handle.n
+        self._last["blob"] = "hit" if handle.cache_id in self._seen_blobs else "miss"
+        self._seen_blobs.add(handle.cache_id)
         b = self.build_for(mode, hvx=hvx, fast_fake=fast_fake)
         sess = self._session(b)
         rid = "q" + uuid.uuid4().hex[:10]
@@ -172,6 +184,10 @@ class HexagonDeviceRunner:
             "session_id": sess.session_id,
             "rpc_count": 1,
             "rpc_rc": res.rpc_rc,
+            "cache": dict(self._last),
+            "compiled_mode": mode,
+            "executed_mode": res.status.get("mode", mode),
+            "request_id": res.status.get("request_id"),
             "counters": dict(zip(fused.CN_NAMES, cnt)) if cnt else None,
             "fallback_lanes": (cnt[fused.CN_FB] if cnt else None),
             "partial_ddr_bytes": (cnt[fused.CN_PARTIAL_BYTES] if cnt else None),
