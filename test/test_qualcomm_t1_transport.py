@@ -220,3 +220,35 @@ class TestProtocolV3ResidentWeight(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDocumentedRatiosAreArithmetic(unittest.TestCase):
+    """Every published ratio must follow from the numbers published beside it.
+
+    This exists because it did not once: the warm device/host ratio was written
+    as 1.45x while the table beside it said 8,513 us and 5,311 us, which is
+    1.60x. The 1.45 was real but came from an earlier exploratory run -- two
+    batches spliced into one claim, which is exactly what the same document
+    tells the reader not to do. Review did not catch it; arithmetic does.
+    """
+
+    DOC = Path(hr.__file__).parent.parent / "QUANTIZED_API.md"
+
+    def test_the_warm_ratios_match_the_warm_numbers(self):
+        text = self.DOC.read_text()
+        # the acceptance batch, stated once and used for every ratio
+        self.assertIn("8,513", text)
+        self.assertIn("5,311", text)
+        for num, den, claimed in ((173038, 8513, 20.32),
+                                  (67851, 8513, 7.98),
+                                  (8513, 5311, 1.60)):
+            with self.subTest(ratio=f"{num}/{den}"):
+                self.assertAlmostEqual(num / den, claimed, places=1)
+                self.assertIn(f"{claimed:.2f}", text)
+
+    def test_the_superseded_ratio_is_marked_superseded_not_deleted(self):
+        """The wrong number stays visible, labelled -- the M5-G rule."""
+        text = self.DOC.read_text()
+        i = text.find("1.45")
+        self.assertGreater(i, 0, "the corrected figure should still be recorded")
+        self.assertIn("wrong", text[i - 200:i + 200])

@@ -96,7 +96,7 @@ the first reply byte arrived after 9.9 ms (transit plus the kernel, as expected)
 and the **remaining bytes of that same 22 KB reply took a further 40.7 ms**. The
 runner's stdout was default 4 KB-buffered on a pipe, so one reply left the device
 as several adb packets. One `setvbuf` to a 1 MB buffer took the warm call to
-8.7 ms.
+8.5 ms.
 
 So the warm wall clock had three causes, and only the third was the big one:
 
@@ -122,7 +122,18 @@ one resident session, warmup 10 + 50 measured):
 | weight bytes per warm call | **0** (was 1,081,472) |
 | device invoke (FastRPC) | 1.7 ms |
 | cold first call | 1,703.8 ms, including the one `weight_put` |
-| vs `execution="host"` (5.3 ms) | 1.45× slower, was 32× |
+| vs `execution="host"` (5.311 ms, same batch) | device **1.60× slower** (host 1.60× faster), was 32× |
+
+Every ratio above is computed from ONE batch: 8,513 µs device against 5,311 µs
+host, both medians of the same acceptance run — 20.32× over the 173.038 ms
+baseline, 7.98× over T1's 67.851 ms, and 1.60× slower than host.
+
+That last figure was first reported as 1.45×, which was wrong: 1.45 is
+8,694 / 5,981 from an earlier exploratory run, and quoting it beside numbers from
+the acceptance run silently spliced two batches. The commit message of `22d495e4`
+still carries the stale 1.45×; it is not amended, for the same reason the M5-G
+erratum did not rewrite `93d8e792` — a corrected record is worth more than a
+clean one. **This table is the authority.**
 
 The cold/warm split is the honest way to read this: the weight is uploaded once
 per handle per session, and every call after that pays neither an adb process nor
