@@ -1,0 +1,120 @@
+{
+ "module_file": "2ad34ba4dd271ffad7561b3a931755f36a35c1877ffa682f5e7d32e9055bfcc4",
+ "candidates": {
+  "A": {
+   "kernel_c_sha256": "0d75be2cf7ac96948b1901548c75d63775d6bf86ac1f59026741ba4a4a2cfcb4",
+   "adapter_c_sha256": "e2281bd0b034f885d82002c797cc518b85945dfee9f9bdc08b5ac1e6365532f8",
+   "so_path": "/tmp/d1build/skel_A/libhelion_hexagon_skel.so",
+   "so_sha256": "409b53bf580010899916355f8a3096588c2837a151ac7ce5d8cd78f653207e54",
+   "symbol": "f32_epilogue_hvx",
+   "disassembly_sha256": "8b251401a42566036dac496242fdd5fb1b471216b0692ea5324fbe4d66975193",
+   "mode_used": 15,
+   "shape": {
+    "symbol": "f32_epilogue_hvx",
+    "mpy_sf_sf": 5,
+    "mpy_qf32_qf32": 0,
+    "add_sf_sf": 4,
+    "add_qf32_qf32": 0,
+    "add_qf32_sf": 0,
+    "narrow_qf32_to_sf": 9,
+    "qf32_total": 18,
+    "sfadd": 4,
+    "sfmpy": 5,
+    "vrmpy": 0,
+    "instructions": 309
+   }
+  },
+  "B": {
+   "kernel_c_sha256": "1e80385031e1d61ed42662cc7abd783b8cb6d094e301f3b5e6b42c113caa1efc",
+   "adapter_c_sha256": "e2281bd0b034f885d82002c797cc518b85945dfee9f9bdc08b5ac1e6365532f8",
+   "so_path": "/tmp/d1build/skel_B/libhelion_hexagon_skel.so",
+   "so_sha256": "f6ebd9de9dbcea2b383905897bb40911ac79aef7e3ea586c2060af7463d8519e",
+   "symbol": "f32_epilogue_hvx",
+   "disassembly_sha256": "c025b52167c0f4601db6724e6f85c9f0467442c80374b69e99e47eeddfa2ff1b",
+   "mode_used": 15,
+   "shape": {
+    "symbol": "f32_epilogue_hvx",
+    "mpy_sf_sf": 4,
+    "mpy_qf32_qf32": 1,
+    "add_sf_sf": 0,
+    "add_qf32_qf32": 3,
+    "add_qf32_sf": 0,
+    "narrow_qf32_to_sf": 2,
+    "qf32_total": 18,
+    "sfadd": 4,
+    "sfmpy": 5,
+    "vrmpy": 0,
+    "instructions": 310
+   }
+  },
+  "A1": {
+   "kernel_c_sha256": "c9ef64f0471138c3cacad59aa1e4ebe2d1f3f8673b6c55ea0c4c23cd3aa7788b",
+   "adapter_c_sha256": "e2281bd0b034f885d82002c797cc518b85945dfee9f9bdc08b5ac1e6365532f8",
+   "so_path": "/tmp/d1build/skel_A1/libhelion_hexagon_skel.so",
+   "so_sha256": "7499780136cfd5d1abdabbaffcb0ea66b60fdf899fee2baeef0f2735f0cc2b98",
+   "symbol": "f32_epilogue_hvx",
+   "disassembly_sha256": "76073ebabc95ba1548b0dacb361030e38ffb524b32c32f679bd50d4cfe74fb96",
+   "mode_used": 15,
+   "shape": {
+    "symbol": "f32_epilogue_hvx",
+    "mpy_sf_sf": 9,
+    "mpy_qf32_qf32": 1,
+    "add_sf_sf": 0,
+    "add_qf32_qf32": 0,
+    "add_qf32_sf": 4,
+    "narrow_qf32_to_sf": 6,
+    "qf32_total": 26,
+    "sfadd": 4,
+    "sfmpy": 5,
+    "vrmpy": 0,
+    "instructions": 333
+   }
+  },
+  "A2": {
+   "kernel_c_sha256": "2019b02cc35022ae2d51e74b7a78702ed7a4ccd6bb4b6906215bca2971f9a626",
+   "adapter_c_sha256": "e2281bd0b034f885d82002c797cc518b85945dfee9f9bdc08b5ac1e6365532f8",
+   "so_path": "/tmp/d1build/skel_A2/libhelion_hexagon_skel.so",
+   "so_sha256": "823dbfc520444235076488d9ca4a6f4da83bd1d3f5d3c64fb9a8de632245b42e",
+   "symbol": "f32_epilogue_hvx",
+   "disassembly_sha256": "94526288eb3705f7171418953c53b10930263a7228fcccdc48d590833ef39ff9",
+   "mode_used": 15,
+   "shape": {
+    "symbol": "f32_epilogue_hvx",
+    "mpy_sf_sf": 5,
+    "mpy_qf32_qf32": 0,
+    "add_sf_sf": 0,
+    "add_qf32_qf32": 0,
+    "add_qf32_sf": 4,
+    "narrow_qf32_to_sf": 5,
+    "qf32_total": 18,
+    "sfadd": 4,
+    "sfmpy": 5,
+    "vrmpy": 0,
+    "instructions": 310
+   }
+  },
+  "C": {
+   "kernel_c_sha256": "8d32476fb27d31185b1805a33ec5473e23baa75524e0249da35eb262a20d2335",
+   "adapter_c_sha256": "1fddcab520fe6d04fdf163af0cc46a642ad81ca338fe1b168cf5f4fbdafcd26b",
+   "so_path": "/tmp/d1build/skel_C/libhelion_hexagon_skel.so",
+   "so_sha256": "2c81bff091b7ca8999a600666dae2606c6bed50d6c964c2fe472bea5cafae7e3",
+   "symbol": "f32_epilogue_scalar",
+   "disassembly_sha256": "ae15986c07647b82a68e92743313c42976eab48f56ee7c2c7ebff6a553545449",
+   "mode_used": 13,
+   "shape": {
+    "symbol": "f32_epilogue_scalar",
+    "mpy_sf_sf": 0,
+    "mpy_qf32_qf32": 0,
+    "add_sf_sf": 0,
+    "add_qf32_qf32": 0,
+    "add_qf32_sf": 0,
+    "narrow_qf32_to_sf": 0,
+    "qf32_total": 0,
+    "sfadd": 4,
+    "sfmpy": 5,
+    "vrmpy": 0,
+    "instructions": 112
+   }
+  }
+ }
+}
