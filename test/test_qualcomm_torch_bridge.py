@@ -296,7 +296,7 @@ class TestDispatcherBoundary(unittest.TestCase):
         q, a, z = _act(4, SMALL[0], symmetric=True)
         torch_op.REGISTRY.register(h)
         via_op = torch.ops.helion_hexagon.quantized_linear(
-            q, a, z, ab.correction_vector(h), h.cache_id, h.n, "host")
+            q, a, z.to(torch.int32), h.cache_id, h.n, "host", "auto")
         direct = _bridged(q, a, z, h)
         self.assertTrue(torch.equal(via_op, direct))
 
@@ -307,7 +307,7 @@ class TestDispatcherBoundary(unittest.TestCase):
             q = torch.zeros(5, 512, dtype=torch.int8)
             out = torch.ops.helion_hexagon.quantized_linear(
                 q, torch.ones(5), torch.zeros(5, dtype=torch.int32),
-                torch.zeros(128), "never-registered-id", 128, "host")
+                "never-registered-id", 128, "host", "auto")
             self.assertEqual(tuple(out.shape), (5, 128))
             self.assertEqual(out.dtype, torch.float32)
 
@@ -316,7 +316,7 @@ class TestDispatcherBoundary(unittest.TestCase):
         with self.assertRaises(torch_op.HandleRegistryError):
             torch.ops.helion_hexagon.quantized_linear(
                 q, torch.ones(2), torch.zeros(2, dtype=torch.int32),
-                torch.zeros(128), "no-such-handle", 128, "host")
+                "no-such-handle", 128, "host", "auto")
 
     def test_handle_id_is_content_keyed_so_it_survives_a_round_trip(self):
         _, _, h1 = _make_weight(*SMALL, api.LAYOUT_Q8, seed=3)
@@ -432,20 +432,20 @@ class TestSwappedModuleEndToEndOnHost(unittest.TestCase):
         self.assertTrue(r["passes"], f"module path: max_abs={r['max_abs']:.3e} "
                                      f"bound={r['bound']:.3e}")
 
-    def test_a_swapped_module_survives_deepcopy_by_reregistering(self):
+    def test_a_swapped_module_rebuilds_itself_after_the_registry_is_cleared(self):
+        """S0a made this self-recovery rather than a manual re-register."""
         import copy
         from transformers.pytorch_utils import Conv1D
 
         torch.manual_seed(8)
         conv = Conv1D(128, 512)
         swapped = tm.HexagonQuantizedLinear.from_module(conv, execution="host")
+        x = torch.randn(2, 512)
+        want = swapped(x)
         clone = copy.deepcopy(swapped)
-        torch_op.REGISTRY.forget(clone.handle_id)      # simulate a fresh process
-        with self.assertRaises(torch_op.HandleRegistryError):
-            clone(torch.randn(2, 512))
-        clone.reregister()
-        out = clone(torch.randn(2, 512))
-        self.assertEqual(tuple(out.shape), (2, 128))
+        torch_op.REGISTRY.clear()                  # simulate a fresh process
+        self.assertEqual(len(torch_op.REGISTRY), 0)
+        self.assertTrue(torch.equal(clone(x), want))
 
 
 class TestSwapPolicy(unittest.TestCase):

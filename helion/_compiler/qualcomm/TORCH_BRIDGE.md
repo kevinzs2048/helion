@@ -1,4 +1,4 @@
-# S0: the PyTorch bridge to the Hexagon Q8/Q4 kernels
+# S0/S0a: the PyTorch bridge to the Hexagon Q8/Q4 kernels
 
 Host only. No board, no SDK, no adb, no resident runner — everything here runs
 through `execution="host"`, which is the same documented semantics the device
@@ -41,7 +41,53 @@ length is `D` or `K` rather than `N`.
 be subtracted, so the correction is applied afterwards in a different association
 order. The M5 staged bit-exact judge does not apply here and is not reused.
 
-## The acceptance criterion, and why it is shaped this way
+## The acceptance gate: a bound derived from the arithmetic
+
+The full-scale criterion below is kept as a **diagnostic**. The gate is an
+independent bound that no corpus voted on:
+
+```
+B = safety · γ(D+3) · |ascale| · (S_partial + S_corr) + safety · ulp32(reference)
+S_partial[m,n] = Σ_d |partial_u8[m,d,n] · wscale[d,n]|
+S_corr[m,n]    = |z_u8[m]| · Σ_d |sumw[d,n] · wscale[d,n]|
+γ(k) = k·u / (1 − k·u),   u = 2⁻²⁴
+```
+
+`k = D + 3` counts the roundings on each ascending fp32 chain: `D` products,
+`D−1` additions, the multiply by `ascale`/`z_u8`, and the final subtraction. The
+`ulp32` term covers the representation of the result itself, which no relative
+bound can absorb.
+
+**`safety = 2.0` was fixed on the development corpus and then frozen.** On the
+S0 cases the worst `|err|/B` at `safety=1` was 0.3717 — the bound already held
+with 2.7× margin before any factor was applied. Only afterwards was it evaluated
+on a **held-out corpus that took no part in choosing it**: different weight
+patterns (uniform, bimodal, sparse, cancelling, alternating), extreme zero points
+(−128, +127, per-token random), and `D` = 1, 2, 3, 8, 12.
+
+| case | p50 | p90 | p99 | max |
+|---|---|---|---|---|
+| D1 N64 uniform sym Q8 | 0.0369 | 0.0893 | 0.1361 | 0.1690 |
+| D2 N128 bimodal extreme_lo Q8 | 0.0330 | 0.0811 | 0.1197 | 0.1511 |
+| D3 N3072 sparse extreme_hi Q8 | 0.0242 | 0.0663 | 0.1115 | 0.1849 |
+| D8 N192 cancelling asym Q8 | 0.0131 | 0.0366 | 0.0641 | 0.1198 |
+| D12 N64 alternating sym Q8 | 0.0166 | 0.0434 | 0.0699 | 0.0843 |
+| D1 N64 uniform extreme_hi Q4 | 0.0332 | 0.0796 | 0.1177 | 0.1219 |
+| D2 N128 cancelling asym Q4 | 0.0357 | 0.0836 | 0.1290 | 0.1595 |
+| D3 N192 alternating extreme_lo Q4 | 0.0370 | 0.0832 | 0.1269 | 0.1553 |
+| D8 N128 sparse sym Q4 | 0.0116 | 0.0322 | 0.0509 | 0.0613 |
+| D12 N64 bimodal asym Q4 | 0.0064 | 0.0202 | 0.0354 | 0.0624 |
+
+Held-out worst **0.1849 ≤ 1**. The bound is also asserted not to be vacuous
+(something must approach it), and an injected correction error must break it.
+
+That control needed fixing too: the first version injected into the
+**cancelling** corpus, where `sumw ≈ 0` and therefore `corr ≈ 0` — a *relative*
+perturbation of a near-zero vector is a near-zero perturbation, so the control
+passed while testing nothing. It now selects the case with the largest
+correction and **asserts that premise** before relying on it.
+
+## The full-scale criterion (diagnostic only now)
 
 ```
 max_abs_err  <=  atol + rtol_fs * max|reference|         atol=1e-6, rtol_fs=1e-5
@@ -76,17 +122,31 @@ neither flaky-tight nor decorative.
 
 ```
 helion_hexagon::quantized_linear(
-    Tensor x_q,            # int8 [M, K], per token
-    Tensor x_scale,        # fp32 [M]
-    Tensor x_zero_point,   # int   [M], SIGNED domain
-    Tensor correction,     # fp32 [N]
+    Tensor x_q,            # contiguous int8    [M, K], per token
+    Tensor x_scale,        # contiguous fp32    [M]
+    Tensor x_zero_point,   # contiguous int32   [M], SIGNED domain [-128, 127]
     str    handle_id,      # content cache id
     int    n,
-    str    execution       # "host" | "device"
-) -> Tensor                # fp32 [M, N]
+    str    execution,      # "host" | "device"
+    str    path            # "slow" | "fast_fake" | "fast" | "auto"
+) -> Tensor                # contiguous fp32 [M, N]
 ```
 
-**A `PackedWeightHandle` never crosses the boundary.** The handle lives in a
+Operand types are **frozen and checked**: no implicit cast, no broadcast, no
+silent copy of a non-contiguous view, no non-CPU tensor. A quiet `.to()` would
+hide exactly the failures this contract exists to catch.
+
+**Neither a `PackedWeightHandle` nor the correction crosses the boundary.** The
+correction used to be an argument, and that was a hole: a caller could pass
+weight A's handle id with weight B's correction and every check would pass — the
+registry would find a valid handle and the blob validator would approve valid
+bytes. The correction is a property of the weight, so it is derived once at
+registration from that weight's own validated blob and stored beside it; the
+entry's identity is `handle.cache_id + sha256(correction)[:16]`, and a
+correction mutated after registration is caught by re-hashing on every call.
+
+`path` is an explicit argument so S1's Judge-3 can select slow / fast_fake / fast
+without a hidden global. The handle lives in a
 process-local registry keyed by its **content** cache id, so it survives
 `state_dict`/`load_state_dict`, `deepcopy` and re-materialisation — none of which
 preserve Python object identity. Registering the same content twice is idempotent
@@ -140,6 +200,18 @@ never substitutes a different computation silently.
 | `activation_bridge.py` | the frozen contract, the correction, the criterion |
 | `torch_op.py` | the custom op, the fake impl, the content-keyed registry |
 | `torch_module.py` | audit, the single orientation point, weight quantization, `HexagonQuantizedLinear`, swap policy |
-| `test/test_qualcomm_torch_bridge.py` | 29 host-only tests |
+| `test/test_qualcomm_torch_bridge.py` | S0, 29 host-only tests — the **development** corpus |
+| `test/test_qualcomm_torch_contract.py` | S0a, 23 tests — held-out bound, identity, recovery, frozen types, route evidence |
+
+## Route evidence
+
+`HexagonQuantizedLinear.last_route_evidence` reports, taken **from the run** and
+never inferred from timing or output: `execution`, `requested_path`,
+`selected_path`, `mode`, `executed_mode`, `handle_id`, `correction_sha256`,
+`registry_identity`, `session_id`, `request_id`, `rpc_count`, `fallback_lanes`,
+`partial_ddr_bytes`, `canary_ok`, `invoke_us`, `device_weight_resident_hit`,
+`device_weight_upload_bytes`. It is recorded as a side effect on the registry
+entry — correct in eager, wrong under tracing, which is one more reason no
+`torch.compile` support is claimed.
 
 Next: **S1** — one real GPT-2 `mlp.c_fc` through this op on the board.

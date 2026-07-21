@@ -241,3 +241,87 @@ def quantize_activation_per_token(
         zp = torch.round(-128.0 - lo / scale).clamp(-128, 127).to(torch.int32)
         q = torch.round(x / scale[:, None] + zp[:, None]).clamp(-128, 127).to(torch.int8)
     return q, scale, zp
+
+
+# ---------------------------------------------------------------------------
+# An error bound derived from the arithmetic, not from the acceptance corpus
+# ---------------------------------------------------------------------------
+#
+# BRIDGE_TOLERANCE's constants came from the worst error measured on the very
+# cases it then judged. Even with headroom that is fitting the gate to the
+# answers. What follows is independent of any corpus: it is the standard
+# floating-point bound for the operation chain this path actually performs.
+#
+#     out = ascale * SUM_d (partial*wscale)  -  (ascale*z_u8) * SUM_d (sumw*wscale)
+#
+# Both sums are accumulated over d ASCENDING in fp32. For a sequential sum of D
+# rounded products, the classic bound (Higham, *Accuracy and Stability of
+# Numerical Algorithms*) is |error| <= gamma_D * SUM |terms|, with
+# gamma_k = k*u / (1 - k*u) and u = 2**-24 for fp32. Adding the multiplications
+# by ascale and z_u8 and the final subtraction gives k = D + 3 roundings on each
+# chain, so
+#
+#     B = safety * gamma(D+3) * |ascale| * (S_partial + S_corr)
+#         + safety * ulp32(reference)
+#     S_partial[m,n] = SUM_d |partial_u8[m,d,n] * wscale[d,n]|
+#     S_corr[m,n]    = |z_u8[m]| * SUM_d |sumw[d,n] * wscale[d,n]|
+#
+# The ulp term covers the representation of the result itself, which no relative
+# bound can absorb.
+#
+# SAFETY was fixed at 2.0 on the DEVELOPMENT corpus (the original 24
+# combinations), where the worst observed |err|/B at safety=1 was 0.3717 -- so
+# the bound already held with 2.7x margin before any factor was applied. It was
+# then frozen, and only afterwards evaluated on a held-out corpus that took no
+# part in choosing it.
+
+FP32_U = 2.0**-24
+BOUND_SAFETY = 2.0
+
+
+def _gamma(k: int, u: float = FP32_U) -> float:
+    ku = k * u
+    if ku >= 1.0:
+        raise ActivationBridgeError(f"gamma({k}) is undefined: k*u >= 1")
+    return ku / (1.0 - ku)
+
+
+def error_bound(partial_u8: np.ndarray, wscale: np.ndarray, sumw: np.ndarray,
+                ascale: np.ndarray, zp_u8: np.ndarray, reference: np.ndarray,
+                *, safety: float = BOUND_SAFETY) -> np.ndarray:
+    """Per-element bound ``B[m,n]`` on the host bridge's fp32 error.
+
+    A verification facility, not part of the production path: it needs the
+    integer partials, which the fast path never materialises.
+    """
+    partial_u8 = np.asarray(partial_u8, dtype=np.float64)
+    wscale = np.asarray(wscale, dtype=np.float64)
+    sumw = np.asarray(sumw, dtype=np.float64)
+    ascale = np.asarray(ascale, dtype=np.float64)
+    zp_u8 = np.asarray(zp_u8, dtype=np.float64)
+    reference = np.asarray(reference, dtype=np.float64)
+    m, d, n = partial_u8.shape
+    if wscale.shape != (d, n) or sumw.shape != (d, n):
+        raise ActivationBridgeError(
+            f"wscale/sumw must be [D, N]=({d}, {n}); got {wscale.shape} and "
+            f"{sumw.shape}")
+    s_partial = np.abs(partial_u8 * wscale[None, :, :]).sum(axis=1)
+    s_corr = np.abs(zp_u8)[:, None] * np.abs(sumw * wscale).sum(axis=0)[None, :]
+    g = _gamma(d + 3)
+    ulp = np.abs(np.spacing(reference.astype(np.float32)).astype(np.float64))
+    return safety * (g * np.abs(ascale)[:, None] * (s_partial + s_corr) + ulp)
+
+
+def bound_report(got: np.ndarray, reference: np.ndarray,
+                 bound: np.ndarray) -> dict[str, float]:
+    """``|error| / B`` distribution. ``max`` must be <= 1."""
+    err = np.abs(np.asarray(got, dtype=np.float64)
+                 - np.asarray(reference, dtype=np.float64))
+    ratio = err / np.maximum(np.asarray(bound, dtype=np.float64), 1e-300)
+    return {
+        "p50": float(np.percentile(ratio, 50)),
+        "p90": float(np.percentile(ratio, 90)),
+        "p99": float(np.percentile(ratio, 99)),
+        "max": float(ratio.max()),
+        "within_bound": bool(ratio.max() <= 1.0),
+    }

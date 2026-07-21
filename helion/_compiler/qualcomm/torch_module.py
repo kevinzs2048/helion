@@ -130,55 +130,109 @@ def quantize_weight_groupwise(
 class HexagonQuantizedLinear(nn.Module):
     """A drop-in for one projection, routed to the Hexagon Q8/Q4 kernels.
 
-    Owns the packed handle and the correction vector; the op receives only the
-    handle *id*. ``execution="host"`` runs the identical documented semantics on
-    the CPU and needs no board, which is what S0 is tested against.
+    ## Why the quantized weight is a buffer
+
+    The module persists everything needed to REBUILD the packed handle -- the
+    quantized weight, its group scales, the layout id and the pack format
+    version -- and rebuilds lazily whenever the process registry does not have
+    it. A content-stable id is not the same as a recoverable object: after
+    ``load_state_dict`` into a fresh process there is no handle anywhere, and a
+    module that had persisted only the id would fail with a lookup error at the
+    first forward. Persisting the quantized weight is what makes the module
+    self-sufficient.
+
+    ``execution="host"`` runs the identical documented semantics on the CPU and
+    needs no board, which is what S0/S0a are tested against.
     """
 
-    def __init__(self, handle, bias: torch.Tensor | None, *,
-                 execution: str = "host", symmetric: bool = True) -> None:
+    def __init__(self, q_weight: torch.Tensor, w_scale: torch.Tensor,
+                 bias: torch.Tensor | None, *, layout_id: int,
+                 execution: str = "host", path: str = "auto",
+                 symmetric: bool = True) -> None:
         super().__init__()
-        self.k = handle.k
-        self.n = handle.n
-        self.layout_id = handle.layout_id
+        k, n = q_weight.shape
+        self.k = int(k)
+        self.n = int(n)
+        self.layout_id = int(layout_id)
+        self.format_version = int(pf.PACK_FORMAT_VERSION)
         self.execution = execution
+        self.path = path
         self.symmetric = symmetric
-        self._handle = handle
-        self.handle_id = torch_op.REGISTRY.register(handle)
-        self.register_buffer("correction", ab.correction_vector(handle))
+        # persisted: enough to rebuild the handle from nothing but this module
+        self.register_buffer("q_weight", q_weight.detach().to(torch.int8))
+        self.register_buffer("w_scale", w_scale.detach().to(torch.float32))
         self.register_buffer(
             "bias", None if bias is None else bias.detach().to(torch.float32))
+        self._handle = None
+        self._handle_id: str | None = None
 
+    # -- handle lifecycle ---------------------------------------------------
+    def _build_handle(self):
+        return api.prepare_hexagon_weight(
+            self.q_weight, self.w_scale, layout=self.layout_id)
+
+    def ensure_registered(self) -> str:
+        """Rebuild and re-register if this process does not have the weight.
+
+        Idempotent and lazy: the common case is a dict lookup.
+        """
+        if self._handle_id is not None:
+            try:
+                torch_op.REGISTRY.entry(self._handle_id)
+                return self._handle_id
+            except torch_op.HandleRegistryError:
+                pass                       # registry was cleared -- rebuild
+        if self._handle is None:
+            self._handle = self._build_handle()
+        self._handle_id = torch_op.REGISTRY.register(self._handle)
+        return self._handle_id
+
+    @property
+    def handle_id(self) -> str:
+        return self.ensure_registered()
+
+    @property
+    def correction_sha256(self) -> str:
+        return torch_op.REGISTRY.entry(self.ensure_registered()).correction_sha256
+
+    @property
+    def last_route_evidence(self) -> dict:
+        return torch_op.route_evidence(self.ensure_registered())
+
+    def _load_from_state_dict(self, *args, **kwargs):  # noqa: D102
+        super()._load_from_state_dict(*args, **kwargs)
+        # the loaded bytes are a different weight: drop the stale identity and
+        # let the next call rebuild, rather than pointing at the old content id
+        self._handle = None
+        self._handle_id = None
+
+    # -- construction -------------------------------------------------------
     @classmethod
     def from_module(cls, mod: nn.Module, *, layout_id: int = api.LAYOUT_Q8,
-                    execution: str = "host", symmetric: bool = True
-                    ) -> "HexagonQuantizedLinear":
+                    execution: str = "host", path: str = "auto",
+                    symmetric: bool = True) -> "HexagonQuantizedLinear":
         k, n, _ = _kn_of(mod)
         why = geometry_reason(k, n)
         if why:
             raise ModuleSwapError(f"cannot swap this module: {why}")
         w_kn = weight_kn(mod)
         q, scale = quantize_weight_groupwise(w_kn, layout_id=layout_id)
-        handle = api.prepare_hexagon_weight(q, scale, layout=layout_id)
         bias = getattr(mod, "bias", None)
-        return cls(handle, bias, execution=execution, symmetric=symmetric)
+        return cls(q, scale, bias, layout_id=layout_id, execution=execution,
+                   path=path, symmetric=symmetric)
 
-    def reregister(self) -> str:
-        """Re-attach to the registry after deepcopy/load/device rebuild."""
-        self.handle_id = torch_op.REGISTRY.register(self._handle)
-        return self.handle_id
-
+    # -- forward ------------------------------------------------------------
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         shape_out = x.shape[:-1] + (self.n,)
-        flat = x.reshape(-1, x.shape[-1])
+        flat = x.reshape(-1, x.shape[-1]).contiguous()
         if flat.shape[1] != self.k:
             raise ModuleSwapError(
                 f"input K={flat.shape[1]} != weight K={self.k}")
         q, scale, zp = ab.quantize_activation_per_token(
             flat, symmetric=self.symmetric)
         out = torch.ops.helion_hexagon.quantized_linear(
-            q, scale, zp, self.correction, self.handle_id, self.n,
-            self.execution)
+            q.contiguous(), scale.contiguous(), zp.to(torch.int32).contiguous(),
+            self.ensure_registered(), self.n, self.execution, self.path)
         if self.bias is not None:
             out = out + self.bias
         return out.reshape(shape_out)
