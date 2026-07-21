@@ -212,11 +212,13 @@ class TestNegativeControls(unittest.TestCase):
     def test_auto_never_selects_mode_18(self):
         d = self._decide(mode=M18)
         self.assertIs(d.selected_path, rt.Path.LEGACY)
-        self.assertEqual(
-            [r for r in d.unsupported_reasons if "production-ready" in r],
-            [f"numerics status "
-             f"{ns.Q4_FUSED_SCALAR_IEEE_VTCM_V73_PENDING_MODEL!r} is not "
-             f"production-ready"])
+        blocking = [r for r in d.unsupported_reasons if "production-ready" in r]
+        self.assertEqual(len(blocking), 1, d.unsupported_reasons)
+        self.assertIn(ns.Q4_FUSED_SCALAR_IEEE_VTCM_V73_PENDING_MODEL, blocking[0])
+        # D2.2 added the way OUT of this refusal to the message; naming it here
+        # keeps the two in step, so the reason can never become a dead end that
+        # tells a caller nothing about what to do.
+        self.assertIn("experimental_numerics=True", blocking[0])
 
     def test_default_q4_still_routes_to_mode_17(self):
         d = self._decide()

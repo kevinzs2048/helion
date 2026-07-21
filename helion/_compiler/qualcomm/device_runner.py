@@ -213,6 +213,15 @@ class HexagonDeviceRunner:
                 f"(mode={mode}, layout={handle.layout_name}, shape M{m} K{k} N{n})")
         raw = res.inline_output if res.inline_output is not None \
             else out_file.read_bytes()
+        # The kernel the DEVICE says it ran must be the one this build was
+        # compiled for. Recording a disagreement as evidence is not enough: a
+        # result labelled mode 18 that was produced by mode 17 is the exact
+        # failure the fidelity work exists to rule out, so it fails the call.
+        executed = res.status.get("mode")
+        if executed is not None and int(executed) != int(mode):
+            raise DeviceRunnerError(
+                f"the device executed mode {executed} but this build is mode "
+                f"{mode} (build {b.build_id}); refusing to label the result")
         # copy: frombuffer is read-only and torch warns about undefined
         # behaviour on non-writable tensors
         vals = np.frombuffer(raw[: m * n * 4], dtype=np.float32).reshape(

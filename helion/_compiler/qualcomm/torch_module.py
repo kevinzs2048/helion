@@ -148,7 +148,8 @@ class HexagonQuantizedLinear(nn.Module):
     def __init__(self, q_weight: torch.Tensor, w_scale: torch.Tensor,
                  bias: torch.Tensor | None, *, layout_id: int,
                  execution: str = "host", path: str = "auto",
-                 symmetric: bool = True) -> None:
+                 symmetric: bool = True, epilogue: str = "default",
+                 experimental_numerics: bool = False) -> None:
         super().__init__()
         k, n = q_weight.shape
         self.k = int(k)
@@ -158,6 +159,19 @@ class HexagonQuantizedLinear(nn.Module):
         self.execution = execution
         self.path = path
         self.symmetric = symmetric
+        if epilogue not in torch_op.VALID_EPILOGUES:
+            raise ModuleSwapError(
+                f"epilogue must be one of {torch_op.VALID_EPILOGUES}, "
+                f"got {epilogue!r}")
+        # WHICH arithmetic this layer asks for. Configuration: it travels with
+        # the module through deepcopy and rebuild, because a copy that quietly
+        # computed something else would be a different model.
+        self.epilogue = epilogue
+        # WHETHER the caller accepts an unestablished error model. An
+        # authorisation, not configuration: it is deliberately NOT carried
+        # through deepcopy, pickling or a checkpoint, so a new process must be
+        # told again. See __getstate__.
+        self.experimental_numerics = bool(experimental_numerics)
         # persisted: enough to rebuild the handle from nothing but this module
         self.register_buffer("q_weight", q_weight.detach().to(torch.int8))
         self.register_buffer("w_scale", w_scale.detach().to(torch.float32))
@@ -199,6 +213,18 @@ class HexagonQuantizedLinear(nn.Module):
     def last_route_evidence(self) -> dict:
         return torch_op.route_evidence(self.ensure_registered())
 
+    def __getstate__(self):
+        """Copy/pickle drops the experimental AUTHORISATION, keeps the config.
+
+        ``epilogue`` says what this layer computes and must survive; a copy that
+        silently reverted to mode 17 would be a different model wearing the same
+        name. ``experimental_numerics`` says a human accepted an unvalidated
+        error model, and consent does not travel with a file.
+        """
+        state = dict(self.__dict__)
+        state["experimental_numerics"] = False
+        return state
+
     def _load_from_state_dict(self, *args, **kwargs):  # noqa: D102
         super()._load_from_state_dict(*args, **kwargs)
         # the loaded bytes are a different weight: drop the stale identity and
@@ -210,7 +236,9 @@ class HexagonQuantizedLinear(nn.Module):
     @classmethod
     def from_module(cls, mod: nn.Module, *, layout_id: int = api.LAYOUT_Q8,
                     execution: str = "host", path: str = "auto",
-                    symmetric: bool = True) -> "HexagonQuantizedLinear":
+                    symmetric: bool = True, epilogue: str = "default",
+                    experimental_numerics: bool = False
+                    ) -> "HexagonQuantizedLinear":
         k, n, _ = _kn_of(mod)
         why = geometry_reason(k, n)
         if why:
@@ -219,7 +247,8 @@ class HexagonQuantizedLinear(nn.Module):
         q, scale = quantize_weight_groupwise(w_kn, layout_id=layout_id)
         bias = getattr(mod, "bias", None)
         return cls(q, scale, bias, layout_id=layout_id, execution=execution,
-                   path=path, symmetric=symmetric)
+                   path=path, symmetric=symmetric, epilogue=epilogue,
+                   experimental_numerics=experimental_numerics)
 
     # -- forward ------------------------------------------------------------
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -232,7 +261,8 @@ class HexagonQuantizedLinear(nn.Module):
             flat, symmetric=self.symmetric)
         out = torch.ops.helion_hexagon.quantized_linear(
             q.contiguous(), scale.contiguous(), zp.to(torch.int32).contiguous(),
-            self.ensure_registered(), self.n, self.execution, self.path)
+            self.ensure_registered(), self.n, self.execution, self.path,
+            self.epilogue, self.experimental_numerics)
         if self.bias is not None:
             out = out + self.bias
         return out.reshape(shape_out)

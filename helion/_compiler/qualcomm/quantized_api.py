@@ -303,12 +303,21 @@ def hexagon_quantized_matmul(
     execution: str = "host",
     path: str = "auto",
     arch: str = rt.SUPPORTED_ARCH,
+    epilogue: str = "default",
+    experimental_numerics: bool = False,
     _device_runner=None,
 ) -> torch.Tensor:
     """uint8 x packed weight -> float32 ``[M, N]``.
 
     ``activation_scale`` is REQUIRED and is never inferred. Returns a real
     ``torch.float32`` tensor, not a path to a dump.
+
+    ``epilogue="default"`` is the shipped behaviour, unchanged: Q4 runs mode 17.
+    ``epilogue="scalar_ieee"`` asks for the Q4 fidelity kernel, mode 18, and is
+    REFUSED unless ``experimental_numerics=True`` is passed in the same call --
+    that kernel's error model is not established, and a path reachable by naming
+    one thing is a path somebody reaches by accident. Neither flag is ever read
+    from the environment or from global state.
     """
     if not isinstance(packed_weight, PackedWeightHandle):
         raise QuantizedApiError(
@@ -342,12 +351,24 @@ def hexagon_quantized_matmul(
     a_np = activation_scale.detach().cpu().numpy()
     _check_scale(a_np, "activation_scale")
 
+    try:
+        epi = rt.Epilogue(epilogue)
+    except ValueError:
+        raise QuantizedApiError(
+            f"epilogue must be one of "
+            f"{[e.value for e in rt.Epilogue]}, got {epilogue!r}") from None
+    if not isinstance(experimental_numerics, bool):
+        raise QuantizedApiError(
+            f"experimental_numerics must be a bool, got "
+            f"{type(experimental_numerics).__name__}")
     mode_map = {"auto": rt.Mode.AUTO, "fast": rt.Mode.FORCE_FAST}
     cfg = rt.RouteConfig(
         execution=execution,
         mode=mode_map.get(path, rt.Mode.AUTO),
         path=(rt.Path.SLOW if path == "slow"
               else rt.Path.FAST_FAKE if path == "fast_fake" else None),
+        epilogue=epi,
+        experimental_numerics=experimental_numerics,
     )
     decision = rt.decide(
         cfg, act_dtype="uint8", k=k, n=packed_weight.n,

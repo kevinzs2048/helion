@@ -49,6 +49,9 @@ OP_NAME = "quantized_linear"
 QUALIFIED = f"{OP_NAMESPACE}::{OP_NAME}"
 
 VALID_PATHS = ("slow", "fast_fake", "fast", "auto")
+# The epilogue the CALLER asks for. "scalar_ieee" additionally requires
+# experimental_numerics=True in the same call; see routing.Epilogue.
+VALID_EPILOGUES = ("default", "scalar_ieee")
 VALID_EXECUTION = ("host", "device")
 
 
@@ -254,6 +257,8 @@ def quantized_linear(
     n: int,
     execution: str,
     path: str,
+    epilogue: str = "default",
+    experimental_numerics: bool = False,
 ) -> torch.Tensor:
     """int8 ``[M, K]`` x registered packed weight -> fp32 ``[M, N]``.
 
@@ -268,6 +273,12 @@ def quantized_linear(
     if path not in VALID_PATHS:
         raise RouteContractError(
             f"path must be one of {VALID_PATHS}, got {path!r}")
+    if epilogue not in VALID_EPILOGUES:
+        raise RouteContractError(
+            f"epilogue must be one of {VALID_EPILOGUES}, got {epilogue!r}")
+    if not isinstance(experimental_numerics, bool):
+        raise RouteContractError(
+            "experimental_numerics must be a bool")
     _check_operands(x_q, x_scale, x_zero_point)
 
     entry = REGISTRY.entry(handle_id)
@@ -298,6 +309,8 @@ def quantized_linear(
             try:
                 raw = api.hexagon_quantized_matmul(
                     u8, x_scale, handle, execution=execution, path=path,
+                    epilogue=epilogue,
+                    experimental_numerics=experimental_numerics,
                     _device_runner=runner)
             except SessionInvalidatedError:
                 # ONLY a dead session evicts the runner. An earlier version
@@ -309,7 +322,8 @@ def quantized_linear(
                 raise
     else:
         raw = api.hexagon_quantized_matmul(
-            u8, x_scale, handle, execution=execution, path=path)
+            u8, x_scale, handle, execution=execution, path=path,
+            epilogue=epilogue, experimental_numerics=experimental_numerics)
     out = ab.apply_correction(raw, x_scale, zp_u8, entry.correction)
 
     # Route evidence, taken FROM the run -- never inferred from timing or from
@@ -319,6 +333,11 @@ def quantized_linear(
     entry.last_evidence = {
         "execution": execution,
         "requested_path": path,
+        "requested_epilogue": epilogue,
+        "selected_epilogue": ev.get("selected_epilogue"),
+        "experimental_numerics": experimental_numerics,
+        "numerics_status": ev.get("numerics_status"),
+        "production_ready": ev.get("production_ready"),
         "selected_path": ev.get("selected_path"),
         "mode": ev.get("compiled_mode"),
         "executed_mode": ev.get("executed_mode"),
@@ -330,6 +349,10 @@ def quantized_linear(
         "rpc_count": ev.get("rpc_count"),
         "fallback_lanes": ev.get("fallback_lanes"),
         "partial_ddr_bytes": ev.get("partial_ddr_bytes"),
+        # The device's own counter block. Mode 18's VTCM accounting -- lease
+        # acquire/release, canary checks, the three sizes -- is only checkable
+        # through the public surface if it actually reaches the public surface.
+        "counters": ev.get("counters"),
         "canary_ok": ev.get("canary_ok"),
         "invoke_us": ev.get("invoke_us"),
         "device_weight_resident_hit": ev.get("device_weight_resident_hit"),
@@ -345,7 +368,8 @@ def quantized_linear(
 
 @quantized_linear.register_fake
 def _quantized_linear_fake(x_q, x_scale, x_zero_point, handle_id, n, execution,
-                           path):
+                           path, epilogue="default",
+                           experimental_numerics=False):
     # shape and dtype from the EXPLICIT n only -- no registry, no device, no blob
     return x_q.new_empty((x_q.shape[0], n), dtype=torch.float32)
 
@@ -355,7 +379,8 @@ def route_evidence(handle_id: str) -> dict[str, object]:
     return dict(REGISTRY.entry(handle_id).last_evidence)
 
 
-def preload_hexagon_weights(handles, *, execution: str = "device") -> dict:
+def preload_hexagon_weights(handles, *, execution: str = "device",
+                            epilogue: str = "default") -> dict:
     """Upload a batch of weights and report what the device already had.
 
     S2 measured the cost of not having this: with one resident slot a GPT-2
@@ -367,6 +392,9 @@ def preload_hexagon_weights(handles, *, execution: str = "device") -> dict:
     """
     if execution != "device":
         raise RouteContractError("preload is a device operation")
+    if epilogue not in VALID_EPILOGUES:
+        raise RouteContractError(
+            f"epilogue must be one of {VALID_EPILOGUES}, got {epilogue!r}")
     runner = device_runner()
     per: list[dict] = []
     uploaded = 0
@@ -374,7 +402,11 @@ def preload_hexagon_weights(handles, *, execution: str = "device") -> dict:
     with _INVOKE_LOCK:
         for h in handles:
             hid = REGISTRY.register(h)
-            build = runner.build_for(_mode_for_layout(h.layout_id), hvx=True)
+            # A session is keyed by BUILD: weights preloaded for mode 17 are
+            # not resident for a mode-18 call, so the caller says which epilogue
+            # it is about to run rather than discovering a cold upload mid-model.
+            build = runner.build_for(
+                _mode_for_layout(h.layout_id, epilogue=epilogue), hvx=True)
             sess = runner._session(build)
             sess.weight_cache_bytes = getattr(sess, "weight_cache_bytes", None)
             already = sess.resident_device_id(h.cache_id)
@@ -402,9 +434,14 @@ def preload_hexagon_weights(handles, *, execution: str = "device") -> dict:
     }
 
 
-def _mode_for_layout(layout_id: int) -> int:
-    from . import fused
+def _mode_for_layout(layout_id: int, *, epilogue: str = "default") -> int:
     from . import quantized_api as api
+    from . import routing as rt
 
-    return (fused.MODE_Q4_FUSED_U8_F32_V1 if layout_id == api.LAYOUT_Q4
-            else fused.MODE_Q8_FUSED_U8_F32_V1)
+    lid = api.LAYOUT_Q4 if layout_id == api.LAYOUT_Q4 else api.LAYOUT_Q8
+    epi = rt.Epilogue(epilogue)
+    mode = rt.MODE_FOR_LAYOUT_EPILOGUE.get((lid, epi))
+    if mode is None:
+        raise RouteContractError(
+            f"epilogue {epilogue!r} has no kernel for layout {lid}")
+    return mode

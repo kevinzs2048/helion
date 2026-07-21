@@ -44,6 +44,21 @@ class Path(str, enum.Enum):
     FAST = "fast"  # board fused HVX
 
 
+class Epilogue(str, enum.Enum):
+    """Which float epilogue the caller is ASKING for.
+
+    ``DEFAULT`` is whatever the layout ships today -- Q4 means mode 17 -- and is
+    the only value any existing caller produces. ``SCALAR_IEEE`` asks for the Q4
+    fidelity kernel, mode 18, and is refused unless the caller ALSO passes
+    ``experimental_numerics=True``: mode 18's numerics status is pending, and a
+    path that becomes reachable by naming one thing is a path somebody reaches
+    by accident.
+    """
+
+    DEFAULT = "default"
+    SCALAR_IEEE = "scalar_ieee"
+
+
 class Mode(str, enum.Enum):
     AUTO = "auto"  # use FAST when supported, otherwise fall back and say why
     FORCE_FAST = "force_fast"  # FAST or a loud failure -- never a silent fallback
@@ -57,10 +72,18 @@ class RouteConfig:
     execution: str = "host"  # "host" | "device"
     mode: Mode = Mode.OFF
     path: Path | None = None  # pin a specific board path (judge use)
+    epilogue: Epilogue = Epilogue.DEFAULT
+    # The caller's explicit acceptance that this path's error model is not
+    # established. Never read from the environment, never inferred, never
+    # persisted -- see torch_module.HexagonQuantizedLinear.__getstate__.
+    experimental_numerics: bool = False
 
     def __post_init__(self) -> None:
         if self.execution not in ("host", "device"):
             raise ValueError(f"execution must be host|device, got {self.execution!r}")
+        if not isinstance(self.epilogue, Epilogue):
+            raise ValueError(
+                f"epilogue must be a routing.Epilogue, got {self.epilogue!r}")
 
 
 @dataclass(frozen=True)
@@ -74,6 +97,9 @@ class RouteDecision:
     numerics_status: str = ns.UNKNOWN
     build_id: str | None = None
     unsupported_reasons: tuple[str, ...] = field(default_factory=tuple)
+    requested_epilogue: str = Epilogue.DEFAULT.value
+    selected_epilogue: str = Epilogue.DEFAULT.value
+    experimental_numerics: bool = False
 
     @property
     def is_fast(self) -> bool:
@@ -92,6 +118,9 @@ class RouteDecision:
             "production_ready": ns.is_production_ready(self.numerics_status),
             "build_id": self.build_id,
             "unsupported_reasons": list(self.unsupported_reasons),
+            "requested_epilogue": self.requested_epilogue,
+            "selected_epilogue": self.selected_epilogue,
+            "experimental_numerics": self.experimental_numerics,
         }
 
 
@@ -129,6 +158,39 @@ NUMERICS_FOR_MODE = {
 # FORCE_FAST. Both are asserted in the tests rather than left to the reader.
 CANDIDATE_MODES = frozenset({fused.MODE_Q4_FUSED_U8_F32_SCALAR_EPILOGUE_V1})
 
+# (layout, epilogue) -> mode. The DEFAULT rows are FUSED_MODE_FOR_LAYOUT; the
+# only SCALAR_IEEE row is Q4, because Q8 already passes and has no mode 18.
+MODE_FOR_LAYOUT_EPILOGUE = {
+    (pf.LAYOUT_HELION_Q8X4X2_KBLOCK_V1, Epilogue.DEFAULT):
+        fused.MODE_Q8_FUSED_U8_F32_V1,
+    (pf.LAYOUT_HELION_Q4X4X2_KBLOCK_V1, Epilogue.DEFAULT):
+        fused.MODE_Q4_FUSED_U8_F32_V1,
+    (pf.LAYOUT_HELION_Q4X4X2_KBLOCK_V1, Epilogue.SCALAR_IEEE):
+        fused.MODE_Q4_FUSED_U8_F32_SCALAR_EPILOGUE_V1,
+}
+
+# The ONE combination in which a not-production-ready status may still be
+# selected. Every field is part of the key: this is deliberately not a general
+# "allow unvalidated numerics" bypass, because such a bypass would let any
+# future pending status ride in on a flag that was granted for a different one.
+EXPERIMENTAL_EXCEPTION = {
+    "layout_id": pf.LAYOUT_HELION_Q4X4X2_KBLOCK_V1,
+    "epilogue": Epilogue.SCALAR_IEEE,
+    "status": ns.Q4_FUSED_SCALAR_IEEE_VTCM_V73_PENDING_MODEL,
+    "arch": SUPPORTED_ARCH,
+}
+
+
+def experimental_exception_applies(*, layout_id, epilogue, status, arch,
+                                   experimental_numerics) -> bool:
+    """True only for the exact authorised combination."""
+    return bool(
+        experimental_numerics
+        and layout_id == EXPERIMENTAL_EXCEPTION["layout_id"]
+        and epilogue is EXPERIMENTAL_EXCEPTION["epilogue"]
+        and status == EXPERIMENTAL_EXCEPTION["status"]
+        and arch == EXPERIMENTAL_EXCEPTION["arch"])
+
 
 def unsupported_reasons(
     *,
@@ -141,6 +203,8 @@ def unsupported_reasons(
     has_activation_scale: bool,
     numerics: str | None = None,
     mode: int | None = None,
+    epilogue: Epilogue = Epilogue.DEFAULT,
+    experimental_numerics: bool = False,
 ) -> tuple[str, ...]:
     """Every reason this input cannot take FAST. Empty tuple means it can.
 
@@ -175,11 +239,31 @@ def unsupported_reasons(
                 f"int32 VTCM scratch rows")
         if n > fused.SCALAR_EPI_MAX_N:
             bad.append(f"N={n} > {fused.SCALAR_EPI_MAX_N}")
+    if epilogue is Epilogue.SCALAR_IEEE and layout_id != EXPERIMENTAL_EXCEPTION[
+            "layout_id"]:
+        name = pf.LAYOUT_NAMES.get(layout_id, "unregistered")
+        bad.append(f"epilogue 'scalar_ieee' is Q4-only; layout {layout_id} "
+                   f"({name}) has no scalar-IEEE kernel")
     if layout_id in FUSED_MODE_FOR_LAYOUT:
-        selected = mode if mode is not None else FUSED_MODE_FOR_LAYOUT[layout_id]
+        selected = mode
+        if selected is None:
+            selected = MODE_FOR_LAYOUT_EPILOGUE.get(
+                (layout_id, epilogue), FUSED_MODE_FOR_LAYOUT[layout_id])
         status = numerics if numerics is not None else NUMERICS_FOR_MODE[selected]
         if not ns.is_production_ready(status):
-            bad.append(f"numerics status {status!r} is not production-ready")
+            if experimental_exception_applies(
+                    layout_id=layout_id, epilogue=epilogue, status=status,
+                    arch=arch, experimental_numerics=experimental_numerics):
+                pass   # the one authorised combination; every field checked
+            elif experimental_numerics:
+                bad.append(
+                    f"numerics status {status!r} is not production-ready and "
+                    f"experimental_numerics does not authorise this combination "
+                    f"(layout={layout_id}, epilogue={epilogue.value}, arch={arch!r})")
+            else:
+                bad.append(f"numerics status {status!r} is not production-ready "
+                           f"(pass experimental_numerics=True to accept it "
+                           f"explicitly, if this exact path allows it)")
     return tuple(bad)
 
 
@@ -199,25 +283,43 @@ def decide(
 ) -> RouteDecision:
     """Pick a path and record why.
 
-    ``mode`` names a specific device kernel. Omitted -- which is every existing
-    caller -- the layout's default is used, so Q4 still selects mode 17. Naming
-    a CANDIDATE mode does not make it selectable: its numerics status decides
-    that, and mode 18's is not production-ready.
+    ``mode`` names a specific device kernel; omitted, the mode follows from
+    (layout, ``config.epilogue``), and with the default epilogue that is exactly
+    what it was before -- Q4 selects mode 17. Naming a CANDIDATE mode or asking
+    for ``scalar_ieee`` does NOT make it selectable: the numerics status decides,
+    and mode 18's is pending, so it needs the explicit experimental
+    authorisation as well.
+
+    An explicit request that cannot be honoured RAISES. It is never downgraded
+    to mode 17: a caller who asked for the fidelity kernel and silently got the
+    shipped one would be measuring the wrong kernel and reporting it as the
+    right one.
     """
     if config.mode is Mode.OFF and config.path is None:
         return RouteDecision(
             Path.LEGACY, "fused routing is off by default (opt in explicitly)")
 
-    selected_mode = (mode if mode is not None
-                     else FUSED_MODE_FOR_LAYOUT.get(layout_id))
+    # An explicit EPILOGUE request is a public promise about which arithmetic
+    # runs, so it fails loud rather than falling back. A named ``mode`` is the
+    # internal judge facility and keeps its older behaviour (AUTO records why it
+    # could not be taken), because tests rely on inspecting that record.
+    explicit = config.epilogue is not Epilogue.DEFAULT
+    selected_mode = mode
+    if selected_mode is None:
+        selected_mode = MODE_FOR_LAYOUT_EPILOGUE.get(
+            (layout_id, config.epilogue), FUSED_MODE_FOR_LAYOUT.get(layout_id))
     if mode is not None and not mode_accepts_layout(mode, layout_id):
         raise RoutingUnsupported(
             f"mode {mode} does not accept layout {layout_id}")
+    if config.epilogue is Epilogue.SCALAR_IEEE and selected_mode is None:
+        raise RoutingUnsupported(
+            f"epilogue 'scalar_ieee' has no kernel for layout {layout_id}")
     reasons = unsupported_reasons(
         act_dtype=act_dtype, k=k, n=n, layout_id=layout_id,
         blob_format_version=blob_format_version, arch=arch,
         has_activation_scale=has_activation_scale, numerics=numerics,
-        mode=selected_mode)
+        mode=selected_mode, epilogue=config.epilogue,
+        experimental_numerics=config.experimental_numerics)
 
     # An explicitly pinned board path is a judge facility: it still requires the
     # shape/layout to be routable, but it does not require FAST.
@@ -235,16 +337,27 @@ def decide(
             build_id=build_id)
 
     if reasons:
-        if config.mode is Mode.FORCE_FAST:
+        if config.mode is Mode.FORCE_FAST or explicit:
+            # An EXPLICIT request -- a named mode or a named epilogue -- fails
+            # loud rather than falling back, whatever the routing mode says.
             raise RoutingUnsupported(
-                "IN_DOMAIN_UNSUPPORTED: force_fast requested but this input "
-                f"cannot take the fused path: {list(reasons)}")
+                "IN_DOMAIN_UNSUPPORTED: this input cannot take the requested "
+                f"path (epilogue={config.epilogue.value}, mode={selected_mode}): "
+                f"{list(reasons)}")
         return RouteDecision(
             Path.LEGACY, "unsupported for the fused path; kept the existing one",
-            layout_id=layout_id, unsupported_reasons=reasons)
+            layout_id=layout_id, unsupported_reasons=reasons,
+            requested_epilogue=config.epilogue.value,
+            experimental_numerics=config.experimental_numerics)
 
     status = numerics if numerics is not None else NUMERICS_FOR_MODE[selected_mode]
+    selected_epi = (Epilogue.SCALAR_IEEE
+                    if selected_mode in fused.SCALAR_EPI_MODES
+                    else Epilogue.DEFAULT)
     return RouteDecision(
         Path.FAST, "uint8 activation + fused-capable blob on v73",
         mode=selected_mode, layout_id=layout_id,
-        numerics_status=status, build_id=build_id)
+        numerics_status=status, build_id=build_id,
+        requested_epilogue=config.epilogue.value,
+        selected_epilogue=selected_epi.value,
+        experimental_numerics=config.experimental_numerics)

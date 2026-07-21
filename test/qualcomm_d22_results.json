@@ -1,0 +1,330 @@
+{
+  "stage": "D2.2: the public interface reaching mode 18",
+  "target": "QCS8550 Hexagon v73 DSP/HVX",
+  "carrier": "one GPT-2 Q4 projection c_fc K=768 N=3072, M=28 prefill and M=1 decode",
+  "path": "HexagonQuantizedLinear -> helion_hexagon::quantized_linear; no device helper is called directly",
+  "not_d4": "one projection, two inputs; no generation, no KV cache",
+  "checks": [
+    {
+      "case": "weight preloaded into the mode-18 session",
+      "ok": true,
+      "detail": "uploaded 1253504 B"
+    },
+    {
+      "case": "[M=28] the public op ran mode 18",
+      "ok": true,
+      "detail": "mode=18 executed=18"
+    },
+    {
+      "case": "[M=28] evidence names the epilogue the caller asked for",
+      "ok": true,
+      "detail": "scalar_ieee/scalar_ieee"
+    },
+    {
+      "case": "[M=28] evidence carries the pending status and production_ready False",
+      "ok": true,
+      "detail": "q4_fused_scalar_ieee_vtcm_validated_v73_pending_model ready=False"
+    },
+    {
+      "case": "[M=28] one RPC, resident weight hit, zero upload",
+      "ok": true,
+      "detail": "rpc=1 hit=True upload=0"
+    },
+    {
+      "case": "[M=28] VTCM acquire/release 1/1, canaries checked, partial_ddr_bytes 0",
+      "ok": true,
+      "detail": "acq=1 rel=1 canary=1344 ddr=0"
+    },
+    {
+      "case": "[M=28] three VTCM sizes reported separately",
+      "ok": true,
+      "detail": "peak=768 requested=1152 granted=262144"
+    },
+    {
+      "case": "[M=28] mode 18 is bit-identical to the host bridge",
+      "ok": true,
+      "detail": "max|d|=0.000e+00"
+    },
+    {
+      "case": "[M=28] mode 18 is bit-identical to the DEVICE scalar path",
+      "ok": true,
+      "detail": "max|d|=0.000e+00"
+    },
+    {
+      "case": "[M=1] the public op ran mode 18",
+      "ok": true,
+      "detail": "mode=18 executed=18"
+    },
+    {
+      "case": "[M=1] evidence names the epilogue the caller asked for",
+      "ok": true,
+      "detail": "scalar_ieee/scalar_ieee"
+    },
+    {
+      "case": "[M=1] evidence carries the pending status and production_ready False",
+      "ok": true,
+      "detail": "q4_fused_scalar_ieee_vtcm_validated_v73_pending_model ready=False"
+    },
+    {
+      "case": "[M=1] one RPC, resident weight hit, zero upload",
+      "ok": true,
+      "detail": "rpc=1 hit=True upload=0"
+    },
+    {
+      "case": "[M=1] VTCM acquire/release 1/1, canaries checked, partial_ddr_bytes 0",
+      "ok": true,
+      "detail": "acq=1 rel=1 canary=48 ddr=0"
+    },
+    {
+      "case": "[M=1] three VTCM sizes reported separately",
+      "ok": true,
+      "detail": "peak=768 requested=1152 granted=262144"
+    },
+    {
+      "case": "[M=1] mode 18 is bit-identical to the host bridge",
+      "ok": true,
+      "detail": "max|d|=0.000e+00"
+    },
+    {
+      "case": "[M=1] mode 18 is bit-identical to the DEVICE scalar path",
+      "ok": true,
+      "detail": "max|d|=0.000e+00"
+    },
+    {
+      "case": "[default M=28] still mode 17, default epilogue, production-ready",
+      "ok": true,
+      "detail": "mode=17 ready=True"
+    },
+    {
+      "case": "[default M=28] produced a finite result of the right shape",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "[default M=1] still mode 17, default epilogue, production-ready",
+      "ok": true,
+      "detail": "mode=17 ready=True"
+    },
+    {
+      "case": "[default M=1] produced a finite result of the right shape",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "scalar_ieee without experimental_numerics is refused",
+      "ok": true,
+      "detail": "RoutingUnsupported: IN_DOMAIN_UNSUPPORTED: this input cannot take the requested "
+    },
+    {
+      "case": "a deepcopy keeps the epilogue but loses the authorisation",
+      "ok": true,
+      "detail": "RoutingUnsupported: IN_DOMAIN_UNSUPPORTED: this input cannot take the requested "
+    },
+    {
+      "case": "mode 18's status is still not production-ready",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "evidence": {
+    "M28": {
+      "execution": "device",
+      "requested_path": "fast",
+      "requested_epilogue": "scalar_ieee",
+      "selected_epilogue": "scalar_ieee",
+      "experimental_numerics": true,
+      "numerics_status": "q4_fused_scalar_ieee_vtcm_validated_v73_pending_model",
+      "production_ready": false,
+      "selected_path": "fast",
+      "mode": 18,
+      "executed_mode": 18,
+      "handle_id": "8241572b5c44a3cc88a1cbfd62e314a8",
+      "correction_sha256": "3e0fa974efc4a22072f9bc8f257d3b1d9cc8b38da48699fd97daaca0b94ec3a8",
+      "registry_identity": "8241572b5c44a3cc88a1cbfd62e314a8+3e0fa974efc4a220",
+      "session_id": "s5c0ea249edba",
+      "request_id": 2,
+      "rpc_count": 1,
+      "fallback_lanes": 0,
+      "partial_ddr_bytes": 0,
+      "counters": {
+        "output_elements": 86016,
+        "qf32_lanes": 0,
+        "fallback_lanes": 0,
+        "integer_dot_blocks": 258048,
+        "qf32_terms": 258048,
+        "partial_ddr_bytes": 0,
+        "vtcm_requested_bytes": 1152,
+        "vtcm_granted_bytes": 262144,
+        "partial_vtcm_peak_bytes": 768,
+        "vtcm_acquires": 1,
+        "vtcm_releases": 1,
+        "canary_checks": 1344,
+        "vtcm_base_addr": -34340864,
+        "scratch_addr": -34340736
+      },
+      "canary_ok": true,
+      "invoke_us": 36323.0,
+      "device_weight_resident_hit": true,
+      "device_weight_upload_bytes": 0,
+      "device_weight_evictions": 0,
+      "device_cache_entries": null,
+      "device_cache_bytes": null,
+      "device_cache_capacity": null
+    },
+    "M1": {
+      "execution": "device",
+      "requested_path": "fast",
+      "requested_epilogue": "scalar_ieee",
+      "selected_epilogue": "scalar_ieee",
+      "experimental_numerics": true,
+      "numerics_status": "q4_fused_scalar_ieee_vtcm_validated_v73_pending_model",
+      "production_ready": false,
+      "selected_path": "fast",
+      "mode": 18,
+      "executed_mode": 18,
+      "handle_id": "8241572b5c44a3cc88a1cbfd62e314a8",
+      "correction_sha256": "3e0fa974efc4a22072f9bc8f257d3b1d9cc8b38da48699fd97daaca0b94ec3a8",
+      "registry_identity": "8241572b5c44a3cc88a1cbfd62e314a8+3e0fa974efc4a220",
+      "session_id": "s5c0ea249edba",
+      "request_id": 3,
+      "rpc_count": 1,
+      "fallback_lanes": 0,
+      "partial_ddr_bytes": 0,
+      "counters": {
+        "output_elements": 3072,
+        "qf32_lanes": 0,
+        "fallback_lanes": 0,
+        "integer_dot_blocks": 9216,
+        "qf32_terms": 9216,
+        "partial_ddr_bytes": 0,
+        "vtcm_requested_bytes": 1152,
+        "vtcm_granted_bytes": 262144,
+        "partial_vtcm_peak_bytes": 768,
+        "vtcm_acquires": 1,
+        "vtcm_releases": 1,
+        "canary_checks": 48,
+        "vtcm_base_addr": -34340864,
+        "scratch_addr": -34340736
+      },
+      "canary_ok": true,
+      "invoke_us": 2281.0,
+      "device_weight_resident_hit": true,
+      "device_weight_upload_bytes": 0,
+      "device_weight_evictions": 0,
+      "device_cache_entries": null,
+      "device_cache_bytes": null,
+      "device_cache_capacity": null
+    },
+    "default_M28": {
+      "execution": "device",
+      "requested_path": "fast",
+      "requested_epilogue": "default",
+      "selected_epilogue": "default",
+      "experimental_numerics": false,
+      "numerics_status": "q4_fused_qf32_validated_v73",
+      "production_ready": true,
+      "selected_path": "fast",
+      "mode": 17,
+      "executed_mode": 17,
+      "handle_id": "8241572b5c44a3cc88a1cbfd62e314a8",
+      "correction_sha256": "3e0fa974efc4a22072f9bc8f257d3b1d9cc8b38da48699fd97daaca0b94ec3a8",
+      "registry_identity": "8241572b5c44a3cc88a1cbfd62e314a8+3e0fa974efc4a220",
+      "session_id": "s94f786d0e70d",
+      "request_id": 2,
+      "rpc_count": 1,
+      "fallback_lanes": 0,
+      "partial_ddr_bytes": 0,
+      "counters": {
+        "output_elements": 86016,
+        "qf32_lanes": 86016,
+        "fallback_lanes": 0,
+        "integer_dot_blocks": 258048,
+        "qf32_terms": 258048,
+        "partial_ddr_bytes": 0
+      },
+      "canary_ok": true,
+      "invoke_us": 20873.0,
+      "device_weight_resident_hit": true,
+      "device_weight_upload_bytes": 0,
+      "device_weight_evictions": 0,
+      "device_cache_entries": null,
+      "device_cache_bytes": null,
+      "device_cache_capacity": null
+    },
+    "default_M1": {
+      "execution": "device",
+      "requested_path": "fast",
+      "requested_epilogue": "default",
+      "selected_epilogue": "default",
+      "experimental_numerics": false,
+      "numerics_status": "q4_fused_qf32_validated_v73",
+      "production_ready": true,
+      "selected_path": "fast",
+      "mode": 17,
+      "executed_mode": 17,
+      "handle_id": "8241572b5c44a3cc88a1cbfd62e314a8",
+      "correction_sha256": "3e0fa974efc4a22072f9bc8f257d3b1d9cc8b38da48699fd97daaca0b94ec3a8",
+      "registry_identity": "8241572b5c44a3cc88a1cbfd62e314a8+3e0fa974efc4a220",
+      "session_id": "s94f786d0e70d",
+      "request_id": 3,
+      "rpc_count": 1,
+      "fallback_lanes": 0,
+      "partial_ddr_bytes": 0,
+      "counters": {
+        "output_elements": 3072,
+        "qf32_lanes": 3072,
+        "fallback_lanes": 0,
+        "integer_dot_blocks": 9216,
+        "qf32_terms": 9216,
+        "partial_ddr_bytes": 0
+      },
+      "canary_ok": true,
+      "invoke_us": 1620.0,
+      "device_weight_resident_hit": true,
+      "device_weight_upload_bytes": 0,
+      "device_weight_evictions": 0,
+      "device_cache_entries": null,
+      "device_cache_bytes": null,
+      "device_cache_capacity": null
+    }
+  },
+  "perf_us": {
+    "mode18_M28": {
+      "wall": 103215.1950057596,
+      "invoke_us": 36323.0
+    },
+    "mode18_M1": {
+      "wall": 13227.49606333673,
+      "invoke_us": 2281.0
+    },
+    "mode17_M28": {
+      "invoke_us": 20873.0
+    },
+    "mode17_M1": {
+      "invoke_us": 1620.0
+    }
+  },
+  "head": "4d7496ed8907457033aaba07ae4667752bb0da44",
+  "weight_source": "gpt2 layer0 c_fc",
+  "preload": {
+    "per_handle": [
+      {
+        "handle_id": "8241572b5c44a3cc88a1cbfd62e314a8",
+        "hit": false,
+        "uploaded_bytes": 1253504,
+        "device_weight_id": "8fc83b0bbd51505e22ecd4194a1437dd504d162d4a22aaeca1fa5d79eddec053-1253504-2-1"
+      }
+    ],
+    "hits": 0,
+    "misses": 1,
+    "uploaded_bytes": 1253504,
+    "session_id": "s5c0ea249edba",
+    "entries": 1,
+    "resident_bytes": 1253504,
+    "capacity_bytes": 134217728,
+    "device_evictions": 0,
+    "device_hits": 0,
+    "device_misses": 0
+  },
+  "all_green": true
+}
