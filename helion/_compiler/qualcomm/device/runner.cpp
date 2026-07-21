@@ -124,7 +124,12 @@ long long now_us() {
  * its bytes. That is a cache-lifecycle contract, not an extra field -- a v2
  * host would send blob bytes every call and never drop anything -- so it is a
  * version bump with an exact-match handshake and no negotiated downgrade. */
-#define HELION_RUNNER_PROTOCOL_VERSION 3
+/* v4 turns the single resident weight slot into a BOUNDED LRU of many. That
+ * changes cache lifetime and the meaning of every hit/miss/eviction field, so
+ * it is a version bump with an exact-match handshake and no downgrade: a v3
+ * host assumes one slot and would read a hit as proof the previous put was
+ * still resident. */
+#define HELION_RUNNER_PROTOCOL_VERSION 4
 
 /* Inline payloads are bounded: the JSON line is read into memory, so an
  * unbounded field is a denial of service and a silent truncation risk.
@@ -445,7 +450,7 @@ std::string sha256_hex(const unsigned char *p, size_t n) {
  * memory ceiling is a blob rather than a workload, and an alternating workload
  * shows up as a miss rate instead of as growth.
  */
-struct WeightSlot {
+struct WeightEntry {
     /* `key` is derived on THIS side from the received bytes and the validated
      * header: sha256-bytes-layout-formatversion. `host_id` is what the host
      * calls the same thing, kept for diagnostics only -- it never decides
@@ -456,23 +461,86 @@ struct WeightSlot {
     unsigned char *mem = nullptr;
     int bytes = 0;
     int layout = 0, fmtver = 0, K = 0, N = 0;
-    bool valid = false;
+    long long used = 0;          /* LRU stamp */
 };
-WeightSlot g_slot;
-long g_slot_puts = 0, g_slot_evictions = 0, g_slot_hits = 0, g_slot_rejects = 0;
 
-void slot_release() {
-    if (g_slot.mem) {
-        rpc_free(g_slot.mem);
-        g_slot.mem = nullptr;
+/* Bounded LRU of resident weights.
+ *
+ * S2 measured what one slot costs: a GPT-2 block has four weights, so every
+ * projection evicted the previous one and the block re-uploaded 7.30 MB (Q8)
+ * every forward. Holding many is the whole point of this stage.
+ *
+ * A vector with a linear scan, deliberately: the working set is tens of entries
+ * (48 projections for GPT-2), and a linear scan over 48 strings is far cheaper
+ * than a millisecond of the FastRPC call it saves. The order is explicit and
+ * the eviction decision is auditable, which a hash map with iterator
+ * invalidation would not be.
+ *
+ * Eviction never touches an entry the current request is using: the protocol is
+ * strictly serial -- one request line at a time, request ids monotonic -- so the
+ * only entry that could be in use is the one being bound, and `cache_evict_to`
+ * is told to spare it.
+ */
+std::vector<WeightEntry> g_cache;
+long long g_cache_bytes = 0;
+long long g_cache_cap = 128LL * 1024 * 1024;   /* overridable: --weight-cache-bytes */
+long long g_lru_clock = 0;
+long g_slot_puts = 0, g_slot_evictions = 0, g_slot_hits = 0, g_slot_misses = 0,
+     g_slot_rejects = 0;
+
+int cache_find(const std::string &key) {
+    for (size_t i = 0; i < g_cache.size(); ++i) {
+        if (g_cache[i].key == key) return (int)i;
     }
-    g_slot.valid = false;
-    g_slot.key.clear();
-    g_slot.host_id.clear();
-    g_slot.sha.clear();
-    g_slot.bytes = 0;
-    g_slot.layout = 0;
-    g_slot.fmtver = 0;
+    return -1;
+}
+
+void cache_erase(size_t i) {
+    rpc_free(g_cache[i].mem);
+    g_cache_bytes -= g_cache[i].bytes;
+    g_cache.erase(g_cache.begin() + (long)i);
+}
+
+void cache_clear() {
+    while (!g_cache.empty()) cache_erase(g_cache.size() - 1);
+    g_cache_bytes = 0;
+}
+
+/* Evict least-recently-used until `need` more bytes fit. `spare` is a key that
+ * must not be evicted (the one the current request is using). Returns how many
+ * entries were evicted. */
+int cache_evict_to(long long need, const std::string &spare) {
+    int evicted = 0;
+    while (g_cache_bytes + need > g_cache_cap && !g_cache.empty()) {
+        long long oldest = -1;
+        size_t victim = g_cache.size();
+        for (size_t i = 0; i < g_cache.size(); ++i) {
+            if (!spare.empty() && g_cache[i].key == spare) continue;
+            if (oldest < 0 || g_cache[i].used < oldest) {
+                oldest = g_cache[i].used;
+                victim = i;
+            }
+        }
+        if (victim == g_cache.size()) break;    /* nothing evictable */
+        cache_erase(victim);
+        ++g_slot_evictions;
+        ++evicted;
+    }
+    return evicted;
+}
+
+/* stats appended to every reply, so a caller never has to infer cache state */
+std::string cache_stats_json() {
+    char buf[512];
+    std::snprintf(buf, sizeof(buf),
+                  "\"cache_entries\":%d,\"cache_bytes\":%lld,"
+                  "\"cache_capacity\":%lld,\"cache_hits\":%ld,"
+                  "\"cache_misses\":%ld,\"cache_puts\":%ld,"
+                  "\"cache_evictions\":%ld,\"cache_rejects\":%ld",
+                  (int)g_cache.size(), g_cache_bytes, g_cache_cap,
+                  g_slot_hits, g_slot_misses, g_slot_puts, g_slot_evictions,
+                  g_slot_rejects);
+    return std::string(buf);
 }
 
 /* Open FDs, read from /proc/self/fd. A resident session that leaks a handle
@@ -659,36 +727,39 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
         last_request = rid;
 
         if (op == "close") {
-            slot_release();  /* rpcmem is freed on the way out, not left to exit */
+            cache_clear();  /* rpcmem is freed on the way out, not left to exit */
             helion_hexagon_close(h);
             ++g_domain_closes;
             std::printf(
                 "{\"op\":\"close\",\"session_id\":\"%s\",\"request_id\":%lld,"
                 "\"status\":\"closed\",\"fd_count\":%d,\"rpcmem_alloc\":%ld,"
                 "\"rpcmem_free\":%ld,\"domain_open\":%ld,\"domain_close\":%ld,"
-                "\"invoke_ok\":%ld,\"invoke_fail\":%ld,\"slot_puts\":%ld,"
-                "\"slot_hits\":%ld,\"slot_evictions\":%ld,\"slot_rejects\":%ld}\n",
+                "\"invoke_ok\":%ld,\"invoke_fail\":%ld,%s}\n",
                 session_id.c_str(), rid, fd_count(), g_rpcmem_allocs, g_rpcmem_frees,
                 g_domain_opens, g_domain_closes, g_invoke_ok, g_invoke_fail,
-                g_slot_puts, g_slot_hits, g_slot_evictions, g_slot_rejects);
+                cache_stats_json().c_str());
             emit_done();
             return 0;
         }
         if (op == "weight_drop") {
-            const int had = g_slot.valid ? 1 : 0;
-            if (had) ++g_slot_evictions;
-            slot_release();
+            std::string dkey;
+            int dropped = 0;
+            if (json_str(line, "cache_id", &dkey)) {
+                const int i = cache_find(dkey);
+                if (i >= 0) { cache_erase((size_t)i); dropped = 1; }
+            } else {
+                dropped = (int)g_cache.size();
+                cache_clear();
+            }
             std::printf(
                 "{\"op\":\"weight_drop\",\"session_id\":\"%s\",\"request_id\":%lld,"
-                "\"dropped\":%d,\"slot_evictions\":%ld,\"rpcmem_alloc\":%ld,"
-                "\"rpcmem_free\":%ld,\"fd_count\":%d,\"read_wait_us\":%lld,"
-                "\"line_bytes\":%zu}\n",
-                session_id.c_str(), rid, had, g_slot_evictions, g_rpcmem_allocs,
-                g_rpcmem_frees, fd_count(), read_wait_us, line.size());
+                "\"dropped\":%d,%s,\"rpcmem_alloc\":%ld,\"rpcmem_free\":%ld,"
+                "\"fd_count\":%d,\"read_wait_us\":%lld,\"line_bytes\":%zu}\n",
+                session_id.c_str(), rid, dropped, cache_stats_json().c_str(),
+                g_rpcmem_allocs, g_rpcmem_frees, fd_count(), read_wait_us,
+                line.size());
             emit_done();
-            t_reply_done = now_us();  /* every reply stamps it, not just invoke:
-                                       * a probe that skips ops reports the gap
-                                       * since some earlier request instead */
+            t_reply_done = now_us();
             continue;
         }
         if (op == "weight_put") {
@@ -751,19 +822,18 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
                 if (reject_status != 0) reject = "validator";
             }
             if (reject) {
+                /* An invalid upload must leave the cache exactly as it was:
+                 * only the new buffer is freed, no entry is evicted, no
+                 * counter but `rejects` moves. */
                 rpc_free(mem);
-                const int had = g_slot.valid ? 1 : 0;
-                if (had) ++g_slot_evictions;
-                slot_release();
                 ++g_slot_rejects;
                 std::printf(
                     "{\"op\":\"weight_put\",\"session_id\":\"%s\",\"request_id\":%lld,"
                     "\"stored\":0,\"reject\":\"%s\",\"status\":%d,"
-                    "\"sha256\":\"%s\",\"evicted\":%d,\"slot_rejects\":%ld,"
-                    "\"slot_evictions\":%ld,\"rpcmem_alloc\":%ld,\"rpcmem_free\":%ld,"
-                    "\"fd_count\":%d}\n",
+                    "\"sha256\":\"%s\",%s,\"rpcmem_alloc\":%ld,"
+                    "\"rpcmem_free\":%ld,\"fd_count\":%d}\n",
                     session_id.c_str(), rid, reject, reject_status,
-                    sha_got.c_str(), had, g_slot_rejects, g_slot_evictions,
+                    sha_got.c_str(), cache_stats_json().c_str(),
                     g_rpcmem_allocs, g_rpcmem_frees, fd_count());
                 emit_done();
                 t_reply_done = now_us();
@@ -779,29 +849,60 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
             char keybuf[160];
             std::snprintf(keybuf, sizeof(keybuf), "%s-%lld-%d-%d",
                           sha_got.c_str(), wb, blob_layout, blob_fmtver);
-            const int evicted = g_slot.valid ? 1 : 0;
-            if (evicted) ++g_slot_evictions;
-            slot_release();
-            g_slot.key = keybuf;
-            g_slot.host_id = hostid;
-            g_slot.sha = sha_got;
-            g_slot.mem = mem;
-            g_slot.bytes = (int)wb;
-            g_slot.layout = blob_layout;
-            g_slot.fmtver = blob_fmtver;
-            g_slot.K = (int)wK;
-            g_slot.N = (int)wN;
-            g_slot.valid = true;
+            const int already = cache_find(keybuf);
+            if (already >= 0) {
+                /* Same content already resident: keep the incumbent (its buffer
+                 * may be in use) and drop the duplicate. Idempotent by content,
+                 * which is what a content-derived key is for. */
+                rpc_free(mem);
+                g_cache[(size_t)already].used = ++g_lru_clock;
+                ++g_slot_puts;
+                std::printf(
+                    "{\"op\":\"weight_put\",\"session_id\":\"%s\",\"request_id\":%lld,"
+                    "\"stored\":1,\"already_resident\":1,\"device_weight_id\":\"%s\","
+                    "\"host_id\":\"%s\",\"sha256\":\"%s\",\"bytes\":%d,"
+                    "\"layout\":%d,\"format_version\":%d,\"evicted\":0,%s,"
+                    "\"rpcmem_alloc\":%ld,\"rpcmem_free\":%ld,\"fd_count\":%d}\n",
+                    session_id.c_str(), rid, keybuf, hostid.c_str(),
+                    sha_got.c_str(), (int)wb, blob_layout, blob_fmtver,
+                    cache_stats_json().c_str(), g_rpcmem_allocs, g_rpcmem_frees,
+                    fd_count());
+                emit_done();
+                t_reply_done = now_us();
+                continue;
+            }
+            if (wb > g_cache_cap) {
+                rpc_free(mem);
+                ++g_slot_rejects;
+                protocol_abort("weight_put: blob of " + std::to_string(wb) +
+                               " bytes cannot fit the cache capacity " +
+                               std::to_string(g_cache_cap));
+            }
+            const int evicted = cache_evict_to(wb, std::string());
+            WeightEntry e;
+            e.key = keybuf;
+            e.host_id = hostid;
+            e.sha = sha_got;
+            e.mem = mem;
+            e.bytes = (int)wb;
+            e.layout = blob_layout;
+            e.fmtver = blob_fmtver;
+            e.K = (int)wK;
+            e.N = (int)wN;
+            e.used = ++g_lru_clock;
+            g_cache.push_back(e);
+            g_cache_bytes += (long long)wb;
             ++g_slot_puts;
             std::printf(
                 "{\"op\":\"weight_put\",\"session_id\":\"%s\",\"request_id\":%lld,"
                 "\"stored\":1,\"device_weight_id\":\"%s\",\"host_id\":\"%s\","
                 "\"sha256\":\"%s\",\"bytes\":%d,\"layout\":%d,\"format_version\":%d,"
-                "\"evicted\":%d,\"slot_puts\":%ld,\"slot_evictions\":%ld,"
-                "\"rpcmem_alloc\":%ld,\"rpcmem_free\":%ld,\"fd_count\":%d}\n",
+                "\"evicted\":%d,%s,\"rpcmem_alloc\":%ld,\"rpcmem_free\":%ld,"
+                "\"fd_count\":%d}\n",
                 session_id.c_str(), rid, keybuf, hostid.c_str(), sha_got.c_str(),
-                (int)wb, blob_layout, blob_fmtver, evicted, g_slot_puts,
-                g_slot_evictions, g_rpcmem_allocs, g_rpcmem_frees, fd_count());
+                (int)wb, blob_layout, blob_fmtver, evicted,
+                cache_stats_json().c_str(), g_rpcmem_allocs, g_rpcmem_frees,
+                fd_count());
             emit_done();
             t_reply_done = now_us();  /* every reply stamps it, not just invoke:
                                        * a probe that skips ops reports the gap
@@ -850,23 +951,24 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
                  * and re-upload: silently re-uploading would turn a cache-key
                  * bug into a slow but passing test, which is exactly the bug
                  * this cache could introduce. */
-                if (!g_slot.valid) {
-                    protocol_abort(tag + ": cache miss, no resident weight (want " +
-                                   want_cid + ")");
+                const int ci = cache_find(want_cid);
+                if (ci < 0) {
+                    ++g_slot_misses;
+                    protocol_abort(tag + ": " + want_cid +
+                                   " is not resident (cache holds " +
+                                   std::to_string(g_cache.size()) + " entries)");
                 }
-                if (g_slot.key != want_cid) {
-                    protocol_abort(tag + ": cache id mismatch, resident " +
-                                   g_slot.key + " != requested " + want_cid);
-                }
-                if (g_slot.bytes != in[i].bytes) {
+                WeightEntry &ent = g_cache[(size_t)ci];
+                if (ent.bytes != in[i].bytes) {
                     protocol_abort(tag + ": cache length mismatch, resident " +
-                                   std::to_string(g_slot.bytes) + " != declared " +
+                                   std::to_string(ent.bytes) + " != declared " +
                                    std::to_string(in[i].bytes));
                 }
-                if (!canary_intact(g_slot.mem, g_slot.bytes)) {
+                if (!canary_intact(ent.mem, ent.bytes)) {
                     protocol_abort(tag + ": resident weight canary broken");
                 }
-                in[i].mem = g_slot.mem;
+                ent.used = ++g_lru_clock;
+                in[i].mem = ent.mem;
                 from_slot[i] = true;
                 slot_hit = 1;
                 ++g_slot_hits;
@@ -953,7 +1055,7 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
     }
     /* EOF without an explicit close: the host loses the session. Release the
      * resident weight and close the domain so neither is leaked on the way out. */
-    slot_release();
+    cache_clear();
     helion_hexagon_close(h);
     ++g_domain_closes;
     return 0;
@@ -991,6 +1093,14 @@ int main(int argc, char **argv) {
     static char cinbuf[1 << 20];
     std::ios::sync_with_stdio(false);
     std::cin.rdbuf()->pubsetbuf(cinbuf, sizeof(cinbuf));
+    {   /* cache capacity: explicit, not a compiled-in secret */
+        const std::string cap = opt(argc, argv, "weight-cache-bytes", false, "");
+        if (!cap.empty()) {
+            const long long v = std::atoll(cap.c_str());
+            if (v <= 0) fail("args", "--weight-cache-bytes must be positive");
+            g_cache_cap = v;
+        }
+    }
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--resident") == 0) {
             return resident_main(opt(argc, argv, "session-id", true),

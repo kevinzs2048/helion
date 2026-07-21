@@ -175,8 +175,11 @@ class HexagonDeviceRunner:
         # The device is asked about the SESSION, not this process: the resident
         # id is what the DEVICE derived from the bytes it received, so a handle
         # whose id the host got wrong misses here instead of running.
-        want = self._device_ids.get(handle.cache_id)
-        device_hit = want is not None and sess.device_weight == want
+        # The SESSION is the authority on what is resident, not this process:
+        # as of protocol v4 it holds a bounded LRU, so "resident" is a set
+        # membership question and an entry can be evicted by later puts.
+        want = sess.resident_device_id(handle.cache_id)
+        device_hit = want is not None
         if device_hit:
             upload_bytes = 0
         else:
@@ -220,7 +223,10 @@ class HexagonDeviceRunner:
             "device_weight_resident_hit": device_hit,
             "device_weight_id": want,
             "device_weight_upload_bytes": upload_bytes,
-            "device_weight_evictions": int(res.status.get("slot_evictions") or 0),
+            "device_weight_evictions": int(res.status.get("cache_evictions") or 0),
+            "device_cache_entries": res.status.get("cache_entries"),
+            "device_cache_bytes": res.status.get("cache_bytes"),
+            "device_cache_capacity": res.status.get("cache_capacity"),
             "session_id": sess.session_id,
             "rpc_count": 1,
             "rpc_rc": res.rpc_rc,

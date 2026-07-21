@@ -334,6 +334,11 @@ def quantized_linear(
         "invoke_us": ev.get("invoke_us"),
         "device_weight_resident_hit": ev.get("device_weight_resident_hit"),
         "device_weight_upload_bytes": ev.get("device_weight_upload_bytes"),
+        # v4 cache state, reported so a caller never infers residency
+        "device_weight_evictions": ev.get("device_weight_evictions"),
+        "device_cache_entries": ev.get("device_cache_entries"),
+        "device_cache_bytes": ev.get("device_cache_bytes"),
+        "device_cache_capacity": ev.get("device_cache_capacity"),
     }
     return out.contiguous()
 
@@ -348,3 +353,58 @@ def _quantized_linear_fake(x_q, x_scale, x_zero_point, handle_id, n, execution,
 def route_evidence(handle_id: str) -> dict[str, object]:
     """The evidence recorded by the last call that used this weight."""
     return dict(REGISTRY.entry(handle_id).last_evidence)
+
+
+def preload_hexagon_weights(handles, *, execution: str = "device") -> dict:
+    """Upload a batch of weights and report what the device already had.
+
+    S2 measured the cost of not having this: with one resident slot a GPT-2
+    block re-uploaded 7.30 MB (Q8) on every forward because its four weights
+    evicted each other. Preloading turns that into a cold cost paid once.
+
+    Returns per-handle hit/miss plus the device's own cache summary -- read from
+    the runner's replies, never inferred from timing.
+    """
+    if execution != "device":
+        raise RouteContractError("preload is a device operation")
+    runner = device_runner()
+    per: list[dict] = []
+    uploaded = 0
+    sess = None
+    with _INVOKE_LOCK:
+        for h in handles:
+            hid = REGISTRY.register(h)
+            build = runner.build_for(_mode_for_layout(h.layout_id), hvx=True)
+            sess = runner._session(build)
+            sess.weight_cache_bytes = getattr(sess, "weight_cache_bytes", None)
+            already = sess.resident_device_id(h.cache_id)
+            if already is not None:
+                per.append({"handle_id": hid, "hit": True, "uploaded_bytes": 0,
+                            "device_weight_id": already})
+                continue
+            did = sess.put_weight(h.cache_id, h.blob, h.layout_id, h.k, h.n)
+            uploaded += len(h.blob)
+            per.append({"handle_id": hid, "hit": False,
+                        "uploaded_bytes": len(h.blob), "device_weight_id": did})
+    stats = dict(sess.last_cache_stats) if sess is not None else {}
+    return {
+        "per_handle": per,
+        "hits": sum(1 for r in per if r["hit"]),
+        "misses": sum(1 for r in per if not r["hit"]),
+        "uploaded_bytes": uploaded,
+        "session_id": None if sess is None else sess.session_id,
+        "entries": stats.get("cache_entries"),
+        "resident_bytes": stats.get("cache_bytes"),
+        "capacity_bytes": stats.get("cache_capacity"),
+        "device_evictions": stats.get("cache_evictions"),
+        "device_hits": stats.get("cache_hits"),
+        "device_misses": stats.get("cache_misses"),
+    }
+
+
+def _mode_for_layout(layout_id: int) -> int:
+    from . import fused
+    from . import quantized_api as api
+
+    return (fused.MODE_Q4_FUSED_U8_F32_V1 if layout_id == api.LAYOUT_Q4
+            else fused.MODE_Q8_FUSED_U8_F32_V1)

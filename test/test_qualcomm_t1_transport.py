@@ -192,6 +192,17 @@ class TestProtocolV3ResidentWeight(unittest.TestCase):
     def test_resident_weight_forced_a_second_version_bump(self):
         self.assertGreaterEqual(hr.RUNNER_PROTOCOL_VERSION, 3)
 
+    def test_the_multi_weight_cache_forced_a_third(self):
+        """v3 held one weight; v4 holds a bounded LRU of many.
+
+        A v3 host would read a cache hit as proof its single previous put was
+        still resident, which under an LRU is simply not what a hit means.
+        """
+        self.assertGreaterEqual(hr.RUNNER_PROTOCOL_VERSION, 4)
+        src = RUNNER_CPP.read_text()
+        self.assertIn("cache_evict_to", src)
+        self.assertIn("g_cache_cap", src)
+
     def test_runner_derives_the_cache_key_from_the_bytes_not_the_host_id(self):
         """A host that mislabels a blob must miss, not run the wrong weight."""
         src = RUNNER_CPP.read_text()
@@ -201,12 +212,22 @@ class TestProtocolV3ResidentWeight(unittest.TestCase):
         self.assertIn("HPK_W_FORMAT_VERSION", put)    # version read from the blob
         self.assertIn("hpk_check(", put)              # the kernel's own validator
 
-    def test_a_rejected_upload_leaves_nothing_resident(self):
+    def test_a_rejected_upload_leaves_the_cache_untouched(self):
+        """v4 changed this contract on purpose.
+
+        With one slot, a rejected upload dropped it, so "nothing resident" was
+        the safe state. With a bounded LRU holding a whole model, dropping
+        everything because one upload was bad would be a denial of service: the
+        right invariant is that a rejected upload changes NOTHING -- only its own
+        buffer is freed, no entry is evicted, and only the reject counter moves.
+        """
         src = RUNNER_CPP.read_text()
         put = src.split('if (op == "weight_put")', 1)[1].split('if (op != "invoke")', 1)[0]
         reject = put.split("if (reject) {", 1)[1].split("continue;", 1)[0]
-        self.assertIn("slot_release()", reject)
         self.assertIn("rpc_free(mem)", reject)
+        self.assertNotIn("cache_erase", reject)
+        self.assertNotIn("cache_clear", reject)
+        self.assertNotIn("cache_evict_to", reject)
 
     def test_the_slot_buffer_is_not_freed_after_an_invoke(self):
         """Freeing a cached buffer per call is how a cache becomes a UAF."""
@@ -214,8 +235,13 @@ class TestProtocolV3ResidentWeight(unittest.TestCase):
         self.assertIn("if (!from_slot[i]) rpc_free(in[i].mem);", src)
 
     def test_resources_are_released_on_close_and_on_eof(self):
+        """Every exit path frees the whole cache, not just one entry."""
         src = RUNNER_CPP.read_text()
-        self.assertEqual(src.count("slot_release();"), 5)
+        self.assertGreaterEqual(src.count("cache_clear();"), 2)
+        close = src.split('if (op == "close")', 1)[1].split("continue;", 1)[0]
+        self.assertIn("cache_clear()", close)
+        eof = src.split("EOF without an explicit close", 1)[1][:400]
+        self.assertIn("cache_clear()", eof)
 
 
 if __name__ == "__main__":

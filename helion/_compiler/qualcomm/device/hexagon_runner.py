@@ -39,12 +39,16 @@ RUNNER_NAME = "helion_runner"
 # and they change for unrelated reasons. Bump when a field's MEANING changes or a
 # required field is added/removed -- purely ADDITIVE optional fields do not need
 # a bump, because every parser here ignores keys it does not know.
-RUNNER_PROTOCOL_VERSION = 3
+RUNNER_PROTOCOL_VERSION = 4
 # v2: activation, activation scale and the output travel INLINE as base64 in the
 # existing stdin/stdout JSON. That is a transport-semantics change, not a new
 # optional field, so it is a version bump and the handshake requires an exact
 # match -- there is no negotiated downgrade, because a host that quietly fell
 # back to v1 would push files the runner never reads.
+# v4: the single resident slot becomes a BOUNDED LRU of many weights. That
+# changes cache lifetime and the meaning of every hit/miss/eviction field, so a
+# v3 host talking to a v4 runner would read a hit as proof its one previous put
+# was still resident. Exact match, no downgrade.
 # v3: the packed weight becomes RESIDENT -- `weight_put`/`weight_drop`, and an
 # invoke that names an uploaded blob instead of carrying it. Same reasoning: a
 # v2 host would re-send the blob every call and never drop it, so the versions
@@ -57,6 +61,9 @@ MAX_INLINE_BYTES = 4 * 1024 * 1024
 MAX_REPLY_BYTES = 8 * 1024 * 1024
 # Guard suffix the runner allocates after every rpcmem buffer. The RPC still
 # receives the exact logical length; this is beyond it.
+# Default resident weight cache. 128 MiB holds all 48 GPT-2 Q8 projections
+# (~85 MB) with room to spare; overridable per session.
+DEFAULT_WEIGHT_CACHE_BYTES = 128 * 1024 * 1024
 RUNNER_CANARY_BYTES = 64
 RUNNER_MANIFEST = "runner_manifest.json"
 RUNNER_CFLAGS = ("-O2", "-fPIE")
@@ -477,9 +484,17 @@ class ResidentSession:
         # Bound to THIS session object: when the runner dies the resident buffer
         # dies with it, and a new session must start out believing nothing is
         # cached rather than inheriting a predecessor's claim.
-        self.device_weight: str | None = None
-        self.device_weight_bytes = 0
+        # host_cache_id -> device-derived id, for everything this session holds.
+        # A dict, not one value: as of v4 the device keeps a bounded LRU, and a
+        # single field could only ever describe the last put.
+        self.device_weights: dict[str, str] = {}
         self.last_put: dict[str, object] = {}
+        self.last_cache_stats: dict[str, object] = {}
+        # Explicit, and explicitly configurable. A compiled-in capacity would
+        # make "how much fits" a property of the binary rather than of the
+        # deployment.
+        self.weight_cache_bytes = int(os.environ.get(
+            "HELION_HEXAGON_WEIGHT_CACHE_BYTES", DEFAULT_WEIGHT_CACHE_BYTES))
 
     # -- state helpers --------------------------------------------------------
     def _require_open(self, what: str) -> None:
@@ -499,8 +514,9 @@ class ResidentSession:
         from ..hexagon_device import SessionInvalidatedError
 
         self.state = SessionState.INVALIDATED
-        self.device_weight = None
-        self.device_weight_bytes = 0
+        # the runner is gone, so nothing is resident any more
+        self.device_weights.clear()
+        self.last_cache_stats = {}
         self._kill()
         return SessionInvalidatedError("session", 0, f"{self.session_id}: {why}")
 
@@ -590,7 +606,8 @@ class ResidentSession:
             self.cfg,
             "shell", "-T",
             f"cd {self.remote_dir} && {env} ./{RUNNER_NAME} --resident "
-            f"--session-id={self.session_id} --build-id={self.build_id}",
+            f"--session-id={self.session_id} --build-id={self.build_id} "
+            f"--weight-cache-bytes={int(self.weight_cache_bytes)}",
         )
         self._proc = subprocess.Popen(
             cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -641,7 +658,7 @@ class ResidentSession:
                 f"{MAX_INLINE_BYTES}")
         digest = hashlib.sha256(blob).hexdigest()
         # dropped BEFORE the request: if this raises midway, nothing is assumed
-        self.device_weight = None
+        self.device_weights.pop(host_id, None)
         resp = self._request({
             "op": "weight_put", "host_id": host_id, "sha256": digest,
             "w_bytes": len(blob), "layout": int(layout), "w_K": int(k),
@@ -660,18 +677,33 @@ class ResidentSession:
         did = resp.get("device_weight_id")
         if not isinstance(did, str) or not did:
             raise self._invalidate(f"weight_put returned no device id: {resp}")
-        self.device_weight = did
-        self.device_weight_bytes = len(blob)
-        self.last_put = resp   # carries `evicted`: whether a slot was occupied
+        self.device_weights[host_id] = did
+        self.last_put = resp
+        self.last_cache_stats = {k: resp[k] for k in resp
+                                 if str(k).startswith("cache_")}
         return did
 
-    def drop_weight(self, timeout: float = 30.0) -> dict[str, object]:
-        """Release the resident weight. Idempotent on the device side."""
+    def drop_weight(self, device_id: str | None = None,
+                    timeout: float = 30.0) -> dict[str, object]:
+        """Drop one resident weight, or all of them. Idempotent on the device."""
         self._require_open("drop_weight")
-        resp = self._request({"op": "weight_drop"}, timeout)
-        self.device_weight = None
-        self.device_weight_bytes = 0
+        req: dict[str, object] = {"op": "weight_drop"}
+        if device_id is not None:
+            req["cache_id"] = device_id
+        resp = self._request(req, timeout)
+        if device_id is None:
+            self.device_weights.clear()
+        else:
+            for k, v in list(self.device_weights.items()):
+                if v == device_id:
+                    self.device_weights.pop(k)
+        self.last_cache_stats = {k: resp[k] for k in resp
+                                 if str(k).startswith("cache_")}
         return resp
+
+    def resident_device_id(self, host_id: str) -> str | None:
+        """The device id this session holds for a host handle, if any."""
+        return self.device_weights.get(host_id)
 
     def invoke(
         self,
@@ -710,11 +742,11 @@ class ResidentSession:
         for i, (src, nbytes) in enumerate(inputs):
             if nbytes > 0:
                 if isinstance(src, ResidentWeight):
-                    if self.device_weight != src.cache_id:
+                    if src.cache_id not in self.device_weights.values():
                         raise DeviceDispatchError(
                             "args", 0,
-                            f"in{i}: {src.cache_id} is not the resident weight "
-                            f"({self.device_weight})")
+                            f"in{i}: {src.cache_id} is not resident in this "
+                            f"session ({len(self.device_weights)} weights held)")
                     req[f"in{i}_cache"] = src.cache_id
                 elif isinstance(src, (bytes, bytearray)):
                     if len(src) != nbytes:
