@@ -10,7 +10,7 @@ and everything that must be true for the result to be trustworthy.
 | `helion_hexagon_{h,_skel.c,_stub.c}` | qaic products. Regenerate only when the IDL changes. |
 | `skel_wrapper.c` | fixed DSP-side wrapper: version handshake, buffer sanity, then delegate to the per-kernel adapter. |
 | `hexagon_cross.py` | Hexagon cross-compile + build manifest + the three stale-artifact gates. |
-| `runner.cpp` / `hexagon_runner.py` | fixed ARM64 runner and its build/deploy/invoke orchestration. |
+| `runner.cpp` / `hexagon_runner.py` | fixed ARM64 runner and its build/deploy/invoke orchestration. Carries the **control protocol** (currently v3), which is versioned separately from the wire ABI and matched exactly — there is no negotiated downgrade. |
 | **`NUMERICS.md`** | **which paths are bit-exact and which are not, and why.** Read this before treating a non-bit-exact fp32 result as a regression. |
 | `helion_pack_format.h` | generated C view of the packed-weight blob header (drift-tested against `pack_format.py`). |
 | **[`../PACK_FORMAT.md`](../PACK_FORMAT.md)** | **the packed-weight layout contract.** Read this before comparing packed bytes against another repo's. |
@@ -49,6 +49,22 @@ carries an explicit ID that the DSP reads rather than infers, and the cross-repo
 check is semantic (`unpack(pack(W)) == W`), not byte equality. Details, both
 coordinate formulas, and the rejection codes are in
 [`../PACK_FORMAT.md`](../PACK_FORMAT.md).
+
+**The warm path holds a resident session, a resident weight, and no adb.** As of
+M6 a warm call spawns no adb process and re-sends no weight bytes: activation,
+scale and output travel inline over the session's stdin/stdout, and the packed
+weight is uploaded once per handle and kept in rpcmem, named on each call by an
+id the *device* derives from the bytes it received. The host's handle id is an
+identity claim and never decides a lookup, so a mislabelled blob misses and fails
+instead of running as the wrong weight.
+
+**stdout buffering is an optimisation, never a premise.** The runner gives stdout
+a 1 MB buffer because a 22 KB reply otherwise left the device as several adb
+packets and cost 40.7 ms; but every complete reply ends in a *checked* flush that
+kills the runner if it fails, and the maximum reply size is declared on both
+sides and refused up front. Otherwise the real ceiling would be whichever buffer
+size happened to be in effect, and the first larger output would hang rather than
+fail.
 
 **A build that did not run leaves the previous artifact behind.** Three gates
 close that: the target is deleted before compiling, the object must post-date

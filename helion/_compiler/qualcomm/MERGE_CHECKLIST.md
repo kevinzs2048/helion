@@ -79,3 +79,44 @@ were not merged, and nothing was pushed.
 * on-device caching of the packed blob — the wall-clock baseline in
   `QUANTIZED_API.md` shows 97 % of per-call transport is a blob that never
   changes.
+
+---
+
+# M6 merge preparation (`qualcomm-perf-transport`)
+
+Branched from `93d8e792`, the tip of the M5 branch above. **Merge M5 first** —
+these commits assume the packed format, the fused kernels and the explicit API
+are already in.
+
+| commit | responsibility |
+|---|---|
+| `f203690b` | M6-T1: activation, scale and output move onto the resident pipe; protocol **v2** |
+| `115d1e29` | M6: erratum — M5-G blamed the blob; the cost was per adb invocation |
+| `22d495e4` | M6-T2: the packed weight becomes resident; protocol **v3** |
+| (this one) | M6: docs carry the finished numbers, not T1's |
+
+Nothing in M5 is amended. The erratum is a separate commit precisely so the
+mistake stays findable rather than being edited out of `93d8e792`.
+
+## What changed for a caller
+
+Nothing in the API. `prepare_hexagon_weight` and `hexagon_quantized_matmul` have
+the same signatures and the same numerics — every judge in M5 still holds, and is
+re-run on-board in `test/qualcomm_t2_board.py`. What changed is that a warm call
+went from five adb processes and 1,081,472 weight bytes to **none of either**,
+and from 173.0 ms to 8.5 ms at M8/K2048/N512.
+
+Two new evidence fields, deliberately not one:
+
+* `host_packed_cache_hit` — this process has seen the handle
+* `device_weight_resident_hit` — this session still holds its bytes
+
+They disagree after a runner death, which is the case worth being able to see.
+
+## Ordering constraint
+
+The runner binary and the host must move together: the control protocol is
+version-matched exactly, with no negotiated downgrade. A stale deployed runner is
+refused at the handshake rather than half-working, and `runner_manifest.json` now
+also fingerprints the blob validator source, so a validator edit invalidates the
+runner binary like any other source change.

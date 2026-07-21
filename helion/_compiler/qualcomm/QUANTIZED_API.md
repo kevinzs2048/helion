@@ -55,7 +55,7 @@ measured at M5-G**; the erratum below carries the current numbers.
 |---|---|---|
 | **device invoke kernel ratio** | **58.9×** (66.8× in the M5-F4 run) | fused HVX vs fused scalar, timed device-side around the FastRPC call only |
 | public API, fast vs scalar | 1.56× | end-to-end wall clock through `hexagon_quantized_matmul` |
-| public API, fast vs `execution="host"` | 0.06× | the device path is currently **slower** than host at this shape |
+| public API, fast vs `execution="host"` | 0.06× | at M5-G the device path was **slower** than host at this shape; see the erratum |
 
 The kernel ratio is real and is the arithmetic result. The wall clock is
 dominated by transport — but **not by the bytes**. See the erratum below.
@@ -87,17 +87,46 @@ The practical consequence is that M5-G's proposed fix was aimed at 32 % of the
 problem. Removing the blob push alone would have given 1.46×. **M6-T1 instead
 removed four of the five adb invocations** — activation, scale and output now
 travel inline over the resident pipe and the `mkdir` is gone — for 2.55× with the
-blob push still in place. Making the blob resident (M6-T2) is still worth doing,
-but it is the second lever, not the first.
+blob push still in place.
 
-Current measured state after T1 (same board, same shape):
+**M6-T2** then made the blob resident and removed the last adb invocation — and
+that was still not where the time was. With every adb process gone and a 2 ms kernel,
+a warm call was 55.6 ms, and splitting the round trip from the host showed why:
+the first reply byte arrived after 9.9 ms (transit plus the kernel, as expected)
+and the **remaining bytes of that same 22 KB reply took a further 40.7 ms**. The
+runner's stdout was default 4 KB-buffered on a pipe, so one reply left the device
+as several adb packets. One `setvbuf` to a 1 MB buffer took the warm call to
+8.7 ms.
+
+So the warm wall clock had three causes, and only the third was the big one:
+
+| removed | by | warm median |
+|---|---|---|
+| — (M5-G baseline) | | 173.0 ms |
+| four of five adb invocations | T1 | 67.9 ms |
+| the last adb invocation (resident weight) | T2 | 55.6 ms |
+| the 4 KB stdout buffer on the reply | T2 | **8.5 ms** |
+
+Measured innocent along the way, each after being suspected: blob bytes, PTY
+allocation (`-T` is a real 7.0× on the transfer in isolation, 47,960 µs vs
+6,873 µs for 44 KB, but was not the cause), `cin` buffering (no effect), and
+rpcmem allocation (385 µs per call).
+
+Current measured state (QCS8550 Hexagon v73 DSP/HVX, M8/K2048/N512, warm,
+one resident session, warmup 10 + 50 measured):
 
 | measurement | value |
 |---|---|
-| public API wall clock | median **67.9 ms**, p10 60.9, p90 93.6 |
-| adb processes per warm call | **1** (the blob push), was 5 |
-| device invoke | 2.5 ms |
-| vs `execution="host"` | 11.3× slower, was 32× |
+| public API wall clock | median **8.5 ms**, p10 7.9, p90 12.2 |
+| adb processes per warm call | **0** (was 5) |
+| weight bytes per warm call | **0** (was 1,081,472) |
+| device invoke (FastRPC) | 1.7 ms |
+| cold first call | 1,703.8 ms, including the one `weight_put` |
+| vs `execution="host"` (5.3 ms) | 1.45× slower, was 32× |
+
+The cold/warm split is the honest way to read this: the weight is uploaded once
+per handle per session, and every call after that pays neither an adb process nor
+a weight byte.
 
 This erratum does not amend the M5-G commit. The number reported there was
 correctly measured; only its explanation was wrong, and rewriting history would
