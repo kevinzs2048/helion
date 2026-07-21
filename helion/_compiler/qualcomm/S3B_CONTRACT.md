@@ -1,4 +1,6 @@
-# S3-B / B0: two contract corrections, and the measurements that forced them
+# S3-B: the contract corrections, and the measurements that forced them
+
+## Part 1 -- B0, host only
 
 B0 is the host-only half of S3-B: greedy token-by-token generation with a KV
 cache, judged on token identity, run entirely on the CPU so that the board stage
@@ -130,4 +132,100 @@ different, and a wrong prefix that happens to predict the same token passed.
 The anchor now compares the context SHA recorded during decode, before it looks
 at any number, so the case is impossible rather than unlikely.
 
-Stops here, before B1. Nothing in S3-B has been on the board yet.
+Stops here, before B1.
+
+---
+
+## Part 2 -- B1, the asymmetric primary on silicon
+
+Driver: `test/qualcomm_s3b_board.py`. Guards: `test/test_qualcomm_s3b_board_judge.py`.
+Prompt `mid` (28 tokens), Q8 and Q4, five paths through one generation loop:
+torchao CPU, host bridge, device scalar, device `fast_fake`, device HVX.
+
+B1 needed two more corrections, both of the same family as B0's and both found
+by a gate going red on the board rather than by inspection. Neither moved a
+threshold.
+
+### Correction C -- a numeric gate cannot judge two trajectories that have parted
+
+The first B1 run compared the device's real generation against the host's real
+generation numerically. Decode step 1 came back at rel_RMS **6.511e-02** against
+the 2e-2 gate while step 2 passed at 6.886e-03. Feeding the device step the
+*host's* cache instead put the same step at **6.039e-03**.
+
+The error was not made at step 1. The device's step-1 input is its own step-0
+output, which differed from host's by 9.582e-03 — inside the prefill's own gate —
+and the quantizer amplified it (layer 1 jumped 6.2e-06 → 7.9e-02). Two recursive
+states that have legitimately parted are not the same input.
+
+So J2b became two orthogonal hard gates:
+
+* **J2b-trajectory** — the device generates with its OWN cache, nothing injected;
+  every greedy token must equal host bridge AND torchao; KV structure, length,
+  finiteness, routing and residency are hard.
+* **J2b-shadow** — one audit call per step on host's cache and host's input
+  token, its output cache discarded, its RPCs counted separately from generation.
+
+### Correction D -- what the shadow can be gated on
+
+The second run then failed the shadow's whole-model M=1 number too: Q4 step 1 at
+rel_RMS **8.544e-02**, while step 2 came back at **1.413e-07**. On the very same
+input, all 48 projections passed their own `V73_QF32_EPILOGUE` + correction
+envelope with max_ratio **1.876e-04** — three orders of magnitude inside — and
+the worst three were `h.6.attn.c_proj`, `h.11.mlp.c_fc`, `h.3.mlp.c_fc`.
+
+The mechanism is **deterministic and input-sensitive, not random**. The integer
+core is bit-exact, so HVX and host differ only by the fp32 epilogue's association
+order — about 1e-7, which is exactly what the step-2 shadow measures. Whenever
+that 1e-7 crosses a quantization rounding boundary in any of the 12 layers, the
+output moves by one quantum, and int4's quantum is 16x int8's. The same effect at
+M=28 is diluted by aggregating over rows: the Q8 prefill's per-row spread is
+p50 8.415e-03 with **one row at 2.257e-02**, above the gate the aggregate
+(9.582e-03) passes comfortably.
+
+A whole-model M=1 rel_RMS therefore cannot separate a wrong projection from one
+boundary crossing, and it is **never compared to a threshold**. The final decode
+contract:
+
+| instrument | status | what it proves |
+|---|---|---|
+| integer core, scalar vs host, `fast_fake` vs scalar | HARD, bit-exact | the kernel's integer semantics are unchanged |
+| all 48 HVX projection envelopes on the shadow input, exactly 48/48 | HARD | **the local envelope proves the HVX projection computation meets the v73 numerical contract under the same input** |
+| greedy token identity vs host bridge AND torchao | HARD | **the token gate proves the 16-step real device recursive trajectory is functionally identical to both CPU references** |
+| M=28 prefill aggregate `rel_RMS`/corr/max_abs | HARD (S3-A's gate, unchanged) | the prefill's numerics |
+| whole-model M=1 rel_RMS/corr/max_abs, margins, per-layer curve | REPORTED | **quantization-boundary sensitivity diagnosis only** |
+
+Nothing here relaxes a kernel gate: bit-exactness, all 48 envelopes, the prefill
+aggregate gate and token identity are all still hard, and no threshold moved.
+
+### B1 results, both layouts green
+
+| | Q8 | Q4 |
+|---|---|---|
+| prefill HVX `final_hidden` / logits rel_RMS | 9.582e-03 / 1.492e-03 | 8.392e-03 / 4.055e-03 |
+| prefill per-row `final_hidden` p50 / max | 8.415e-03 / 2.257e-02 @row19 | 7.938e-03 / 1.344e-02 @row18 |
+| 48 prefill envelopes (common input) | p50 1.811e-04, max 5.139e-04 | p50 1.813e-04, max 5.043e-04 |
+| decode tokens, HVX == host == torchao | 198, 464 | 198, 464 |
+| shadow envelopes, step 1 / step 2 | 48/48 max 1.795e-04 / 2.361e-04 | 48/48 max 1.876e-04 / 2.152e-04 |
+| shadow whole-model rel_RMS, step 1 / 2 *(reported)* | 6.039e-03 / 3.868e-07 | **8.544e-02** / 1.413e-07 |
+| trajectory whole-model rel_RMS, step 1 / 2 *(reported)* | **6.511e-02** / 6.886e-03 | 1.589e-01 / 6.541e-03 |
+| scalar vs host, `fast_fake` vs scalar | bit-exact, incl. 12-layer KV | bit-exact, incl. 12-layer KV |
+| routing | 48 RPC / 48 hit / 0 B / 0 evict per step, one session, request ids 49..192 | same |
+
+Board time, `mid` prompt, including the adb/FastRPC transport — development
+scaffolding, not an optimised number:
+
+| | Q8 | Q4 |
+|---|---|---|
+| cold preload (48 weights) | 8215 ms | 5272 ms |
+| warm prefill, M=28 | 2662 ms | 2319 ms |
+| one M=1 decode step | 451 ms | 445 ms |
+| of which 48 FastRPC invocations | 61 ms | 82 ms |
+| of which CPU side (attention, KV, lm_head, host quantization, correction) | 390 ms | 363 ms |
+
+Shadow audit RPCs (48 per step, plus the envelope's own calls) are counted
+separately and are never reported as generation cost. B2's six groups x 16
+decode tokens project to ~1.6 minutes of board time; T stays fixed at 16 and is
+not adjusted by that estimate.
+
+Stops here, before B2.

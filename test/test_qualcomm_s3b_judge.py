@@ -127,11 +127,28 @@ class TestJ2Contract(unittest.TestCase):
 
     def test_every_clause_is_present_and_says_where_it_is_gated(self):
         c = self.s3b.J2_CONTRACT
-        self.assertEqual(sorted(c), ["J2a", "J2b", "J2c", "J2d"])
+        self.assertEqual(sorted(c),
+                         ["J2a", "J2b-diagnostic", "J2b-shadow",
+                          "J2b-trajectory", "J2c", "J2d"])
         self.assertIn("B0", c["J2a"]["gated_in"])
-        self.assertEqual(c["J2b"]["gated_in"], "B1")
+        self.assertEqual(c["J2b-trajectory"]["gated_in"], "B1")
+        self.assertEqual(c["J2b-shadow"]["gated_in"], "B1")
         self.assertEqual(c["J2c"]["gated_in"], "B1")
-        self.assertIn("never", c["J2d"]["gated_in"])
+        for reported in ("J2d", "J2b-diagnostic"):
+            self.assertIn("never", c[reported]["gated_in"])
+
+    def test_the_trajectory_and_shadow_clauses_cannot_collapse_into_one(self):
+        c = self.s3b.J2_CONTRACT
+        self.assertIn("OWN KV cache", c["J2b-trajectory"]["what"])
+        self.assertIn("no host state injected", c["J2b-trajectory"]["what"])
+        self.assertIn("cache discarded", c["J2b-shadow"]["what"])
+        self.assertIn("48/48", c["J2b-shadow"]["what"])
+
+    def test_the_m1_whole_model_number_is_declared_unusable_as_a_gate(self):
+        what = self.s3b.J2_CONTRACT["J2b-diagnostic"]["what"]
+        self.assertIn("never compared to a threshold", what)
+        self.assertIn("deterministic", what,
+                      "input-sensitive boundary crossing is not randomness")
 
     def test_j2c_forbids_judging_the_envelope_on_diverged_streams(self):
         what = self.s3b.J2_CONTRACT["J2c"]["what"]

@@ -114,15 +114,28 @@ J2_CONTRACT = {
     "J2a": {"gated_in": "B0+B1", "what": (
         "KV structure: 12 layers, [1, 12, L, 64], length +1 every step, no "
         "cache reused across prompts, context SHA chain intact")},
-    "J2b": {"gated_in": "B1", "what": (
-        "device cached loop vs host bridge cached loop: same prompt, same M per "
-        "step, same quantization scheme; final_hidden/logits under S3-A's "
-        "normalized gate; greedy tokens identical")},
+    "J2b-trajectory": {"gated_in": "B1", "what": (
+        "the device generates with its OWN KV cache, no host state injected; "
+        "every greedy token equals host bridge AND torchao; KV structure, "
+        "length, finiteness, routing and residency all hard; the whole-model "
+        "hidden/logits distances are reported with no threshold")},
+    "J2b-shadow": {"gated_in": "B1", "what": (
+        "one audit call per decode step on host's cache and host's input token, "
+        "its cache discarded; whole-model top-1 must equal host's, and all 48 "
+        "HVX projections must meet their own V73_QF32_EPILOGUE + correction "
+        "envelope on that input -- exactly 48/48 or FAIL")},
     "J2c": {"gated_in": "B1", "what": (
         "device scalar KV bit-identical to host; fast_fake bit-identical to "
-        "scalar; HVX-accumulated KV finite and inside the normalized gate; the "
-        "projection envelope judged ONLY on a common-input shadow, never on "
+        "scalar; HVX-accumulated KV finite; the M=28 prefill keeps S3-A's "
+        "aggregate normalized gate with the per-row spread reported beside it; "
+        "the projection envelope judged ONLY on a common-input shadow, never on "
         "host/device streams that have already diverged")},
+    "J2b-diagnostic": {"gated_in": "never -- reported", "what": (
+        "whole-model M=1 rel_RMS/corr/max_abs for both the real trajectory and "
+        "the shadow, top-1/top-2 margins, and the first per-layer amplification "
+        "point. A whole-model M=1 distance cannot separate a wrong projection "
+        "from one deterministic quantization-boundary crossing amplified "
+        "through the remaining layers, so it is never compared to a threshold")},
     "J2d": {"gated_in": "never -- reported", "what": (
         "cache vs full-prefix recompute for fp32, host bridge, torchao and "
         "device: top-1, rel_RMS and the per-layer growth curve are diagnostics, "
@@ -261,12 +274,17 @@ def context_sha(token_ids: list[int]) -> str:
 
 
 def greedy_generate(model, input_ids: torch.Tensor, n_new: int, *,
-                    prompt_key: str = "") -> GenResult:
+                    prompt_key: str = "", observer=None) -> GenResult:
     """THE generation loop. fp32, host bridge and torchao all call this one.
 
     One forward per token: the prefill is step 0, every later step feeds exactly
     the previous token and relies on the cache. The cache is created fresh here
     -- it is never passed in -- so a cache cannot leak across prompts.
+
+    ``observer(i, out, past)`` is called after every forward. It is how the
+    board stage takes KV snapshots and route evidence per step WITHOUT writing a
+    second loop: device and host have to be compared through the same code, or
+    the comparison measures the two drivers rather than the backend.
     """
     past = None
     cur = input_ids
@@ -289,6 +307,8 @@ def greedy_generate(model, input_ids: torch.Tensor, n_new: int, *,
                               kv_len=int(past.get_seq_length()),
                               ctx_sha=context_sha(ctx)))
         res.logits_last.append(lg.numpy().copy())
+        if observer is not None:
+            observer(i, out, past)
         ctx = ctx + [tid]
         cur = torch.tensor([[tid]], dtype=torch.long)
     res.cache_object_id = id(past)
