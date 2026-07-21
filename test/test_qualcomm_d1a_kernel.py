@@ -1,12 +1,15 @@
-"""The D1a-2 diagnostic kernel: what it must be before any board sees it.
+"""The D1a-2 diagnostic twin: only what makes it DIFFER from production.
 
-The kernel is derived from ``fused.KERNEL_C`` by rewriting one region, so the
-integer dot cannot drift from mode 17's -- asserted here rather than intended.
-The rest is lifetime discipline that a board run can only observe indirectly:
-one acquire, a release on every exit, and no scratch array left on the stack.
+Since D2.1 the body comes from ``fused.scalar_epi_kernel_fn``, the generator
+production mode 18 uses; the lease discipline is therefore asserted once, in
+test_qualcomm_mode18.py, against the production emission. What is left here is
+the delta: the fault-injection parameter, the three injection sites, and the
+fact that injecting them changes nothing inside the dot, the scratch derivation
+or the epilogue.
 
-Diagnostic build only: no mode is registered and mode 17's own text is untouched
-(``fused.KERNEL_C`` is read, never modified), which is also checked.
+The diagnostic registers no mode. It rides mode 17's selector and picks the
+kernel per call from ``eps``, so A, C and the device scalar gold share one build
+and one session. Mode 17's text is read, never modified.
 """
 
 from __future__ import annotations
@@ -43,7 +46,8 @@ class TestDerivation(unittest.TestCase):
 
     def test_the_adapter_selects_the_variant_per_call(self):
         a = d1a.adapter_c()
-        self.assertIn(f"if ((int)eps == {d1a.VARIANT_C})", a)
+        # >= : eps == VARIANT_C runs clean, VARIANT_C + f injects fault f
+        self.assertIn(f"if ((int)eps >= {d1a.VARIANT_C})", a)
         self.assertIn(f"if ((int)eps == {d1a.VARIANT_S})", a)
         self.assertIn("return fused_hvx(", a)
         self.assertIn("return fused_hvx_vtcm(", a)
@@ -57,78 +61,46 @@ class TestDerivation(unittest.TestCase):
         self.assertEqual(d1a.MODE, fused.MODE_Q4_FUSED_U8_F32_V1)
 
 
-class TestLeaseDiscipline(unittest.TestCase):
+class TestDiagnosticDelta(unittest.TestCase):
+    """The injection is additive, and confined to where it is declared to be."""
+
     def setUp(self):
-        self.fn = _strip_comments(d1a.vtcm_kernel_fn())
+        self.prod = _strip_comments(fused.scalar_epi_kernel_fn())
+        self.diag = _strip_comments(d1a.vtcm_kernel_fn())
 
-    def test_exactly_one_acquire(self):
-        self.assertEqual(self.fn.count("helion_vtcm_acquire("), 1)
+    def test_production_has_no_fault_parameter_or_injection(self):
+        self.assertNotIn("int fault", self.prod)
+        self.assertNotIn("fault ==", self.prod)
 
-    def test_every_exit_after_the_acquire_releases_exactly_once(self):
-        body = self.fn[self.fn.index("helion_vtcm_acquire("):]
-        for m in re.finditer(r"return [^;]+;", body):
-            stmt = m.group(0)
-            if "helion_vtcm_acquire" in stmt:
-                continue
-            if stmt == "return vrc;":
-                # the acquire's OWN failure: the helper unwinds its own stages
-                # before returning, so there is nothing here left to release
-                continue
-            before = body[:m.start()]
-            self.assertIn("helion_vtcm_release(&lease);", before[-200:],
-                          f"exit without release: {stmt}")
-        # three exits: numeric overflow, canary, success
-        self.assertEqual(body.count("helion_vtcm_release(&lease);"), 3)
+    def test_the_diagnostic_adds_exactly_the_three_injection_sites(self):
+        self.assertIn("int* counters, int fault)", self.diag)
+        for f in (d1a.FAULT_RELEASE_AND_FAIL, d1a.FAULT_CANARY_LO,
+                  d1a.FAULT_CANARY_HI):
+            self.assertIn(f"fault == {f}", self.diag)
 
-    def test_the_acquire_happens_after_the_scale_validation(self):
-        """An invalid blob must never take a lease it then has to release."""
-        self.assertLess(self.fn.index("hepi_scale_ok("),
-                        self.fn.index("helion_vtcm_acquire("))
+    def test_the_dot_is_identical_in_both(self):
+        a = self.prod[self.prod.index("const unsigned char* ar ="):
+                      self.prod.index("*(HVX_UVector*)(scr")]
+        b = self.diag[self.diag.index("const unsigned char* ar ="):
+                      self.diag.index("*(HVX_UVector*)(scr")]
+        self.assertEqual(a, b)
 
-    def test_no_scratch_array_on_the_stack(self):
-        self.assertNotIn("int scr[", self.fn)
-        self.assertIn("int* scr;", self.fn)
-        self.assertIn("(((unsigned long)lease.base + 127ul) & ~127ul)", self.fn)
+    def test_the_scratch_derivation_is_identical_in_both(self):
+        key = "unsigned char* a128 = (unsigned char*)"
+        a = self.prod[self.prod.index(key):self.prod.index("if (counters) {")]
+        b = self.diag[self.diag.index(key):self.diag.index("if (counters) {")]
+        self.assertEqual(a, b)
 
-    def test_the_lease_is_a_local(self):
-        self.assertIn("    helion_vtcm_lease lease;", self.fn)
-        # `static` is allowed on the canary helper FUNCTIONS (linkage), never on
-        # an object: the kernel body must not declare any file-scope state.
-        kernel = self.fn[self.fn.index("int fused_hvx_vtcm("):]
-        self.assertNotIn("static", kernel)
-        for ln in self.fn[:self.fn.index("int fused_hvx_vtcm(")].splitlines():
-            if ln.startswith("static"):
-                self.assertTrue(ln.rstrip().endswith("{"), f"static object: {ln!r}")
+    def test_the_epilogue_is_identical_in_both(self):
+        key = "for (int j = 0; j < 64; ++j) {"
+        a = self.prod[self.prod.index(key):]
+        b = self.diag[self.diag.index(key):]
+        self.assertEqual(a, b)
 
-    def test_canaries_bracket_the_scratch_and_are_checked_per_tile(self):
-        self.assertIn("canary_lo = (unsigned int*)a128;", self.fn)
-        self.assertIn("canary_hi = (unsigned int*)((unsigned char*)scr", self.fn)
-        # the check sits after the lane loop, inside the tile loop
-        tile_end = self.fn.index("if (!hfu_canary_ok(canary_lo)")
-        lane_loop = self.fn.index("for (int j = 0; j < 64; ++j) {\n"
-                                  "                const int n = nt * 64 + j;")
-        self.assertLess(lane_loop, tile_end)
-
-    def test_the_three_sizes_are_distinct_quantities(self):
-        self.assertIn("partial_bytes = (unsigned int)D * 64u * 4u;", self.fn)
-        self.assertIn("scratch_bytes = (partial_bytes + 127u) & ~127u;", self.fn)
-        self.assertIn("scratch_bytes + 2u * HFU_CANARY_BYTES + 128u", self.fn)
-        # the peak counter carries the partial ONLY -- not alignment, not canaries
-        self.assertIn("counters[8] = (int)partial_bytes;", self.fn)
-
-    def test_counter_names_cover_every_slot(self):
-        self.assertEqual(len(d1a.CN_NAMES), d1a.CN_SLOTS)
-        for name in ("partial_vtcm_peak_bytes", "vtcm_requested_bytes",
-                     "vtcm_granted_bytes", "vtcm_acquires", "vtcm_releases",
-                     "canary_checks", "vtcm_base_addr", "scratch_addr"):
-            self.assertIn(name, d1a.CN_NAMES)
-
-    def test_epilogue_has_no_qf32_and_no_fma(self):
-        epi = self.fn[self.fn.index("for (int j = 0; j < 64; ++j) {"):]
-        self.assertNotIn("qf32", epi)
-        self.assertNotIn("fma", epi)
-        self.assertIn("float term = p * wscale[(long)d * N + n];", epi)
-        self.assertIn("acc = acc + term;", epi)
+    def test_the_injected_failure_path_still_releases(self):
+        inject = self.diag[self.diag.index("if (fault == 1)"):]
+        self.assertIn("helion_vtcm_release(&lease);",
+                      inject[:inject.index("return")])
 
 
 if __name__ == "__main__":

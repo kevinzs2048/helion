@@ -45,6 +45,17 @@ QF32_EPILOGUE_VALIDATED_V73 = "qf32_epilogue_validated_v73"
 Q8_FUSED_QF32_VALIDATED_V73 = "q8_fused_qf32_validated_v73"
 Q4_FUSED_QF32_VALIDATED_V73 = "q4_fused_qf32_validated_v73"
 
+# The Q4 fidelity mode (18): the same integer dot, the int32 partial in a per-RPC
+# VTCM lease, and a scalar IEEE epilogue that is bit-equal to the frozen fp32
+# order on the board. The arithmetic is settled; what is NOT settled is the
+# end-to-end token behaviour, which is D4 and has not run. The name says
+# `pending_model` because the error MODEL this path is entitled to -- the
+# tolerance entry derived for scalar IEEE -- has not been re-argued for a kernel
+# whose partial now lives in VTCM, and because a status that reads as finished
+# tends to be treated as finished.
+Q4_FUSED_SCALAR_IEEE_VTCM_V73_PENDING_MODEL = (
+    "q4_fused_scalar_ieee_vtcm_validated_v73_pending_model")
+
 # Integer-only paths: no rounding exists, so there is nothing to validate.
 INTEGER_EXACT = "integer_exact"
 
@@ -56,6 +67,7 @@ ALL_STATUSES = (
     QF32_EPILOGUE_VALIDATED_V73,
     Q8_FUSED_QF32_VALIDATED_V73,
     Q4_FUSED_QF32_VALIDATED_V73,
+    Q4_FUSED_SCALAR_IEEE_VTCM_V73_PENDING_MODEL,
     QF32_EPILOGUE_UNVALIDATED,
     INTEGER_EXACT,
     UNKNOWN,
@@ -94,6 +106,12 @@ STATUS_REASONS = {
     Q4_FUSED_QF32_VALIDATED_V73: (
         "fused Q4 matmul: bit-identical to the staged chain and inside "
         "V73_QF32_EPILOGUE against the scalar gold, on v73"
+    ),
+    Q4_FUSED_SCALAR_IEEE_VTCM_V73_PENDING_MODEL: (
+        "fused Q4 with the scalar IEEE epilogue and the partial in a per-RPC "
+        "VTCM lease: bit-equal to the frozen per-operation fp32 order on v73, "
+        "but the end-to-end token evidence (D4) has not been produced and the "
+        "error model has not been re-argued -- NOT production-ready"
     ),
     INTEGER_EXACT: "integer arithmetic; no rounding to model",
     UNKNOWN: "no evidence recorded",

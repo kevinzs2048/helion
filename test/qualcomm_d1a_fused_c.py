@@ -1,7 +1,13 @@
-"""D1a-2: the C diagnostic kernel with its partial in PHYSICAL VTCM.
+"""D1a-2 / D2.1: the DIAGNOSTIC twin of mode 18's kernel.
 
-Diagnostic build. No mode is registered, mode 17 is not touched, and the parked
-modes 18/19 are not involved.
+Diagnostic build. It registers no mode of its own: the adapter rides mode 17's
+selector and picks the kernel per call from ``eps``, so A (mode 17's algorithm),
+C (mode 18's kernel) and the device's scalar gold share one build and one
+session. Mode 17's text is read, never modified.
+
+Since D2.1 the kernel body comes from ``fused.scalar_epi_kernel_fn`` -- the same
+generator production mode 18 uses -- with fault injection enabled. There is one
+algorithm here, not a copy of one.
 
 D1.5 measured this kernel with the partial in a 128-byte-aligned tile-local
 array. That array is tile-local and never reaches DDR, but "never reaches DDR"
@@ -33,163 +39,34 @@ from helion._compiler.qualcomm import f32_epilogue as ep
 from helion._compiler.qualcomm import fused
 from helion._compiler.qualcomm import pack_format as pf
 
-MODE = fused.MODE_Q4_FUSED_U8_F32_V1        # ridden, NOT registered anew
-SCRATCH_MAX_D = 16
-CANARY_BYTES = 128
-CANARY_WORD = 0xC0DECAFE
+MODE = fused.MODE_Q4_FUSED_U8_F32_V1        # ridden by the adapter, not registered
 
 # `eps` selects the kernel on a per-call basis, so A and C are one build.
 VARIANT_A = 0   # fused_hvx: the mode-17 qf32 algorithm, untouched
 VARIANT_C = 1   # fused_hvx_vtcm: VTCM scratch + scalar IEEE epilogue
 VARIANT_S = 2   # fused_scalar: the device's own scalar IEEE gold
 
-# The diagnostic counter block. The first six slots keep fused.CN_* meanings so
-# the shared adapter's accounting still reads the same; the rest are D1a-2's.
-CN_TOTAL, CN_QF32, CN_FB, CN_DOTBLK, CN_TERMS, CN_PARTIAL_DDR = range(6)
-(CN_VTCM_REQUESTED, CN_VTCM_GRANTED, CN_VTCM_PEAK_USED, CN_ACQUIRE,
- CN_RELEASE, CN_CANARY_CHECKS, CN_VTCM_BASE_ADDR, CN_SCRATCH_ADDR) = range(6, 14)
-CN_SLOTS = 14
-CN_NAMES = ("output_elements", "qf32_lanes", "fallback_lanes",
-            "integer_dot_blocks", "qf32_terms", "partial_ddr_bytes",
-            "vtcm_requested_bytes", "vtcm_granted_bytes",
-            "partial_vtcm_peak_bytes", "vtcm_acquires", "vtcm_releases",
-            "canary_checks", "vtcm_base_addr", "scratch_addr")
+# The kernel body is NOT written here. ``fused.scalar_epi_kernel_fn`` is the one
+# generator; production mode 18 and this diagnostic both call it, so there is one
+# algorithm rather than two that can drift. The diagnostic asks for the
+# fault-injecting variant, which adds a parameter and three injection sites and
+# changes nothing inside the dot, the scratch derivation or the epilogue.
+SCRATCH_MAX_D = fused.SCALAR_EPI_MAX_D
+CANARY_BYTES = fused.CANARY_BYTES
+CANARY_WORD = fused.CANARY_WORD
 
-_PRELUDE = f"""
-#define HFU_MAX_D {SCRATCH_MAX_D}
-#define HFU_CANARY_BYTES {CANARY_BYTES}
-#define HFU_CANARY_WORD 0x{CANARY_WORD:08X}u
+CN_SLOTS = fused.CN_SLOTS_SCALAR_EPI
+CN_NAMES = fused.CN_NAMES_SCALAR_EPI
 
-/* A canary is a full 128-byte block on each side of the scratch: the stores it
- * guards against are vector stores, and a single guard word could be stepped
- * over by one. */
-static void hfu_canary_fill(unsigned int* p) {{
-    for (unsigned int i = 0; i < HFU_CANARY_BYTES / 4u; ++i) p[i] = HFU_CANARY_WORD;
-}}
-static int hfu_canary_ok(const unsigned int* p) {{
-    for (unsigned int i = 0; i < HFU_CANARY_BYTES / 4u; ++i)
-        if (p[i] != HFU_CANARY_WORD) return 0;
-    return 1;
-}}
-"""
-
-_DECLS_OLD = ("    const HVX_Vector m0f = Q6_V_vsplat_R(0x0F0F0F0F);\n"
-              "    float accbuf[32];")
-
-_DECLS_NEW = """    const HVX_Vector m0f = Q6_V_vsplat_R(0x0F0F0F0F);
-    /* ---- ONE VTCM lease for this RPC, shared by every (m, tile) ----------
-     * Taken after the scale validation, so an invalid blob never acquires; and
-     * released on every path out of this function, exactly once. The lease is
-     * a local: there is nowhere for it to survive the call. */
-    helion_vtcm_lease lease;
-    const unsigned int partial_bytes = (unsigned int)D * 64u * 4u;
-    const unsigned int scratch_bytes = (partial_bytes + 127u) & ~127u;
-    /* +128 lets the base be rounded UP to a 128-byte boundary without running
-     * past the grant; the two canary blocks bracket the scratch. */
-    const unsigned int request_bytes =
-        scratch_bytes + 2u * HFU_CANARY_BYTES + 128u;
-    int* scr;
-    unsigned int* canary_lo;
-    unsigned int* canary_hi;
-    int vrc;
-    if (D > HFU_MAX_D) return HEX_KSTAT_PARTIAL_LEN;
-    vrc = helion_vtcm_acquire(&lease, request_bytes, 1000000u);
-    if (vrc != HEX_OK) return vrc;
-    {
-        unsigned char* a128 = (unsigned char*)
-            (((unsigned long)lease.base + 127ul) & ~127ul);
-        canary_lo = (unsigned int*)a128;
-        scr = (int*)(a128 + HFU_CANARY_BYTES);
-        canary_hi = (unsigned int*)((unsigned char*)scr + scratch_bytes);
-        hfu_canary_fill(canary_lo);
-        hfu_canary_fill(canary_hi);
-    }
-    if (counters) {
-        for (int i = 6; i < 14; ++i) counters[i] = 0;
-        counters[6] = (int)request_bytes;          /* vtcm_requested_bytes */
-        counters[7] = (int)lease.granted_bytes;    /* vtcm_granted_bytes */
-        counters[8] = (int)partial_bytes;          /* partial_vtcm_peak_bytes */
-        counters[9] = 1;                           /* vtcm_acquires */
-        /* The addresses themselves: whether the partial is physically in the
-         * lease is a question about pointers, and the host can only answer it
-         * if the device reports the pointers rather than describing them. */
-        counters[12] = (int)((unsigned long)lease.base & 0xFFFFFFFFul);
-        counters[13] = (int)((unsigned long)scr & 0xFFFFFFFFul);
-    }"""
-
-_EPILOGUE_NEW = """                /* D1a-2: the int32 partial for this (tile, d) goes to the
-                 * VTCM scratch of THIS RPC's lease, reused by the next d and
-                 * the next tile. No [M, D, N] array exists, and the bytes are
-                 * not in DDR at all -- the address chain starts at the lease
-                 * pointer, which the disassembly gate checks. */
-                *(HVX_UVector*)(scr + (long)d * 64 +  0) = a0;
-                *(HVX_UVector*)(scr + (long)d * 64 + 32) = a1;
-                if (counters) { counters[3] += 64; counters[4] += 64; }
-            }
-            /* scalar IEEE epilogue: per lane, d ASCENDING, read from VTCM.
-             * The frozen statement order -- separate multiply and add, no FMA,
-             * no qf32 -- so this is bit-identical to the scalar path. */
-            for (int j = 0; j < 64; ++j) {
-                const int n = nt * 64 + j;
-                float acc = 0.0f;
-                for (int d = 0; d < D; ++d) {
-                    float p = (float)scr[(long)d * 64 + j];
-                    float term = p * wscale[(long)d * N + n];
-                    acc = acc + term;
-                }
-                float o = acc * ascale[m];
-                if (!hepi_finite(o)) {
-                    helion_vtcm_release(&lease);
-                    if (counters) counters[10] = 1;
-                    return HEX_KSTAT_NUMERIC_OVERFLOW;
-                }
-                out[m * N + n] = o;
-                if (counters) counters[0]++;
-            }
-            /* every tile, immediately: a stray store is attributed to the tile
-             * that made it instead of being found at the end of the call */
-            if (!hfu_canary_ok(canary_lo) || !hfu_canary_ok(canary_hi)) {
-                helion_vtcm_release(&lease);
-                if (counters) counters[10] = 1;
-                return HEX_KSTAT_VTCM_CANARY_FAILED;
-            }
-            if (counters) counters[11]++;
-"""
+FAULT_NONE = 0
+FAULT_RELEASE_AND_FAIL = 1   # release, then report acquire-failed
+FAULT_CANARY_LO = 2          # corrupt the leading canary
+FAULT_CANARY_HI = 3          # corrupt the trailing canary
 
 
 def vtcm_kernel_fn() -> str:
-    """The VTCM variant of ``fused_hvx``, named ``fused_hvx_vtcm``.
-
-    Only the function is emitted: it lives in the SAME translation unit as
-    ``fused.KERNEL_C``, so A (the mode-17 algorithm) and C (this one) are one
-    build and one session, and the comparison between them cannot be a
-    comparison between two compilations.
-    """
-    k = fused.KERNEL_C
-    a = k.index("                /* convert + scale")
-    b = k.index("            }\n        }\n    }\n    return HEX_OK;", a)
-    # The replacement closes the 64-lane loop itself (it has to: the canary
-    # check runs after that loop and before the tile ends), so the original's
-    # matching brace is dropped rather than left to close a loop twice.
-    rest = k[b:]
-    assert rest.startswith("            }\n")
-    rest = rest[len("            }\n"):]
-    out = k[:a] + _EPILOGUE_NEW + rest
-    out = out.replace(_DECLS_OLD, _DECLS_NEW, 1)
-
-    tail = "        }\n    }\n    return HEX_OK;\n}\n"
-    assert out.endswith(tail), "fused_hvx is expected to be the last function"
-    out = out[: out.rfind(tail)] + (
-        "        }\n    }\n"
-        "    helion_vtcm_release(&lease);\n"
-        "    if (counters) counters[10] = 1;\n"
-        "    return HEX_OK;\n}\n")
-
-    # keep ONLY the function: HFU_MAX_N and hfu_colsafe are already defined by
-    # fused.KERNEL_C in this translation unit
-    fn = out[out.index("int fused_hvx("):]
-    fn = fn.replace("int fused_hvx(", "int fused_hvx_vtcm(", 1)
-    return _PRELUDE + fn
+    """The diagnostic twin of mode 18's kernel, from the same generator."""
+    return fused.scalar_epi_kernel_fn("fused_hvx_vtcm", fault_inject=True)
 
 
 def kernel_c() -> str:
@@ -217,7 +94,7 @@ def adapter_c(with_counters: bool = True) -> str:
 int fused_hvx(const unsigned char*, const void*, const float*, const float*,
               float*, int, int, int, int, int*);
 int fused_hvx_vtcm(const unsigned char*, const void*, const float*, const float*,
-              float*, int, int, int, int, int*);
+              float*, int, int, int, int, int*, int);
 int fused_scalar(const unsigned char*, const void*, const float*, const float*,
               float*, int, int, int, int, int*);
 
@@ -240,11 +117,13 @@ int helion_kernel_entry(int mode, int M, int N, int K, float eps,
                     (const float*)(const void*)(in1 + mp.scale_off),
                     (const float*)(const void*)in2,
                     (float*)(void*)out0, M, K, N, 1, {cptr});
-        if ((int)eps == {VARIANT_C})
+        if ((int)eps >= {VARIANT_C})
+            /* eps == VARIANT_C runs clean; VARIANT_C + f injects fault f */
             return fused_hvx_vtcm(in0, (const void*)(in1 + mp.packed_off),
                     (const float*)(const void*)(in1 + mp.scale_off),
                     (const float*)(const void*)in2,
-                    (float*)(void*)out0, M, K, N, 1, {cptr});
+                    (float*)(void*)out0, M, K, N, 1, {cptr},
+                    (int)eps - {VARIANT_C});
         return fused_hvx(in0, (const void*)(in1 + mp.packed_off),
                     (const float*)(const void*)(in1 + mp.scale_off),
                     (const float*)(const void*)in2,

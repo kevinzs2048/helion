@@ -107,15 +107,18 @@ class HexagonDeviceRunner:
             self._last["kernel"] = "hit"
             return self._builds[cid]
         self._last["kernel"] = "miss"
-        src = fused.kernel_c()
+        src = fused.kernel_c(mode)
+        dev = hx.device_dir()
         t0 = time.time()
         res = hx.cross_compile_skel(
             src, fused.adapter_c(mode, hvx=hvx, with_counters=self.counters),
             self.root / f"build_{cid[:12]}",
-            # The fused kernels #include this header for the scale contract and
-            # the status codes. It was outside the fingerprint, so editing it
-            # left every previously built .so loadable and silently wrong.
-            dependencies=[hx.device_dir() / "helion_f32_epilogue.h"])
+            # Declared per mode: the fused kernels read helion_f32_epilogue.h
+            # for the scale contract, and mode 18 also compiles the shared VTCM
+            # helper. Both were outside the fingerprint, so editing either left
+            # every previously built .so loadable and silently wrong.
+            dependencies=[dev / n for n in fused.dependency_headers(mode)],
+            support_sources=[dev / n for n in fused.support_sources(mode)])
         b = _Build(so_path=res.so_path, build_id=res.build_id, cache_id=cid,
                    compile_s=time.time() - t0,
                    skel_bytes=res.so_path.stat().st_size,
@@ -168,7 +171,7 @@ class HexagonDeviceRunner:
         b = self.build_for(mode, hvx=hvx, fast_fake=fast_fake)
         sess = self._session(b)
         rid = "q" + uuid.uuid4().hex[:10]
-        extra = fused.CN_SLOTS * 4 if self.counters else 0
+        extra = fused.counter_slots(mode) * 4 if self.counters else 0
         out_file = self.io / f"{rid}_out.bin"
         out_file.unlink(missing_ok=True)
         # v3 transport: activation and scale travel inline in the request line,
@@ -244,7 +247,8 @@ class HexagonDeviceRunner:
             "compiled_mode": mode,
             "executed_mode": res.status.get("mode", mode),
             "request_id": res.status.get("request_id"),
-            "counters": dict(zip(fused.CN_NAMES, cnt)) if cnt else None,
+            "counters": (dict(zip(fused.counter_names(mode), cnt))
+                         if cnt else None),
             "fallback_lanes": (cnt[fused.CN_FB] if cnt else None),
             "partial_ddr_bytes": (cnt[fused.CN_PARTIAL_BYTES] if cnt else None),
             "invoke_us": hr.invoke_us(res.status),

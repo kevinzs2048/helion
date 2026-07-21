@@ -1,0 +1,913 @@
+{
+  "stage": "D2.1: mode 18 as a production build",
+  "target": "QCS8550 Hexagon v73 DSP/HVX",
+  "kernel": "M5 hand-written C, NOT Helion-compiled",
+  "mode_18": "Q4_FUSED_U8_F32_SCALAR_EPILOGUE_V1 -- Q4 FIDELITY CANDIDATE, not the default; mode 17 remains the default Q4 kernel",
+  "d1a_baselines_carried_forward": {
+    "M1_weighted_C_over_A": 1.553,
+    "M28_weighted_C_over_A": 2.152,
+    "prefill_plus_15_decodes_C_over_A": 1.783,
+    "partial_vtcm_peak_bytes": "768 (D=3) / 3072 (D=12)",
+    "vtcm_granted_bytes": 262144,
+    "note": "the lease the scheduler sees is 256 KiB on every call; the 768/3072 B is only what the algorithm touches"
+  },
+  "warmup": 10,
+  "timed": 50,
+  "checks": [
+    {
+      "case": "AUTO refuses mode 18 (numerics not production-ready)",
+      "ok": true,
+      "detail": "(\"numerics status 'q4_fused_scalar_ieee_vtcm_validated_v73_pending_model' is not production-ready\",)"
+    },
+    {
+      "case": "default Q4 still routes to mode 17",
+      "ok": true,
+      "detail": "mode=17"
+    },
+    {
+      "case": "mode 18's numerics status is not production-ready",
+      "ok": true,
+      "detail": "q4_fused_scalar_ieee_vtcm_validated_v73_pending_model"
+    },
+    {
+      "case": "mode 17 and mode 18 have different build ids",
+      "ok": true,
+      "detail": "be15fbfe59be80db vs 0333d45d80d8f22a"
+    },
+    {
+      "case": "mode 18 compiled the shared VTCM helper",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "mode 18: vrmpy present, sfmpy/sfadd present, qf32=0, FMA=0",
+      "ok": true,
+      "detail": "vrmpy=16 sfmpy=5 sfadd=4 qf32=0 sffma=0"
+    },
+    {
+      "case": "mode 18: same vrmpy structure as mode 17",
+      "ok": true,
+      "detail": "16 vs 16"
+    },
+    {
+      "case": "mode 17: still the qf32 kernel (unchanged)",
+      "ok": true,
+      "detail": "qf32=10"
+    },
+    {
+      "case": "mode 18: no partial vector store on SP/FP",
+      "ok": true,
+      "detail": "2 stores"
+    },
+    {
+      "case": "mode 18: one acquire site, a release on each of the three exits",
+      "ok": true,
+      "detail": "acq=1 rel=3"
+    },
+    {
+      "case": "[K768_N2304 M=1] mode 18 is bit-identical to the device scalar IEEE gold",
+      "ok": true,
+      "detail": "mismatch=0/2304"
+    },
+    {
+      "case": "[K768_N2304 M=1] device scalar == host frozen fp32 order",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "case": "[K768_N2304 M=1] mode 17 still inside V73_QF32_EPILOGUE",
+      "ok": true,
+      "detail": "max_ratio=1.543e-04"
+    },
+    {
+      "case": "[K768_N2304 M=1] partial address comes from the VTCM lease, 128B-aligned",
+      "ok": true,
+      "detail": "base=0x20140000 scratch=0x20140080"
+    },
+    {
+      "case": "[K768_N2304 M=1] three sizes: peak 768 / requested 1152 / granted 262144",
+      "ok": true,
+      "detail": "768/1152/262144"
+    },
+    {
+      "case": "[K768_N2304 M=1] acquire/release 1/1, canaries checked every tile, partial_ddr_bytes 0",
+      "ok": true,
+      "detail": "acq=1 rel=1 canary=36 ddr=0"
+    },
+    {
+      "case": "[K768_N2304 M=1] the input blob was not modified",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "[K768_N2304 M=28] mode 18 is bit-identical to the device scalar IEEE gold",
+      "ok": true,
+      "detail": "mismatch=0/64512"
+    },
+    {
+      "case": "[K768_N2304 M=28] device scalar == host frozen fp32 order",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "case": "[K768_N2304 M=28] mode 17 still inside V73_QF32_EPILOGUE",
+      "ok": true,
+      "detail": "max_ratio=2.080e-04"
+    },
+    {
+      "case": "[K768_N2304 M=28] partial address comes from the VTCM lease, 128B-aligned",
+      "ok": true,
+      "detail": "base=0x20180000 scratch=0x20180080"
+    },
+    {
+      "case": "[K768_N2304 M=28] three sizes: peak 768 / requested 1152 / granted 262144",
+      "ok": true,
+      "detail": "768/1152/262144"
+    },
+    {
+      "case": "[K768_N2304 M=28] acquire/release 1/1, canaries checked every tile, partial_ddr_bytes 0",
+      "ok": true,
+      "detail": "acq=1 rel=1 canary=1008 ddr=0"
+    },
+    {
+      "case": "[K768_N2304 M=28] the input blob was not modified",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "[K768_N768 M=1] mode 18 is bit-identical to the device scalar IEEE gold",
+      "ok": true,
+      "detail": "mismatch=0/768"
+    },
+    {
+      "case": "[K768_N768 M=1] device scalar == host frozen fp32 order",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "case": "[K768_N768 M=1] mode 17 still inside V73_QF32_EPILOGUE",
+      "ok": true,
+      "detail": "max_ratio=1.397e-04"
+    },
+    {
+      "case": "[K768_N768 M=1] partial address comes from the VTCM lease, 128B-aligned",
+      "ok": true,
+      "detail": "base=0xFDF40000 scratch=0xFDF40080"
+    },
+    {
+      "case": "[K768_N768 M=1] three sizes: peak 768 / requested 1152 / granted 262144",
+      "ok": true,
+      "detail": "768/1152/262144"
+    },
+    {
+      "case": "[K768_N768 M=1] acquire/release 1/1, canaries checked every tile, partial_ddr_bytes 0",
+      "ok": true,
+      "detail": "acq=1 rel=1 canary=12 ddr=0"
+    },
+    {
+      "case": "[K768_N768 M=1] the input blob was not modified",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "[K768_N768 M=28] mode 18 is bit-identical to the device scalar IEEE gold",
+      "ok": true,
+      "detail": "mismatch=0/21504"
+    },
+    {
+      "case": "[K768_N768 M=28] device scalar == host frozen fp32 order",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "case": "[K768_N768 M=28] mode 17 still inside V73_QF32_EPILOGUE",
+      "ok": true,
+      "detail": "max_ratio=1.941e-04"
+    },
+    {
+      "case": "[K768_N768 M=28] partial address comes from the VTCM lease, 128B-aligned",
+      "ok": true,
+      "detail": "base=0xFDF40000 scratch=0xFDF40080"
+    },
+    {
+      "case": "[K768_N768 M=28] three sizes: peak 768 / requested 1152 / granted 262144",
+      "ok": true,
+      "detail": "768/1152/262144"
+    },
+    {
+      "case": "[K768_N768 M=28] acquire/release 1/1, canaries checked every tile, partial_ddr_bytes 0",
+      "ok": true,
+      "detail": "acq=1 rel=1 canary=336 ddr=0"
+    },
+    {
+      "case": "[K768_N768 M=28] the input blob was not modified",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "[K768_N3072 M=1] mode 18 is bit-identical to the device scalar IEEE gold",
+      "ok": true,
+      "detail": "mismatch=0/3072"
+    },
+    {
+      "case": "[K768_N3072 M=1] device scalar == host frozen fp32 order",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "case": "[K768_N3072 M=1] mode 17 still inside V73_QF32_EPILOGUE",
+      "ok": true,
+      "detail": "max_ratio=1.492e-04"
+    },
+    {
+      "case": "[K768_N3072 M=1] partial address comes from the VTCM lease, 128B-aligned",
+      "ok": true,
+      "detail": "base=0xFDF40000 scratch=0xFDF40080"
+    },
+    {
+      "case": "[K768_N3072 M=1] three sizes: peak 768 / requested 1152 / granted 262144",
+      "ok": true,
+      "detail": "768/1152/262144"
+    },
+    {
+      "case": "[K768_N3072 M=1] acquire/release 1/1, canaries checked every tile, partial_ddr_bytes 0",
+      "ok": true,
+      "detail": "acq=1 rel=1 canary=48 ddr=0"
+    },
+    {
+      "case": "[K768_N3072 M=1] the input blob was not modified",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "[K768_N3072 M=28] mode 18 is bit-identical to the device scalar IEEE gold",
+      "ok": true,
+      "detail": "mismatch=0/86016"
+    },
+    {
+      "case": "[K768_N3072 M=28] device scalar == host frozen fp32 order",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "case": "[K768_N3072 M=28] mode 17 still inside V73_QF32_EPILOGUE",
+      "ok": true,
+      "detail": "max_ratio=2.136e-04"
+    },
+    {
+      "case": "[K768_N3072 M=28] partial address comes from the VTCM lease, 128B-aligned",
+      "ok": true,
+      "detail": "base=0xFDF40000 scratch=0xFDF40080"
+    },
+    {
+      "case": "[K768_N3072 M=28] three sizes: peak 768 / requested 1152 / granted 262144",
+      "ok": true,
+      "detail": "768/1152/262144"
+    },
+    {
+      "case": "[K768_N3072 M=28] acquire/release 1/1, canaries checked every tile, partial_ddr_bytes 0",
+      "ok": true,
+      "detail": "acq=1 rel=1 canary=1344 ddr=0"
+    },
+    {
+      "case": "[K768_N3072 M=28] the input blob was not modified",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "[K3072_N768 M=1] mode 18 is bit-identical to the device scalar IEEE gold",
+      "ok": true,
+      "detail": "mismatch=0/768"
+    },
+    {
+      "case": "[K3072_N768 M=1] device scalar == host frozen fp32 order",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "case": "[K3072_N768 M=1] mode 17 still inside V73_QF32_EPILOGUE",
+      "ok": true,
+      "detail": "max_ratio=5.748e-05"
+    },
+    {
+      "case": "[K3072_N768 M=1] partial address comes from the VTCM lease, 128B-aligned",
+      "ok": true,
+      "detail": "base=0xFDF40000 scratch=0xFDF40080"
+    },
+    {
+      "case": "[K3072_N768 M=1] three sizes: peak 3072 / requested 3456 / granted 262144",
+      "ok": true,
+      "detail": "3072/3456/262144"
+    },
+    {
+      "case": "[K3072_N768 M=1] acquire/release 1/1, canaries checked every tile, partial_ddr_bytes 0",
+      "ok": true,
+      "detail": "acq=1 rel=1 canary=12 ddr=0"
+    },
+    {
+      "case": "[K3072_N768 M=1] the input blob was not modified",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "[K3072_N768 M=28] mode 18 is bit-identical to the device scalar IEEE gold",
+      "ok": true,
+      "detail": "mismatch=0/21504"
+    },
+    {
+      "case": "[K3072_N768 M=28] device scalar == host frozen fp32 order",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "case": "[K3072_N768 M=28] mode 17 still inside V73_QF32_EPILOGUE",
+      "ok": true,
+      "detail": "max_ratio=8.626e-05"
+    },
+    {
+      "case": "[K3072_N768 M=28] partial address comes from the VTCM lease, 128B-aligned",
+      "ok": true,
+      "detail": "base=0xFDF40000 scratch=0xFDF40080"
+    },
+    {
+      "case": "[K3072_N768 M=28] three sizes: peak 3072 / requested 3456 / granted 262144",
+      "ok": true,
+      "detail": "3072/3456/262144"
+    },
+    {
+      "case": "[K3072_N768 M=28] acquire/release 1/1, canaries checked every tile, partial_ddr_bytes 0",
+      "ok": true,
+      "detail": "acq=1 rel=1 canary=336 ddr=0"
+    },
+    {
+      "case": "[K3072_N768 M=28] the input blob was not modified",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "[Q8 K768_N768 M=1] mode 16 unchanged: gold matches host, envelope passes",
+      "ok": true,
+      "detail": "max_ratio=1.397e-04"
+    },
+    {
+      "case": "[Q8 K768_N768 M=28] mode 16 unchanged: gold matches host, envelope passes",
+      "ok": true,
+      "detail": "max_ratio=1.941e-04"
+    },
+    {
+      "case": "zero 0x8000040D across every call",
+      "ok": true,
+      "detail": "[]"
+    },
+    {
+      "case": "negative control: a Q8 blob handed to mode 18 -> 212",
+      "ok": true,
+      "detail": "got 212"
+    },
+    {
+      "case": "negative control: mode 18 called with mode 17's selector -> 1003",
+      "ok": true,
+      "detail": "got 1003"
+    },
+    {
+      "case": "negative control: wrong out0 length -> 245",
+      "ok": true,
+      "detail": "got 245"
+    },
+    {
+      "case": "negative control: D=17 beyond the VTCM scratch -> 244",
+      "ok": true,
+      "detail": "got 244"
+    },
+    {
+      "case": "the session still serves mode 18 after every refusal",
+      "ok": true,
+      "detail": "rc=0"
+    },
+    {
+      "case": "M=1 weighted mode18/mode17 <= 2.0",
+      "ok": true,
+      "detail": "1.512"
+    }
+  ],
+  "rows": [
+    {
+      "shape": "K768_N2304",
+      "K": 768,
+      "N": 2304,
+      "D": 3,
+      "M": 1,
+      "mode18_vs_device_scalar_mismatch": 0,
+      "mode18_vs_device_scalar_max_ulp": 0,
+      "device_scalar_vs_host_frozen_mismatch": 0,
+      "mode17_envelope": {
+        "passes": true,
+        "max_ratio": 0.00015434605776163375
+      },
+      "counters_18": {
+        "output_elements": 2304,
+        "qf32_lanes": 0,
+        "fallback_lanes": 0,
+        "integer_dot_blocks": 6912,
+        "qf32_terms": 6912,
+        "partial_ddr_bytes": 0,
+        "vtcm_requested_bytes": 1152,
+        "vtcm_granted_bytes": 262144,
+        "partial_vtcm_peak_bytes": 768,
+        "vtcm_acquires": 1,
+        "vtcm_releases": 1,
+        "canary_checks": 36,
+        "vtcm_base_addr": 538181632,
+        "scratch_addr": 538181760
+      },
+      "blob_unchanged": true,
+      "vtcm": {
+        "partial_vtcm_peak_bytes": 768,
+        "vtcm_requested_bytes": 1152,
+        "vtcm_granted_bytes": 262144,
+        "base_addr": "0x20140000",
+        "scratch_addr": "0x20140080"
+      },
+      "mode17": {
+        "n": 50,
+        "invoke_us_median": 2203.0,
+        "p10": 2131.9,
+        "p90": 2558.3
+      },
+      "mode18": {
+        "n": 50,
+        "invoke_us_median": 3318.5,
+        "p10": 3219.6,
+        "p90": 3677.0
+      },
+      "m18_over_m17": 1.5063549704947798
+    },
+    {
+      "shape": "K768_N2304",
+      "K": 768,
+      "N": 2304,
+      "D": 3,
+      "M": 28,
+      "mode18_vs_device_scalar_mismatch": 0,
+      "mode18_vs_device_scalar_max_ulp": 0,
+      "device_scalar_vs_host_frozen_mismatch": 0,
+      "mode17_envelope": {
+        "passes": true,
+        "max_ratio": 0.00020795788100590624
+      },
+      "counters_18": {
+        "output_elements": 64512,
+        "qf32_lanes": 0,
+        "fallback_lanes": 0,
+        "integer_dot_blocks": 193536,
+        "qf32_terms": 193536,
+        "partial_ddr_bytes": 0,
+        "vtcm_requested_bytes": 1152,
+        "vtcm_granted_bytes": 262144,
+        "partial_vtcm_peak_bytes": 768,
+        "vtcm_acquires": 1,
+        "vtcm_releases": 1,
+        "canary_checks": 1008,
+        "vtcm_base_addr": 538443776,
+        "scratch_addr": 538443904
+      },
+      "blob_unchanged": true,
+      "vtcm": {
+        "partial_vtcm_peak_bytes": 768,
+        "vtcm_requested_bytes": 1152,
+        "vtcm_granted_bytes": 262144,
+        "base_addr": "0x20180000",
+        "scratch_addr": "0x20180080"
+      },
+      "mode17": {
+        "n": 50,
+        "invoke_us_median": 16285.0,
+        "p10": 16190.7,
+        "p90": 16419.7
+      },
+      "mode18": {
+        "n": 50,
+        "invoke_us_median": 41407.5,
+        "p10": 41315.8,
+        "p90": 41735.0
+      },
+      "m18_over_m17": 2.5426773104083513
+    },
+    {
+      "shape": "K768_N768",
+      "K": 768,
+      "N": 768,
+      "D": 3,
+      "M": 1,
+      "mode18_vs_device_scalar_mismatch": 0,
+      "mode18_vs_device_scalar_max_ulp": 0,
+      "device_scalar_vs_host_frozen_mismatch": 0,
+      "mode17_envelope": {
+        "passes": true,
+        "max_ratio": 0.00013972221685097031
+      },
+      "counters_18": {
+        "output_elements": 768,
+        "qf32_lanes": 0,
+        "fallback_lanes": 0,
+        "integer_dot_blocks": 2304,
+        "qf32_terms": 2304,
+        "partial_ddr_bytes": 0,
+        "vtcm_requested_bytes": 1152,
+        "vtcm_granted_bytes": 262144,
+        "partial_vtcm_peak_bytes": 768,
+        "vtcm_acquires": 1,
+        "vtcm_releases": 1,
+        "canary_checks": 12,
+        "vtcm_base_addr": -34340864,
+        "scratch_addr": -34340736
+      },
+      "blob_unchanged": true,
+      "vtcm": {
+        "partial_vtcm_peak_bytes": 768,
+        "vtcm_requested_bytes": 1152,
+        "vtcm_granted_bytes": 262144,
+        "base_addr": "0xFDF40000",
+        "scratch_addr": "0xFDF40080"
+      },
+      "mode17": {
+        "n": 50,
+        "invoke_us_median": 1167.0,
+        "p10": 1125.7,
+        "p90": 1221.2
+      },
+      "mode18": {
+        "n": 50,
+        "invoke_us_median": 1628.5,
+        "p10": 1555.9,
+        "p90": 1683.6
+      },
+      "m18_over_m17": 1.395458440445587
+    },
+    {
+      "shape": "K768_N768",
+      "K": 768,
+      "N": 768,
+      "D": 3,
+      "M": 28,
+      "mode18_vs_device_scalar_mismatch": 0,
+      "mode18_vs_device_scalar_max_ulp": 0,
+      "device_scalar_vs_host_frozen_mismatch": 0,
+      "mode17_envelope": {
+        "passes": true,
+        "max_ratio": 0.00019409242155477097
+      },
+      "counters_18": {
+        "output_elements": 21504,
+        "qf32_lanes": 0,
+        "fallback_lanes": 0,
+        "integer_dot_blocks": 64512,
+        "qf32_terms": 64512,
+        "partial_ddr_bytes": 0,
+        "vtcm_requested_bytes": 1152,
+        "vtcm_granted_bytes": 262144,
+        "partial_vtcm_peak_bytes": 768,
+        "vtcm_acquires": 1,
+        "vtcm_releases": 1,
+        "canary_checks": 336,
+        "vtcm_base_addr": -34340864,
+        "scratch_addr": -34340736
+      },
+      "blob_unchanged": true,
+      "vtcm": {
+        "partial_vtcm_peak_bytes": 768,
+        "vtcm_requested_bytes": 1152,
+        "vtcm_granted_bytes": 262144,
+        "base_addr": "0xFDF40000",
+        "scratch_addr": "0xFDF40080"
+      },
+      "mode17": {
+        "n": 50,
+        "invoke_us_median": 5700.5,
+        "p10": 3545.5,
+        "p90": 5784.4
+      },
+      "mode18": {
+        "n": 50,
+        "invoke_us_median": 14033.0,
+        "p10": 8326.300000000001,
+        "p90": 14157.4
+      },
+      "m18_over_m17": 2.461713884746952
+    },
+    {
+      "shape": "K768_N3072",
+      "K": 768,
+      "N": 3072,
+      "D": 3,
+      "M": 1,
+      "mode18_vs_device_scalar_mismatch": 0,
+      "mode18_vs_device_scalar_max_ulp": 0,
+      "device_scalar_vs_host_frozen_mismatch": 0,
+      "mode17_envelope": {
+        "passes": true,
+        "max_ratio": 0.0001491896667948568
+      },
+      "counters_18": {
+        "output_elements": 3072,
+        "qf32_lanes": 0,
+        "fallback_lanes": 0,
+        "integer_dot_blocks": 9216,
+        "qf32_terms": 9216,
+        "partial_ddr_bytes": 0,
+        "vtcm_requested_bytes": 1152,
+        "vtcm_granted_bytes": 262144,
+        "partial_vtcm_peak_bytes": 768,
+        "vtcm_acquires": 1,
+        "vtcm_releases": 1,
+        "canary_checks": 48,
+        "vtcm_base_addr": -34340864,
+        "scratch_addr": -34340736
+      },
+      "blob_unchanged": true,
+      "vtcm": {
+        "partial_vtcm_peak_bytes": 768,
+        "vtcm_requested_bytes": 1152,
+        "vtcm_granted_bytes": 262144,
+        "base_addr": "0xFDF40000",
+        "scratch_addr": "0xFDF40080"
+      },
+      "mode17": {
+        "n": 50,
+        "invoke_us_median": 2535.5,
+        "p10": 2438.0,
+        "p90": 2953.3
+      },
+      "mode18": {
+        "n": 50,
+        "invoke_us_median": 3908.5,
+        "p10": 3835.4,
+        "p90": 4291.5
+      },
+      "m18_over_m17": 1.5415105501873398
+    },
+    {
+      "shape": "K768_N3072",
+      "K": 768,
+      "N": 3072,
+      "D": 3,
+      "M": 28,
+      "mode18_vs_device_scalar_mismatch": 0,
+      "mode18_vs_device_scalar_max_ulp": 0,
+      "device_scalar_vs_host_frozen_mismatch": 0,
+      "mode17_envelope": {
+        "passes": true,
+        "max_ratio": 0.00021360105134982685
+      },
+      "counters_18": {
+        "output_elements": 86016,
+        "qf32_lanes": 0,
+        "fallback_lanes": 0,
+        "integer_dot_blocks": 258048,
+        "qf32_terms": 258048,
+        "partial_ddr_bytes": 0,
+        "vtcm_requested_bytes": 1152,
+        "vtcm_granted_bytes": 262144,
+        "partial_vtcm_peak_bytes": 768,
+        "vtcm_acquires": 1,
+        "vtcm_releases": 1,
+        "canary_checks": 1344,
+        "vtcm_base_addr": -34340864,
+        "scratch_addr": -34340736
+      },
+      "blob_unchanged": true,
+      "vtcm": {
+        "partial_vtcm_peak_bytes": 768,
+        "vtcm_requested_bytes": 1152,
+        "vtcm_granted_bytes": 262144,
+        "base_addr": "0xFDF40000",
+        "scratch_addr": "0xFDF40080"
+      },
+      "mode17": {
+        "n": 50,
+        "invoke_us_median": 24149.5,
+        "p10": 21523.5,
+        "p90": 26607.1
+      },
+      "mode18": {
+        "n": 50,
+        "invoke_us_median": 45664.0,
+        "p10": 35814.8,
+        "p90": 51202.00000000001
+      },
+      "m18_over_m17": 1.8908880101037289
+    },
+    {
+      "shape": "K3072_N768",
+      "K": 3072,
+      "N": 768,
+      "D": 12,
+      "M": 1,
+      "mode18_vs_device_scalar_mismatch": 0,
+      "mode18_vs_device_scalar_max_ulp": 0,
+      "device_scalar_vs_host_frozen_mismatch": 0,
+      "mode17_envelope": {
+        "passes": true,
+        "max_ratio": 5.7478506328054903e-05
+      },
+      "counters_18": {
+        "output_elements": 768,
+        "qf32_lanes": 0,
+        "fallback_lanes": 0,
+        "integer_dot_blocks": 9216,
+        "qf32_terms": 9216,
+        "partial_ddr_bytes": 0,
+        "vtcm_requested_bytes": 3456,
+        "vtcm_granted_bytes": 262144,
+        "partial_vtcm_peak_bytes": 3072,
+        "vtcm_acquires": 1,
+        "vtcm_releases": 1,
+        "canary_checks": 12,
+        "vtcm_base_addr": -34340864,
+        "scratch_addr": -34340736
+      },
+      "blob_unchanged": true,
+      "vtcm": {
+        "partial_vtcm_peak_bytes": 3072,
+        "vtcm_requested_bytes": 3456,
+        "vtcm_granted_bytes": 262144,
+        "base_addr": "0xFDF40000",
+        "scratch_addr": "0xFDF40080"
+      },
+      "mode17": {
+        "n": 50,
+        "invoke_us_median": 2264.0,
+        "p10": 2168.0,
+        "p90": 2701.5
+      },
+      "mode18": {
+        "n": 50,
+        "invoke_us_median": 3499.0,
+        "p10": 3419.8,
+        "p90": 3971.2
+      },
+      "m18_over_m17": 1.5454946996466432
+    },
+    {
+      "shape": "K3072_N768",
+      "K": 3072,
+      "N": 768,
+      "D": 12,
+      "M": 28,
+      "mode18_vs_device_scalar_mismatch": 0,
+      "mode18_vs_device_scalar_max_ulp": 0,
+      "device_scalar_vs_host_frozen_mismatch": 0,
+      "mode17_envelope": {
+        "passes": true,
+        "max_ratio": 8.625659821356492e-05
+      },
+      "counters_18": {
+        "output_elements": 21504,
+        "qf32_lanes": 0,
+        "fallback_lanes": 0,
+        "integer_dot_blocks": 258048,
+        "qf32_terms": 258048,
+        "partial_ddr_bytes": 0,
+        "vtcm_requested_bytes": 3456,
+        "vtcm_granted_bytes": 262144,
+        "partial_vtcm_peak_bytes": 3072,
+        "vtcm_acquires": 1,
+        "vtcm_releases": 1,
+        "canary_checks": 336,
+        "vtcm_base_addr": -34340864,
+        "scratch_addr": -34340736
+      },
+      "blob_unchanged": true,
+      "vtcm": {
+        "partial_vtcm_peak_bytes": 3072,
+        "vtcm_requested_bytes": 3456,
+        "vtcm_granted_bytes": 262144,
+        "base_addr": "0xFDF40000",
+        "scratch_addr": "0xFDF40080"
+      },
+      "mode17": {
+        "n": 50,
+        "invoke_us_median": 22209.0,
+        "p10": 18871.9,
+        "p90": 24992.4
+      },
+      "mode18": {
+        "n": 50,
+        "invoke_us_median": 43378.5,
+        "p10": 32266.7,
+        "p90": 50005.7
+      },
+      "m18_over_m17": 1.9531946508172362
+    }
+  ],
+  "disasm": {
+    "18": {
+      "symbol": "fused_q4_scalar_epi_vtcm",
+      "instructions": 452,
+      "vrmpy": 16,
+      "sfmpy": 5,
+      "sfadd": 4,
+      "qf32": 0,
+      "sffma": 0,
+      "allocframe": [
+        "#0x80"
+      ],
+      "vector_stores": 2,
+      "vector_stores_on_sp_or_fp": [],
+      "vtcm_acquire_calls": 1,
+      "vtcm_release_calls": 3
+    },
+    "17": {
+      "symbol": "fused_hvx",
+      "instructions": 480,
+      "vrmpy": 16,
+      "sfmpy": 2,
+      "sfadd": 1,
+      "qf32": 10,
+      "sffma": 0,
+      "allocframe": [
+        "#0x300",
+        "#0x0"
+      ],
+      "vector_stores": 1,
+      "vector_stores_on_sp_or_fp": [],
+      "vtcm_acquire_calls": 0,
+      "vtcm_release_calls": 0
+    }
+  },
+  "negative_controls": [
+    {
+      "case": "a Q8 blob handed to mode 18",
+      "expected": 212,
+      "got": 212
+    },
+    {
+      "case": "mode 18 called with mode 17's selector",
+      "expected": 1003,
+      "got": 1003
+    },
+    {
+      "case": "wrong out0 length",
+      "expected": 245,
+      "got": 245
+    },
+    {
+      "case": "D=17 beyond the VTCM scratch",
+      "expected": 244,
+      "got": 244
+    }
+  ],
+  "head": "a1e9c814076e77e8e8d25d2d2fc93a8d9d45f85c",
+  "builds": {
+    "16": {
+      "build_id": "fe88857b913387c2",
+      "cache_id": "c44f7b9579d3caeeddad4d63f2464eec",
+      "numerics_contract": "q8_fused_qf32_validated_v73",
+      "deps": [
+        "helion_f32_epilogue.h"
+      ],
+      "support_sources": []
+    },
+    "17": {
+      "build_id": "be15fbfe59be80db",
+      "cache_id": "7bd908f99f568f4b85e12d6ce67b44de",
+      "numerics_contract": "q4_fused_qf32_validated_v73",
+      "deps": [
+        "helion_f32_epilogue.h"
+      ],
+      "support_sources": []
+    },
+    "18": {
+      "build_id": "0333d45d80d8f22a",
+      "cache_id": "cd1319dd5e51c3afb650054ad921bc62",
+      "numerics_contract": "q4_fused_scalar_ieee_vtcm_validated_v73_pending_model",
+      "deps": [
+        "helion_f32_epilogue.h",
+        "helion_vtcm.h"
+      ],
+      "support_sources": [
+        "helion_vtcm.c"
+      ]
+    }
+  },
+  "decision": {
+    "M1_48_projection_us": {
+      "mode17": 98034.0,
+      "mode18": 148254.0,
+      "m18_over_m17": 1.5122712528306506
+    },
+    "M28_48_projection_us": {
+      "mode17": 820128.0,
+      "mode18": 1733796.0,
+      "m18_over_m17": 2.1140553669671074
+    },
+    "prefill_plus_15_decodes_us": {
+      "mode17": 2290638.0,
+      "mode18": 3957606.0,
+      "m18_over_m17": 1.7277308767251744
+    },
+    "acquire_release_included": true,
+    "lease_cost_subtracted": false
+  },
+  "all_green": true
+}

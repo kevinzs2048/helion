@@ -99,6 +99,11 @@ class RoutingUnsupported(Exception):
     """FORCE_FAST was asked for on an input that cannot have it."""
 
 
+def mode_accepts_layout(mode: int, layout_id: int) -> bool:
+    """Does this mode accept this blob layout? Mode 18 is Q4-only."""
+    return fused.MODE_LAYOUT.get(mode) == layout_id
+
+
 FUSED_MODE_FOR_LAYOUT = {
     pf.LAYOUT_HELION_Q8X4X2_KBLOCK_V1: fused.MODE_Q8_FUSED_U8_F32_V1,
     pf.LAYOUT_HELION_Q4X4X2_KBLOCK_V1: fused.MODE_Q4_FUSED_U8_F32_V1,
@@ -107,6 +112,22 @@ NUMERICS_FOR_LAYOUT = {
     pf.LAYOUT_HELION_Q8X4X2_KBLOCK_V1: ns.Q8_FUSED_QF32_VALIDATED_V73,
     pf.LAYOUT_HELION_Q4X4X2_KBLOCK_V1: ns.Q4_FUSED_QF32_VALIDATED_V73,
 }
+
+# Numerics is a property of the MODE, not of the layout: 17 and 18 compute the
+# same formula over the same bytes with different arithmetic, and only one of
+# them may be argued from the qf32 envelope.
+NUMERICS_FOR_MODE = {
+    fused.MODE_Q8_FUSED_U8_F32_V1: ns.Q8_FUSED_QF32_VALIDATED_V73,
+    fused.MODE_Q4_FUSED_U8_F32_V1: ns.Q4_FUSED_QF32_VALIDATED_V73,
+    fused.MODE_Q4_FUSED_U8_F32_SCALAR_EPILOGUE_V1:
+        ns.Q4_FUSED_SCALAR_IEEE_VTCM_V73_PENDING_MODEL,
+}
+
+# The default for a layout is unchanged: Q4 selects mode 17. Mode 18 is a
+# CANDIDATE, reachable only by naming it, and its numerics status is not
+# production-ready -- so ``decide`` refuses it in AUTO and raises under
+# FORCE_FAST. Both are asserted in the tests rather than left to the reader.
+CANDIDATE_MODES = frozenset({fused.MODE_Q4_FUSED_U8_F32_SCALAR_EPILOGUE_V1})
 
 
 def unsupported_reasons(
@@ -119,6 +140,7 @@ def unsupported_reasons(
     arch: str,
     has_activation_scale: bool,
     numerics: str | None = None,
+    mode: int | None = None,
 ) -> tuple[str, ...]:
     """Every reason this input cannot take FAST. Empty tuple means it can.
 
@@ -143,8 +165,19 @@ def unsupported_reasons(
         bad.append(f"arch {arch!r} != {SUPPORTED_ARCH!r} (the envelope is v73-only)")
     if not has_activation_scale:
         bad.append("no per-row activation scale supplied")
+    if mode in fused.SCALAR_EPI_MODES:
+        # The VTCM scratch is a fixed D x 64 int32 block and the per-column
+        # safety array bounds N. Both are refused HERE so that a FORCE request
+        # fails on the routing decision rather than on a device status code.
+        if k > 0 and k // pf.K_BLOCK > fused.SCALAR_EPI_MAX_D:
+            bad.append(
+                f"K={k} needs D={k // pf.K_BLOCK} > {fused.SCALAR_EPI_MAX_D} "
+                f"int32 VTCM scratch rows")
+        if n > fused.SCALAR_EPI_MAX_N:
+            bad.append(f"N={n} > {fused.SCALAR_EPI_MAX_N}")
     if layout_id in FUSED_MODE_FOR_LAYOUT:
-        status = numerics if numerics is not None else NUMERICS_FOR_LAYOUT[layout_id]
+        selected = mode if mode is not None else FUSED_MODE_FOR_LAYOUT[layout_id]
+        status = numerics if numerics is not None else NUMERICS_FOR_MODE[selected]
         if not ns.is_production_ready(status):
             bad.append(f"numerics status {status!r} is not production-ready")
     return tuple(bad)
@@ -162,16 +195,29 @@ def decide(
     has_activation_scale: bool = True,
     numerics: str | None = None,
     build_id: str | None = None,
+    mode: int | None = None,
 ) -> RouteDecision:
-    """Pick a path and record why."""
+    """Pick a path and record why.
+
+    ``mode`` names a specific device kernel. Omitted -- which is every existing
+    caller -- the layout's default is used, so Q4 still selects mode 17. Naming
+    a CANDIDATE mode does not make it selectable: its numerics status decides
+    that, and mode 18's is not production-ready.
+    """
     if config.mode is Mode.OFF and config.path is None:
         return RouteDecision(
             Path.LEGACY, "fused routing is off by default (opt in explicitly)")
 
+    selected_mode = (mode if mode is not None
+                     else FUSED_MODE_FOR_LAYOUT.get(layout_id))
+    if mode is not None and not mode_accepts_layout(mode, layout_id):
+        raise RoutingUnsupported(
+            f"mode {mode} does not accept layout {layout_id}")
     reasons = unsupported_reasons(
         act_dtype=act_dtype, k=k, n=n, layout_id=layout_id,
         blob_format_version=blob_format_version, arch=arch,
-        has_activation_scale=has_activation_scale, numerics=numerics)
+        has_activation_scale=has_activation_scale, numerics=numerics,
+        mode=selected_mode)
 
     # An explicitly pinned board path is a judge facility: it still requires the
     # shape/layout to be routable, but it does not require FAST.
@@ -183,8 +229,9 @@ def decide(
                 f"routable: {blocking}")
         return RouteDecision(
             config.path, f"path pinned to {config.path.value}",
-            mode=FUSED_MODE_FOR_LAYOUT.get(layout_id), layout_id=layout_id,
-            numerics_status=(numerics or NUMERICS_FOR_LAYOUT.get(layout_id, ns.UNKNOWN)),
+            mode=selected_mode, layout_id=layout_id,
+            numerics_status=(numerics
+                             or NUMERICS_FOR_MODE.get(selected_mode, ns.UNKNOWN)),
             build_id=build_id)
 
     if reasons:
@@ -196,8 +243,8 @@ def decide(
             Path.LEGACY, "unsupported for the fused path; kept the existing one",
             layout_id=layout_id, unsupported_reasons=reasons)
 
-    status = numerics if numerics is not None else NUMERICS_FOR_LAYOUT[layout_id]
+    status = numerics if numerics is not None else NUMERICS_FOR_MODE[selected_mode]
     return RouteDecision(
         Path.FAST, "uint8 activation + fused-capable blob on v73",
-        mode=FUSED_MODE_FOR_LAYOUT[layout_id], layout_id=layout_id,
+        mode=selected_mode, layout_id=layout_id,
         numerics_status=status, build_id=build_id)

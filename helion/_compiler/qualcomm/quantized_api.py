@@ -234,12 +234,18 @@ class KernelBuildKey:
     source_sha256: str
     flags_sha256: str
     numerics_contract: str
+    # Device files this mode compiles or reads, by content. Empty for a mode
+    # that declares none, so their build key is exactly what it was before this
+    # field existed.
+    deps_sha256: str = _sha(b"")
 
     @property
     def cache_id(self) -> str:
-        return _sha("|".join(str(getattr(self, f)) for f in (
-            "abi_version", "mode", "layout_id", "arch", "source_sha256",
-            "flags_sha256", "numerics_contract")).encode())[:32]
+        fields = ["abi_version", "mode", "layout_id", "arch", "source_sha256",
+                  "flags_sha256", "numerics_contract"]
+        if self.deps_sha256 != _sha(b""):
+            fields.append("deps_sha256")
+        return _sha("|".join(str(getattr(self, f)) for f in fields).encode())[:32]
 
 
 def kernel_build_key(mode: int, *, hvx: bool = True, fast_fake: bool = False,
@@ -248,12 +254,20 @@ def kernel_build_key(mode: int, *, hvx: bool = True, fast_fake: bool = False,
     from .device import hexagon_cross as hx
 
     layout = fused.MODE_LAYOUT[mode]
-    src = fused.kernel_c() + fused.adapter_c(mode, hvx=hvx, fast_fake=fast_fake)
+    src = (fused.kernel_c(mode)
+           + fused.adapter_c(mode, hvx=hvx, fast_fake=fast_fake))
+    # Every device file this build compiles or reads, hashed IN ORDER. A key that
+    # ignored them would hand back a cached .so built from the old helper text.
+    names = fused.support_sources(mode) + fused.dependency_headers(mode)
+    deps = _sha("|".join(
+        f"{n}:{_sha((hx.device_dir() / n).read_bytes())}"
+        for n in names).encode())
     return KernelBuildKey(
         abi_version=abi.ABI_VERSION, mode=mode, layout_id=layout, arch=arch,
         source_sha256=_sha(src.encode()),
         flags_sha256=_sha(str(hx.CODEGEN_FLAGS).encode()),
-        numerics_contract=rt.NUMERICS_FOR_LAYOUT[layout])
+        numerics_contract=rt.NUMERICS_FOR_MODE[mode],
+        deps_sha256=deps)
 
 
 # --- execution ----------------------------------------------------------------
