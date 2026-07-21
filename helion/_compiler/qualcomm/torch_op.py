@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 import torch
 
 from . import activation_bridge as ab
+from .hexagon_device import SessionInvalidatedError
 
 OP_NAMESPACE = "helion_hexagon"
 OP_NAME = "quantized_linear"
@@ -143,41 +144,69 @@ class _Registry:
 
 REGISTRY = _Registry()
 
-# One device runner per process, created lazily and REUSED.
+# The device runner, keyed and guarded.
 #
-# Without this every op call would construct its own HexagonDeviceRunner, which
-# rebuilds the kernel and opens a new resident session each time -- and would
-# also make the M6 resident-weight cache meaningless, since a fresh session
-# starts with an empty device cache by design. The evidence would then report a
-# weight upload on every call and be right to.
-_DEVICE_RUNNER = None
-_DEVICE_RUNNER_LOCK = threading.Lock()
+# One runner per (device, remote dir, arch, control-protocol version). Keying
+# matters: a bare process global would happily hand a session opened against one
+# board to a call configured for another, and the failure would look like a
+# numerical one. Reuse is what makes M6's resident weight cache meaningful --
+# a fresh session starts with an empty device cache by design -- so the reuse
+# has to be correct rather than merely convenient.
+#
+# Death is not repaired in place. If a call loses its session, THAT call fails
+# loud and the dead runner is evicted; the next independent call may build a new
+# one. Retrying inside the failing call would turn "the session died mid-model"
+# into a silent partial re-execution.
+_RUNNERS: dict[tuple, object] = {}
+_RUNNER_LOCK = threading.RLock()
+_INVOKE_LOCK = threading.RLock()
+
+
+def _runner_key():
+    from .device import hexagon_runner as hr
+    from .hexagon_device import DeviceConfig
+    from .routing import SUPPORTED_ARCH
+
+    cfg = DeviceConfig.from_env()
+    return (cfg.device, cfg.remote_dir, SUPPORTED_ARCH,
+            hr.RUNNER_PROTOCOL_VERSION)
 
 
 def device_runner():
-    """The shared runner. Only built when a device call actually happens."""
-    global _DEVICE_RUNNER
-    with _DEVICE_RUNNER_LOCK:
-        if _DEVICE_RUNNER is None:
+    """The runner for this configuration. Built on first device use."""
+    key = _runner_key()
+    with _RUNNER_LOCK:
+        r = _RUNNERS.get(key)
+        if r is None:
             from .device_runner import HexagonDeviceRunner
 
-            _DEVICE_RUNNER = HexagonDeviceRunner()
-        return _DEVICE_RUNNER
+            r = HexagonDeviceRunner()
+            _RUNNERS[key] = r
+        return r
 
 
 def set_device_runner(runner) -> None:
-    """Inject a runner (tests, or a caller that owns the session lifetime)."""
-    global _DEVICE_RUNNER
-    with _DEVICE_RUNNER_LOCK:
-        _DEVICE_RUNNER = runner
+    """Inject a runner for this configuration (tests, or an owning caller)."""
+    with _RUNNER_LOCK:
+        _RUNNERS[_runner_key()] = runner
 
 
 def close_device_runner() -> None:
-    global _DEVICE_RUNNER
-    with _DEVICE_RUNNER_LOCK:
-        if _DEVICE_RUNNER is not None:
-            _DEVICE_RUNNER.close()
-            _DEVICE_RUNNER = None
+    """Explicit shutdown. Safe to call twice."""
+    with _RUNNER_LOCK:
+        for r in list(_RUNNERS.values()):
+            r.close()
+        _RUNNERS.clear()
+
+
+def _evict_dead_runner() -> None:
+    with _RUNNER_LOCK:
+        _RUNNERS.pop(_runner_key(), None)
+
+
+def runner_count() -> int:
+    with _RUNNER_LOCK:
+        return len(_RUNNERS)
 
 
 def _check_operands(x_q: torch.Tensor, x_scale: torch.Tensor,
@@ -259,11 +288,28 @@ def quantized_linear(
             f"since registration -- its content no longer matches its hash")
 
     u8, zp_u8 = ab.to_uint8(x_q, x_zero_point)
-    kw = {}
     if execution == "device":
-        kw["_device_runner"] = device_runner()
-    raw = api.hexagon_quantized_matmul(
-        u8, x_scale, handle, execution=execution, path=path, **kw)
+        # Serialised: one resident session, one request at a time. Interleaving
+        # two calls on the same session would break the request-id monotonicity
+        # the runner enforces, and the failure would surface as a dead session
+        # rather than as the race it is.
+        with _INVOKE_LOCK:
+            runner = device_runner()
+            try:
+                raw = api.hexagon_quantized_matmul(
+                    u8, x_scale, handle, execution=execution, path=path,
+                    _device_runner=runner)
+            except SessionInvalidatedError:
+                # ONLY a dead session evicts the runner. An earlier version
+                # caught bare Exception, so a caller's own mistake -- a wrong N,
+                # an unregistered handle -- tore down a perfectly healthy
+                # session, and every later call silently got a different runner.
+                # This call still fails loud; a later independent call rebuilds.
+                _evict_dead_runner()
+                raise
+    else:
+        raw = api.hexagon_quantized_matmul(
+            u8, x_scale, handle, execution=execution, path=path)
     out = ab.apply_correction(raw, x_scale, zp_u8, entry.correction)
 
     # Route evidence, taken FROM the run -- never inferred from timing or from

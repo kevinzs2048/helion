@@ -252,8 +252,10 @@ def swap_layers(model: nn.Module, names: list[str], *,
         parent = model
         parts = name.split(".")
         for p in parts[:-1]:
-            parent = getattr(parent, p)
-        mod = getattr(parent, parts[-1])
+            # ModuleList/Sequential children are indexed, not attributes
+            parent = (parent[int(p)] if p.isdigit() else getattr(parent, p))
+        last = parts[-1]
+        mod = (parent[int(last)] if last.isdigit() else getattr(parent, last))
         try:
             new = HexagonQuantizedLinear.from_module(
                 mod, layout_id=layout_id, execution=execution)
@@ -261,7 +263,10 @@ def swap_layers(model: nn.Module, names: list[str], *,
             if strict:
                 raise
             continue
-        setattr(parent, parts[-1], new)
+        if last.isdigit():
+            parent[int(last)] = new
+        else:
+            setattr(parent, last, new)
         swapped[name] = new.handle_id
     return swapped
 
