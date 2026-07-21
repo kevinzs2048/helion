@@ -72,7 +72,18 @@ long long now_us() {
  * ABI is the DSP call signature, this is the host<->runner JSON. They move for
  * different reasons, and reusing one number for both means a protocol change
  * either forces a spurious ABI bump or hides behind an unchanged one. */
-#define HELION_RUNNER_PROTOCOL_VERSION 1
+/* v2 adds INLINE I/O: activation, activation scale and the output travel as
+ * base64 inside the existing stdin/stdout JSON instead of as pushed/pulled
+ * files. That changes the transport semantics, not just the field list, so it
+ * is a version bump rather than an optional v1 field -- a v1 host talking to a
+ * v2 runner would silently get files it never reads. */
+#define HELION_RUNNER_PROTOCOL_VERSION 2
+
+/* Inline payloads are bounded: the JSON line is read into memory, so an
+ * unbounded field is a denial of service and a silent truncation risk. The
+ * packed weight blob deliberately does NOT travel this way (it is megabytes;
+ * T2 makes it resident instead). */
+#define HELION_MAX_INLINE_BYTES (4 * 1024 * 1024)
 
 /* Guard suffix after EVERY rpcmem allocation. A kernel that writes one element
  * past its declared output does not crash -- it quietly corrupts whatever the
@@ -104,6 +115,85 @@ int canary_intact(const unsigned char *base, int logical) {
         if (c[i] != canary_byte(i)) return 0;
     }
     return 1;
+}
+
+/* --------------------------------------------------------------- base64 --
+ * Written out rather than pulled in: the runner links against libcdsprpc and
+ * liblog only, and a transport bug here would be indistinguishable from a
+ * kernel bug, so it is small enough to read in one sitting.
+ *
+ * Decode is STRICT. Any character outside the alphabet, any wrong length, any
+ * misplaced padding is a hard failure -- never a best-effort partial buffer,
+ * because a short decode that is accepted becomes wrong numbers later. */
+static const char B64C[] =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+int b64_val(char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+/* Returns decoded length, or -1 on ANY malformation. */
+long b64_decode(const std::string &in, unsigned char *out, long out_cap) {
+    const size_t n = in.size();
+    if (n % 4 != 0) return -1;
+    if (n == 0) return 0;
+    size_t pad = 0;
+    if (in[n - 1] == '=') ++pad;
+    if (n >= 2 && in[n - 2] == '=') ++pad;
+    const long declen = (long)(n / 4 * 3) - (long)pad;
+    if (declen < 0 || declen > out_cap) return -1;
+    long o = 0;
+    for (size_t i = 0; i < n; i += 4) {
+        int v[4];
+        for (int j = 0; j < 4; ++j) {
+            const char c = in[i + j];
+            if (c == '=') {
+                /* padding is only legal in the final quantum, trailing */
+                if (i + 4 != n) return -1;
+                if (j < 2) return -1;
+                if (j == 2 && in[i + 3] != '=') return -1;
+                v[j] = 0;
+            } else {
+                v[j] = b64_val(c);
+                if (v[j] < 0) return -1;
+            }
+        }
+        const unsigned int trip =
+            ((unsigned)v[0] << 18) | ((unsigned)v[1] << 12) |
+            ((unsigned)v[2] << 6) | (unsigned)v[3];
+        if (o < declen) out[o++] = (unsigned char)((trip >> 16) & 0xFF);
+        if (o < declen) out[o++] = (unsigned char)((trip >> 8) & 0xFF);
+        if (o < declen) out[o++] = (unsigned char)(trip & 0xFF);
+    }
+    return o == declen ? o : -1;
+}
+
+void b64_encode(const unsigned char *in, long n, std::string *out) {
+    out->clear();
+    out->reserve((size_t)((n + 2) / 3 * 4));
+    long i = 0;
+    for (; i + 2 < n; i += 3) {
+        const unsigned int t =
+            ((unsigned)in[i] << 16) | ((unsigned)in[i + 1] << 8) | in[i + 2];
+        out->push_back(B64C[(t >> 18) & 63]);
+        out->push_back(B64C[(t >> 12) & 63]);
+        out->push_back(B64C[(t >> 6) & 63]);
+        out->push_back(B64C[t & 63]);
+    }
+    if (i < n) {
+        const long rem = n - i;
+        unsigned int t = (unsigned)in[i] << 16;
+        if (rem == 2) t |= (unsigned)in[i + 1] << 8;
+        out->push_back(B64C[(t >> 18) & 63]);
+        out->push_back(B64C[(t >> 12) & 63]);
+        out->push_back(rem == 2 ? B64C[(t >> 6) & 63] : '=');
+        out->push_back('=');
+    }
 }
 
 long file_size(const std::string &path) {
@@ -267,6 +357,26 @@ void load_input_res(BufArg &b, const char *name) {
     if (got != (size_t)b.bytes) protocol_abort(std::string(name) + ": short read");
 }
 
+/* v2 inline input: the bytes arrive in the request line itself. The declared
+ * byte count is authoritative -- a decode that produces any other length is a
+ * hard failure, not a short buffer to work with, and the PREVIOUS request's
+ * buffer is never reused as a fallback. */
+void load_input_inline(BufArg &b, const std::string &b64, const char *name) {
+    if (b.bytes < 0 || b.bytes > HELION_MAX_INLINE_BYTES) {
+        protocol_abort(std::string(name) + ": inline length out of range: " +
+                       std::to_string(b.bytes));
+    }
+    b.mem = rpc_alloc(alloc_size(b.bytes));
+    if (!b.mem) protocol_abort(std::string(name) + ": rpcmem_alloc failed");
+    fill_canary(b.mem, b.bytes);
+    const long got = b64_decode(b64, b.mem, b.bytes);
+    if (got != (long)b.bytes) {
+        protocol_abort(std::string(name) + ": base64 decoded " +
+                       std::to_string(got) + " bytes, declared " +
+                       std::to_string(b.bytes));
+    }
+}
+
 /* Temp-then-rename, as in the one-shot path: a failed invoke must never leave a
  * partial file that the next step reads as this invoke's result. */
 void write_output_res(const BufArg &out) {
@@ -357,13 +467,26 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
         BufArg in[3];
         for (int i = 0; i < 3; ++i) {
             const std::string tag = "in" + std::to_string(i);
-            std::string p;
+            std::string p, b64;
             long long nb = 0;
-            if (json_str(line, tag.c_str(), &p)) in[i].path = p;
             json_num(line, (tag + "_bytes").c_str(), &nb);
             in[i].bytes = (int)nb;
-            load_input_res(in[i], tag.c_str());
+            /* v2: inline wins when present. A request carrying BOTH is
+             * ambiguous about which is authoritative, so it is refused. */
+            const bool has_b64 = json_str(line, (tag + "_b64").c_str(), &b64);
+            const bool has_path = json_str(line, tag.c_str(), &p);
+            if (has_b64 && has_path) {
+                protocol_abort(tag + ": both inline and path given");
+            }
+            if (has_b64) {
+                load_input_inline(in[i], b64, tag.c_str());
+            } else {
+                if (has_path) in[i].path = p;
+                load_input_res(in[i], tag.c_str());
+            }
         }
+        long long inline_out = 0;
+        json_num(line, "out0_inline", &inline_out);
         BufArg out;
         out.path = outp;
         out.bytes = (int)ob;
@@ -392,7 +515,12 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
             canary_intact(in[0].mem, in[0].bytes) && canary_intact(in[1].mem, in[1].bytes) &&
             canary_intact(in[2].mem, in[2].bytes) && canary_intact(out.mem, out.bytes);
 
-        write_output_res(out);
+        std::string out_b64;
+        if (inline_out) {
+            b64_encode(out.mem, out.bytes, &out_b64);
+        } else {
+            write_output_res(out);
+        }
         for (int i = 0; i < 3; ++i) rpc_free(in[i].mem);
         rpc_free(out.mem);
 
@@ -400,9 +528,9 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
             "{\"op\":\"invoke\",\"session_id\":\"%s\",\"request_id\":%lld,"
             "\"run_id\":\"%s\",\"rpc_rc\":%d,\"output_bytes\":%d,"
             "\"invoke_us\":%lld,\"canary_ok\":%d,\"mode\":%d,"
-            "\"fd_count\":%d}\n",
+            "\"fd_count\":%d,\"out0_b64\":\"%s\"}\n",
             session_id.c_str(), rid, runid.c_str(), rc, out.bytes, invoke_us,
-            canary_ok, (int)mode, fd_count());
+            canary_ok, (int)mode, fd_count(), out_b64.c_str());
         std::fflush(stdout);
     }
     /* EOF without an explicit close: the host loses the session. Close the

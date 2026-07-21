@@ -16,6 +16,7 @@ Two build rules carried over from hard experience:
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -38,7 +39,13 @@ RUNNER_NAME = "helion_runner"
 # and they change for unrelated reasons. Bump when a field's MEANING changes or a
 # required field is added/removed -- purely ADDITIVE optional fields do not need
 # a bump, because every parser here ignores keys it does not know.
-RUNNER_PROTOCOL_VERSION = 1
+RUNNER_PROTOCOL_VERSION = 2
+# v2: activation, activation scale and the output travel INLINE as base64 in the
+# existing stdin/stdout JSON. That is a transport-semantics change, not a new
+# optional field, so it is a version bump and the handshake requires an exact
+# match -- there is no negotiated downgrade, because a host that quietly fell
+# back to v1 would push files the runner never reads.
+MAX_INLINE_BYTES = 4 * 1024 * 1024
 # Guard suffix the runner allocates after every rpcmem buffer. The RPC still
 # receives the exact logical length; this is beyond it.
 RUNNER_CANARY_BYTES = 64
@@ -221,7 +228,7 @@ __all__ = [
 
 # --- deploy + invoke (M4.2/M4.3) --------------------------------------------
 
-@dataclass(frozen=True)
+@dataclass
 class RunResult:
     """One board invocation: the runner's JSON status plus the local output."""
 
@@ -555,36 +562,80 @@ class ResidentSession:
         K: int = 0,
         eps: float = 0.0,
         timeout: float = 60.0,
+        inline_out: bool = False,
     ) -> RunResult:
         from ..hexagon_device import DeviceDispatchError
 
         self._require_open("invoke")
-        rdir = f"{self.remote_dir}/{run_id}"
-        _sh(_adb(self.cfg, "shell", f"mkdir -p {rdir}"), "mkdir-run")
+        # An input given as BYTES travels inline; one given as a Path is pushed.
+        # The run directory only exists for pushed/pulled files, so a fully
+        # inline call creates no directory and spawns no adb process at all --
+        # which is the entire point: the per-invocation adb cost (~18 ms each,
+        # measured) dominated the call, not the bytes.
+        # Pushed files go into the SESSION directory, which open() already
+        # created, with the request id in the name. The old per-call `mkdir -p`
+        # cost a full adb round trip (~35 ms measured) to create a directory
+        # whose only purpose was to namespace files that a unique filename
+        # namespaces just as well.
+        rdir = self.remote_dir
         req: dict[str, object] = {
             "op": "invoke", "run_id": run_id, "abi": abi_version, "mode": mode,
             "M": M, "N": N, "K": K, "eps": int(eps),
-            "out0": f"{rdir}/out0.bin", "out0_bytes": out_bytes,
+            "out0": f"{rdir}/{run_id}_out0.bin", "out0_bytes": out_bytes,
         }
-        for i, (path, nbytes) in enumerate(inputs):
+        for i, (src, nbytes) in enumerate(inputs):
             if nbytes > 0:
-                if path is None:
-                    raise DeviceDispatchError("args", 0, f"in{i}: bytes>0 but no file")
-                _sh(_adb(self.cfg, "push", str(path), f"{rdir}/in{i}.bin"), f"push-in{i}")
-                req[f"in{i}"] = f"{rdir}/in{i}.bin"
+                if isinstance(src, (bytes, bytearray)):
+                    if len(src) != nbytes:
+                        raise DeviceDispatchError(
+                            "args", 0,
+                            f"in{i}: declared {nbytes} bytes but got {len(src)}")
+                    if nbytes > MAX_INLINE_BYTES:
+                        raise DeviceDispatchError(
+                            "args", 0,
+                            f"in{i}: {nbytes} bytes exceeds the inline limit "
+                            f"{MAX_INLINE_BYTES}")
+                    req[f"in{i}_b64"] = base64.b64encode(bytes(src)).decode("ascii")
+                elif src is None:
+                    raise DeviceDispatchError("args", 0, f"in{i}: bytes>0 but no source")
+                else:
+                    _sh(_adb(self.cfg, "push", str(src),
+                             f"{rdir}/{run_id}_in{i}.bin"), f"push-in{i}")
+                    req[f"in{i}"] = f"{rdir}/{run_id}_in{i}.bin"
             req[f"in{i}_bytes"] = nbytes
+        if inline_out:
+            req["out0_inline"] = 1
         resp = self._request(req, timeout)
 
-        local_out.unlink(missing_ok=True)  # never read a previous run's file
-        _sh(_adb(self.cfg, "pull", f"{rdir}/out0.bin", str(local_out)), "pull-out")
-        got = local_out.stat().st_size
-        if got != out_bytes:
-            raise DeviceDispatchError("pull", 0, f"pulled {got}, declared {out_bytes}")
-        return RunResult(
+        out_inline_bytes: bytes | None = None
+        if inline_out:
+            b64 = resp.get("out0_b64")
+            if not isinstance(b64, str):
+                raise self._invalidate("inline output missing from the reply")
+            try:
+                out_inline_bytes = base64.b64decode(b64, validate=True)
+            except Exception as e:
+                raise self._invalidate(f"inline output is not valid base64: {e}")
+            if len(out_inline_bytes) != out_bytes:
+                # a short decode accepted here becomes wrong numbers later
+                raise self._invalidate(
+                    f"inline output decoded {len(out_inline_bytes)} bytes, "
+                    f"declared {out_bytes}")
+        else:
+            local_out.unlink(missing_ok=True)  # never read a previous run's file
+            _sh(_adb(self.cfg, "pull", f"{rdir}/{run_id}_out0.bin", str(local_out)),
+                "pull-out")
+            got = local_out.stat().st_size
+            if got != out_bytes:
+                raise DeviceDispatchError(
+                    "pull", 0, f"pulled {got}, declared {out_bytes}")
+        result = RunResult(
             rpc_rc=int(resp["rpc_rc"]), output_path=local_out,
             output_bytes=int(resp["output_bytes"]), build_id=self.build_id,
             run_id=run_id, remote_dir=rdir, status=resp,
         )
+        result.inline_output = out_inline_bytes
+        return result
 
     def close(self, timeout: float = 30.0) -> dict[str, object]:
         """Close once for real; a second close is an idempotent local no-op.

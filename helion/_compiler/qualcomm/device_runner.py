@@ -154,20 +154,26 @@ class HexagonDeviceRunner:
         extra = fused.CN_SLOTS * 4 if self.counters else 0
         out_file = self.io / f"{rid}_out.bin"
         out_file.unlink(missing_ok=True)
+        # v2 inline transport: the activation and its scale are small and travel
+        # in the request line; the output comes back the same way. Only the
+        # packed blob is still a pushed file (megabytes -- T2 makes it resident).
+        # A warm call therefore spawns exactly one adb process instead of five.
+        a_bytes = ascale.astype(np.float32).tobytes()
         inputs = [
-            (_w(self.io / f"{rid}_a.bin", act.tobytes()), act.size),
+            (act.tobytes(), int(act.size)),
             (_w(self.io / f"{rid}_b.bin", handle.blob), len(handle.blob)),
-            (_w(self.io / f"{rid}_s.bin", ascale.astype(np.float32).tobytes()),
-             ascale.size * 4),
+            (a_bytes, len(a_bytes)),
         ]
         res = sess.invoke(rid, inputs, m * n * 4 + extra, out_file,
-                          mode=mode, M=m, N=n, K=k, timeout=300.0)
+                          mode=mode, M=m, N=n, K=k, timeout=300.0,
+                          inline_out=True)
         self.stats["invocations"] += 1
         if res.rpc_rc != 0:
             raise DeviceRunnerError(
                 f"device returned kernel status {res.rpc_rc} "
                 f"(mode={mode}, layout={handle.layout_name}, shape M{m} K{k} N{n})")
-        raw = out_file.read_bytes()
+        raw = res.inline_output if res.inline_output is not None \
+            else out_file.read_bytes()
         # copy: frombuffer is read-only and torch warns about undefined
         # behaviour on non-writable tensors
         vals = np.frombuffer(raw[: m * n * 4], dtype=np.float32).reshape(
