@@ -256,12 +256,32 @@ def quantize_activation_per_token(
 #
 # Both sums are accumulated over d ASCENDING in fp32. For a sequential sum of D
 # rounded products, the classic bound (Higham, *Accuracy and Stability of
-# Numerical Algorithms*) is |error| <= gamma_D * SUM |terms|, with
-# gamma_k = k*u / (1 - k*u) and u = 2**-24 for fp32. Adding the multiplications
-# by ascale and z_u8 and the final subtraction gives k = D + 3 roundings on each
-# chain, so
+# Numerical Algorithms*) is |error| <= gamma_k * SUM |terms|, with
+# gamma_k = k*u / (1 - k*u) and u = 2**-24 for fp32.
 #
-#     B = safety * gamma(D+3) * |ascale| * (S_partial + S_corr)
+# COUNT THE ROUNDINGS, do not guess at them. Per output element:
+#
+#   chain 1 (the kernel's own epilogue)
+#       D  multiplications  partial[d] * wscale[d]
+#       D  additions        acc += ...          (the first is exact; counted anyway)
+#       1  multiplication   acc * ascale
+#       -> 2D + 1
+#   chain 2 (the correction)
+#       D  multiplications  sumw[d] * wscale[d]
+#       D  additions        corr += ...
+#       2  multiplications  ascale * z_u8, then * corr
+#       -> 2D + 2
+#   final
+#       1  subtraction, covered by the ulp32 term below
+#
+# So k = 2D + 2 bounds BOTH chains. An earlier version of this file wrote
+# k = D + 3, which happens to coincide at D = 1 and is too small for every
+# larger D -- it counted the sum as D roundings rather than 2D. The held-out
+# numbers did not catch it, because a bound can be too small and still hold on
+# the data you happen to have; that is exactly why the count is written out
+# here rather than justified by results.
+#
+#     B = safety * gamma(2D+2) * |ascale| * (S_partial + S_corr)
 #         + safety * ulp32(reference)
 #     S_partial[m,n] = SUM_d |partial_u8[m,d,n] * wscale[d,n]|
 #     S_corr[m,n]    = |z_u8[m]| * SUM_d |sumw[d,n] * wscale[d,n]|
@@ -270,10 +290,11 @@ def quantize_activation_per_token(
 # bound can absorb.
 #
 # SAFETY was fixed at 2.0 on the DEVELOPMENT corpus (the original 24
-# combinations), where the worst observed |err|/B at safety=1 was 0.3717 -- so
-# the bound already held with 2.7x margin before any factor was applied. It was
-# then frozen, and only afterwards evaluated on a held-out corpus that took no
-# part in choosing it.
+# combinations), where the worst observed |err|/B at safety=1 was 0.3717 with
+# the (too small) k = D+3 -- so the bound already held with 2.7x margin before
+# any factor was applied, and correcting k to 2D+2 only loosens it. It was then
+# frozen, and only afterwards evaluated on a held-out corpus that took no part
+# in choosing it.
 
 FP32_U = 2.0**-24
 BOUND_SAFETY = 2.0
@@ -307,7 +328,7 @@ def error_bound(partial_u8: np.ndarray, wscale: np.ndarray, sumw: np.ndarray,
             f"{sumw.shape}")
     s_partial = np.abs(partial_u8 * wscale[None, :, :]).sum(axis=1)
     s_corr = np.abs(zp_u8)[:, None] * np.abs(sumw * wscale).sum(axis=0)[None, :]
-    g = _gamma(d + 3)
+    g = _gamma(2 * d + 2)
     ulp = np.abs(np.spacing(reference.astype(np.float32)).astype(np.float64))
     return safety * (g * np.abs(ascale)[:, None] * (s_partial + s_corr) + ulp)
 

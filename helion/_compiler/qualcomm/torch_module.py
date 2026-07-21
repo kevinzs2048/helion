@@ -264,3 +264,105 @@ def swap_layers(model: nn.Module, names: list[str], *,
         setattr(parent, parts[-1], new)
         swapped[name] = new.handle_id
     return swapped
+
+
+# ------------------------------------------------------------- torchao ----
+
+def from_torchao_intx_tensor(w_ao) -> tuple[torch.Tensor, torch.Tensor]:
+    """torchao ``IntxUnpackedToInt8Tensor`` -> ``(q [K, N] int8, scale [D, N])``.
+
+    THE SECOND orientation point, and it transposes where :func:`weight_kn` does
+    not: torchao quantizes an ``nn.Linear``, so its ``qdata`` is ``[N, K]`` and
+    its ``scale`` is ``[N, D]`` with ``block_size = (1, group)`` -- the group
+    runs along K, which is what this backend's per-(K-block, column) scale
+    section means. The packer wants ``[K, N]`` and ``[D, N]``, so both are
+    transposed here, once, with the geometry asserted rather than assumed.
+
+    torchao's weight zero point must be all zero: the blob format has no weight
+    zero point, so a non-zero one would be silently dropped.
+    """
+    qdata = w_ao.qdata
+    scale = w_ao.scale
+    zp = w_ao.zero_point
+    if qdata.dtype != torch.int8:
+        raise ModuleSwapError(f"torchao qdata must be int8, got {qdata.dtype}")
+    if qdata.ndim != 2 or scale.ndim != 2:
+        raise ModuleSwapError("torchao qdata/scale must both be 2D")
+    n, k = int(qdata.shape[0]), int(qdata.shape[1])
+    d = k // pf.K_BLOCK
+    block = tuple(w_ao.block_size)
+    if block != (1, pf.K_BLOCK):
+        raise ModuleSwapError(
+            f"torchao block_size is {block}; this backend needs "
+            f"(1, {pf.K_BLOCK}) -- a group that is not the K-block cannot be "
+            f"expressed by the blob's per-(K-block, column) scale section")
+    if tuple(scale.shape) != (n, d):
+        raise ModuleSwapError(
+            f"torchao scale is {tuple(scale.shape)}, expected ({n}, {d})")
+    if zp is not None and int(zp.abs().max()) != 0:
+        raise ModuleSwapError(
+            "torchao produced a non-zero WEIGHT zero point; the blob format has "
+            "no weight zero point and would silently drop it. Quantize the "
+            "weight with MappingType.SYMMETRIC")
+    q_kn = qdata.t().contiguous()                 # [N, K] -> [K, N]
+    s_dn = scale.t().contiguous().to(torch.float32)   # [N, D] -> [D, N]
+    if tuple(q_kn.shape) != (k, n) or tuple(s_dn.shape) != (d, n):
+        raise ModuleSwapError(
+            f"transpose produced {tuple(q_kn.shape)} / {tuple(s_dn.shape)}, "
+            f"expected ({k}, {n}) / ({d}, {n})")
+    return q_kn, s_dn
+
+
+def torchao_orientation_probes(w_ao, q_kn: torch.Tensor,
+                               s_dn: torch.Tensor) -> list[dict]:
+    """Head/middle/tail spot checks that the transpose did not swap (k, n).
+
+    Returns one record per probe so a caller can print them: a transpose bug is
+    invisible in aggregate error on a near-symmetric weight, and visible here.
+    """
+    k, n = q_kn.shape
+    d = s_dn.shape[0]
+    out = []
+    for label, (kk, nn_) in (("head", (0, 0)),
+                             ("mid", (k // 2 + 1, n // 2 + 3)),
+                             ("tail", (k - 1, n - 1))):
+        out.append({
+            "probe": label, "k": kk, "n": nn_,
+            "torchao_qdata[n,k]": int(w_ao.qdata[nn_, kk]),
+            "blob_q[k,n]": int(q_kn[kk, nn_]),
+            "q_match": int(w_ao.qdata[nn_, kk]) == int(q_kn[kk, nn_]),
+            "torchao_scale[n,d]": float(w_ao.scale[nn_, kk // pf.K_BLOCK]),
+            "blob_scale[d,n]": float(s_dn[kk // pf.K_BLOCK, nn_]),
+            "scale_match": float(w_ao.scale[nn_, kk // pf.K_BLOCK])
+            == float(s_dn[kk // pf.K_BLOCK, nn_]),
+        })
+    _ = d
+    return out
+
+
+def quantize_activation_torchao(x: torch.Tensor):
+    """Per-token int8 activation using **torchao's own** primitives.
+
+    Not a look-alike: this calls the same ``choose_qparams_affine`` /
+    ``quantize_affine`` that ``IntxUnpackedToInt8Tensor`` uses for its
+    ``INT8_ASYM_PER_TOKEN`` activation, so a comparison against a torchao
+    reference is not confounded by a different quantizer. torchao's convention
+    is ``x ~= scale * (q - zero_point)``, which is the bridge's convention too.
+    """
+    from torchao.quantization.quant_primitives import (
+        _DTYPE_TO_QVALUE_BOUNDS, MappingType, choose_qparams_affine,
+        quantize_affine)
+    from torchao.quantization.utils import _get_per_token_block_size
+
+    if x.ndim != 2:
+        raise ModuleSwapError(f"activation must be 2D [M, K], got {x.ndim}D")
+    qmin, qmax = _DTYPE_TO_QVALUE_BOUNDS[torch.int8]
+    block = _get_per_token_block_size(x)
+    scale, zp = choose_qparams_affine(
+        x, MappingType.ASYMMETRIC, block, target_dtype=torch.int8,
+        quant_min=qmin, quant_max=qmax, zero_point_dtype=torch.int8)
+    q = quantize_affine(x, block, scale, zp, output_dtype=torch.int8,
+                        quant_min=qmin, quant_max=qmax)
+    return (q.contiguous(),
+            scale.reshape(-1).to(torch.float32).contiguous(),
+            zp.reshape(-1).to(torch.int32).contiguous())

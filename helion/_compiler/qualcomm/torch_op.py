@@ -143,6 +143,42 @@ class _Registry:
 
 REGISTRY = _Registry()
 
+# One device runner per process, created lazily and REUSED.
+#
+# Without this every op call would construct its own HexagonDeviceRunner, which
+# rebuilds the kernel and opens a new resident session each time -- and would
+# also make the M6 resident-weight cache meaningless, since a fresh session
+# starts with an empty device cache by design. The evidence would then report a
+# weight upload on every call and be right to.
+_DEVICE_RUNNER = None
+_DEVICE_RUNNER_LOCK = threading.Lock()
+
+
+def device_runner():
+    """The shared runner. Only built when a device call actually happens."""
+    global _DEVICE_RUNNER
+    with _DEVICE_RUNNER_LOCK:
+        if _DEVICE_RUNNER is None:
+            from .device_runner import HexagonDeviceRunner
+
+            _DEVICE_RUNNER = HexagonDeviceRunner()
+        return _DEVICE_RUNNER
+
+
+def set_device_runner(runner) -> None:
+    """Inject a runner (tests, or a caller that owns the session lifetime)."""
+    global _DEVICE_RUNNER
+    with _DEVICE_RUNNER_LOCK:
+        _DEVICE_RUNNER = runner
+
+
+def close_device_runner() -> None:
+    global _DEVICE_RUNNER
+    with _DEVICE_RUNNER_LOCK:
+        if _DEVICE_RUNNER is not None:
+            _DEVICE_RUNNER.close()
+            _DEVICE_RUNNER = None
+
 
 def _check_operands(x_q: torch.Tensor, x_scale: torch.Tensor,
                     x_zero_point: torch.Tensor) -> None:
@@ -223,8 +259,11 @@ def quantized_linear(
             f"since registration -- its content no longer matches its hash")
 
     u8, zp_u8 = ab.to_uint8(x_q, x_zero_point)
+    kw = {}
+    if execution == "device":
+        kw["_device_runner"] = device_runner()
     raw = api.hexagon_quantized_matmul(
-        u8, x_scale, handle, execution=execution, path=path)
+        u8, x_scale, handle, execution=execution, path=path, **kw)
     out = ab.apply_correction(raw, x_scale, zp_u8, entry.correction)
 
     # Route evidence, taken FROM the run -- never inferred from timing or from
