@@ -1,10 +1,11 @@
-"""M6-T1: the inline transport's host-side guards, provable without a board.
+"""M6 transport (T1 inline I/O, T2 resident weight): guards provable off-board.
 
-The board driver (``test/qualcomm_t1_board.py``) proves the transport works on
-QCS8550 Hexagon v73 DSP/HVX. This file proves the things that must hold whether
-or not a board is attached -- chiefly that a length disagreement is refused
-rather than silently truncated, since a short decode does not crash, it produces
-wrong numbers.
+The board drivers (``test/qualcomm_t1_board.py``, ``test/qualcomm_t2_board.py``)
+prove the transport works on QCS8550 Hexagon v73 DSP/HVX. This file proves what
+must hold whether or not a board is attached -- chiefly that a length or content
+disagreement is refused rather than absorbed, since a short decode does not
+crash, it produces wrong numbers, and a mislabelled blob that becomes resident
+produces them on every later call.
 """
 
 from __future__ import annotations
@@ -31,6 +32,26 @@ class TestProtocolVersionIsLockstep(unittest.TestCase):
     def test_inline_transport_forced_a_version_bump(self):
         """v1 hosts push files a v2 runner never reads -- so v2 is the floor."""
         self.assertGreaterEqual(hr.RUNNER_PROTOCOL_VERSION, 2)
+
+    def test_host_and_runner_agree_on_the_reply_limit(self):
+        """The reply ceiling must be declared, not left to the stdout buffer."""
+        m = re.search(r"#define\s+HELION_MAX_REPLY_BYTES\s+\(([^)]*)\)",
+                      RUNNER_CPP.read_text())
+        self.assertIsNotNone(m)
+        self.assertEqual(eval(m.group(1)), hr.MAX_REPLY_BYTES)  # noqa: S307
+
+    def test_every_reply_ends_in_a_CHECKED_flush(self):
+        """Buffering is an optimisation; it must not become a premise.
+
+        A reply left in the 1 MB stdout buffer would hang the host forever, so a
+        failed flush has to kill the runner instead.
+        """
+        src = RUNNER_CPP.read_text()
+        self.assertEqual(src.count("std::fflush(stdout);"), 0,
+                         "a raw unchecked flush ends some reply")
+        body = src.split("void emit_done()", 1)[1].split("\n}", 1)[0]
+        self.assertIn("!= 0", body)
+        self.assertIn("exit(", body)
 
     def test_host_and_runner_agree_on_the_inline_limit(self):
         m = re.search(r"#define\s+HELION_MAX_INLINE_BYTES\s+\(([^)]*)\)",
@@ -125,6 +146,76 @@ class TestPerCallDirectoryCreationIsGone(unittest.TestCase):
                          if not ln.lstrip().startswith("#"))
         self.assertNotIn("mkdir", code)
         self.assertIn("mkdir", body, "the removal should stay explained")
+
+
+class TestRunnerLinksTheKernelsValidator(unittest.TestCase):
+    """The runner now rejects blobs, so it must reject exactly what the DSP does.
+
+    Two implementations of "is this blob valid" would drift, and the drift is
+    invisible in the worst direction: the runner accepts an upload the kernel
+    will later refuse, so the failure surfaces at whichever call happens to use
+    the resident weight rather than at the upload that should have failed.
+    """
+
+    def test_validator_source_is_shared_not_copied(self):
+        from helion._compiler.qualcomm import pack_format as pf
+
+        # one source string, compiled into both -- no second C file to drift
+        self.assertIn("int hpk_check(", pf.BLOB_CHECK_C)
+        d = Path(hr.__file__).parent
+        copies = [p for p in d.glob("*.c") if "hpk_check(" in p.read_text()]
+        self.assertEqual(copies, [], f"a second validator copy exists: {copies}")
+
+    def test_validator_digest_is_in_the_runner_manifest(self):
+        """A validator edit must invalidate the runner binary like any source."""
+        src = Path(hr.__file__).read_text()
+        fp = src.split("def runner_fingerprint(", 1)[1].split("\ndef ", 1)[0]
+        self.assertIn("blob_validator_sha256", fp)
+        self.assertIn("BLOB_CHECK_C", fp)
+
+    def test_the_digest_actually_tracks_the_source(self):
+        from helion._compiler.qualcomm import pack_format as pf
+        from helion._compiler.qualcomm.device.hexagon_cross import _sha256_text
+
+        before = _sha256_text(pf.BLOB_CHECK_C)
+        after = _sha256_text(pf.BLOB_CHECK_C + "\n/* edit */\n")
+        self.assertNotEqual(before, after)
+
+    def test_runner_compiles_the_validator_into_the_binary(self):
+        src = Path(hr.__file__).read_text()
+        body = src.split("def build_runner(", 1)[1]
+        self.assertIn("hpk_check.c", body)
+        self.assertIn("BLOB_CHECK_C", body)
+
+
+class TestProtocolV3ResidentWeight(unittest.TestCase):
+    def test_resident_weight_forced_a_second_version_bump(self):
+        self.assertGreaterEqual(hr.RUNNER_PROTOCOL_VERSION, 3)
+
+    def test_runner_derives_the_cache_key_from_the_bytes_not_the_host_id(self):
+        """A host that mislabels a blob must miss, not run the wrong weight."""
+        src = RUNNER_CPP.read_text()
+        put = src.split('if (op == "weight_put")', 1)[1].split('if (op != "invoke")', 1)[0]
+        self.assertIn("sha256_hex(mem", put)          # recomputed on arrival
+        self.assertIn("HPK_W_LAYOUT_ID", put)         # layout read from the blob
+        self.assertIn("HPK_W_FORMAT_VERSION", put)    # version read from the blob
+        self.assertIn("hpk_check(", put)              # the kernel's own validator
+
+    def test_a_rejected_upload_leaves_nothing_resident(self):
+        src = RUNNER_CPP.read_text()
+        put = src.split('if (op == "weight_put")', 1)[1].split('if (op != "invoke")', 1)[0]
+        reject = put.split("if (reject) {", 1)[1].split("continue;", 1)[0]
+        self.assertIn("slot_release()", reject)
+        self.assertIn("rpc_free(mem)", reject)
+
+    def test_the_slot_buffer_is_not_freed_after_an_invoke(self):
+        """Freeing a cached buffer per call is how a cache becomes a UAF."""
+        src = RUNNER_CPP.read_text()
+        self.assertIn("if (!from_slot[i]) rpc_free(in[i].mem);", src)
+
+    def test_resources_are_released_on_close_and_on_eof(self):
+        src = RUNNER_CPP.read_text()
+        self.assertEqual(src.count("slot_release();"), 5)
 
 
 if __name__ == "__main__":

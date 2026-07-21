@@ -23,6 +23,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -33,6 +34,11 @@
 
 #include "helion_hexagon.h"
 #include "helion_hexagon_abi.h"
+/* C linkage: the validator is compiled as C (it is the same source the DSP
+ * kernel compiles) and this translation unit is C++ */
+extern "C" {
+#include "helion_pack_format.h"
+}
 #include "rpcmem.h"
 
 namespace {
@@ -60,6 +66,42 @@ std::string opt(int argc, char **argv, const char *key, bool required,
     return dflt;
 }
 
+/* Read one newline-terminated line straight from fd 0.
+ *
+ * This replaced `std::getline(std::cin, ...)` while hunting a 50 ms stall, on a
+ * theory about cin's buffering that turned out to be WRONG -- swapping it
+ * changed nothing, and the real cost was stdout's 4 KB buffer on the reply side
+ * (see main()). It is kept because the framing is now explicit -- bytes
+ * accumulate until a newline and a short read is an ordinary event rather than
+ * end of input -- not because it made anything faster. Recorded that way so the
+ * next person does not read a performance claim into it.
+ *
+ * Returns false only on real EOF, which is how the host learns the runner died.
+ */
+bool read_line_fd(std::string *out) {
+    static std::string buf;
+    static size_t pos = 0;
+    out->clear();
+    for (;;) {
+        const size_t nl = buf.find('\n', pos);
+        if (nl != std::string::npos) {
+            out->assign(buf, pos, nl - pos);
+            pos = nl + 1;
+            if (pos > (1u << 20)) { buf.erase(0, pos); pos = 0; }
+            return true;
+        }
+        if (pos > 0) { buf.erase(0, pos); pos = 0; }
+        char chunk[1 << 16];
+        const ssize_t got = ::read(0, chunk, sizeof(chunk));
+        if (got < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (got == 0) return !buf.empty() ? (out->swap(buf), true) : false;
+        buf.append(chunk, (size_t)got);
+    }
+}
+
 /* Monotonic microseconds. CLOCK_MONOTONIC, so a wall-clock step cannot make a
  * measured interval negative or absurd. */
 long long now_us() {
@@ -77,13 +119,29 @@ long long now_us() {
  * files. That changes the transport semantics, not just the field list, so it
  * is a version bump rather than an optional v1 field -- a v1 host talking to a
  * v2 runner would silently get files it never reads. */
-#define HELION_RUNNER_PROTOCOL_VERSION 2
+/* v3 adds the RESIDENT WEIGHT: `weight_put`/`weight_drop`, and an invoke that
+ * names an already-uploaded blob by a DEVICE-computed id instead of carrying
+ * its bytes. That is a cache-lifecycle contract, not an extra field -- a v2
+ * host would send blob bytes every call and never drop anything -- so it is a
+ * version bump with an exact-match handshake and no negotiated downgrade. */
+#define HELION_RUNNER_PROTOCOL_VERSION 3
 
 /* Inline payloads are bounded: the JSON line is read into memory, so an
- * unbounded field is a denial of service and a silent truncation risk. The
- * packed weight blob deliberately does NOT travel this way (it is megabytes;
- * T2 makes it resident instead). */
+ * unbounded field is a denial of service and a silent truncation risk.
+ *
+ * The packed weight blob travels this way too (T2) but ONCE per handle, via
+ * `weight_put`, after which it stays resident in rpcmem and each invoke names it
+ * by cache id. The bound is what stops a large-N weight from being uploaded at
+ * all rather than being uploaded and then failing somewhere less obvious. */
 #define HELION_MAX_INLINE_BYTES (4 * 1024 * 1024)
+
+/* Largest reply line the runner will emit, base64 and JSON included. Declared
+ * rather than discovered: without it the ceiling would be whatever the stdout
+ * buffer happens to be, which is exactly the "works at this shape, hangs at a
+ * bigger one" failure. An output that would exceed it is refused BEFORE the
+ * kernel runs. 4 MB of payload encodes to ~5.6 MB, so 8 MB leaves headroom for
+ * the JSON around it. */
+#define HELION_MAX_REPLY_BYTES (8 * 1024 * 1024)
 
 /* Guard suffix after EVERY rpcmem allocation. A kernel that writes one element
  * past its declared output does not crash -- it quietly corrupts whatever the
@@ -265,14 +323,156 @@ long g_rpcmem_allocs = 0, g_rpcmem_frees = 0;
 long g_domain_opens = 0, g_domain_closes = 0;
 long g_invoke_ok = 0, g_invoke_fail = 0;
 
+long long g_alloc_us = 0, g_free_us = 0;   /* per-request, reset each invoke */
+
 unsigned char *rpc_alloc(int bytes) {
+    const long long t0 = now_us();
     void *p = rpcmem_alloc(25, 1, bytes);
+    g_alloc_us += now_us() - t0;
     if (p) ++g_rpcmem_allocs;
     return static_cast<unsigned char *>(p);
 }
 
 void rpc_free(unsigned char *p) {
-    if (p) { rpcmem_free(p); ++g_rpcmem_frees; }
+    if (!p) return;
+    const long long t0 = now_us();
+    rpcmem_free(p);
+    g_free_us += now_us() - t0;
+    ++g_rpcmem_frees;
+}
+
+/* ---- SHA-256 -------------------------------------------------------------
+ *
+ * The host declares a digest for the weight blob it uploads and the device
+ * recomputes it over the bytes it actually received. Comparing lengths is not
+ * enough: the failure this catches is a blob that arrives the right size and
+ * the wrong content, which afterwards looks like a numerical bug rather than a
+ * transport one. It is computed here, on the received buffer, and never taken
+ * on trust from the request.
+ */
+struct Sha256 {
+    unsigned int s[8] = {0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+                         0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u};
+    unsigned long long len = 0;
+    unsigned char buf[64] = {0};
+    size_t have = 0;
+
+    static unsigned int ror(unsigned int x, int n) {
+        return (x >> n) | (x << (32 - n));
+    }
+    void block(const unsigned char *p) {
+        static const unsigned int k[64] = {
+            0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,0x59f111f1u,
+            0x923f82a4u,0xab1c5ed5u,0xd807aa98u,0x12835b01u,0x243185beu,0x550c7dc3u,
+            0x72be5d74u,0x80deb1feu,0x9bdc06a7u,0xc19bf174u,0xe49b69c1u,0xefbe4786u,
+            0x0fc19dc6u,0x240ca1ccu,0x2de92c6fu,0x4a7484aau,0x5cb0a9dcu,0x76f988dau,
+            0x983e5152u,0xa831c66du,0xb00327c8u,0xbf597fc7u,0xc6e00bf3u,0xd5a79147u,
+            0x06ca6351u,0x14292967u,0x27b70a85u,0x2e1b2138u,0x4d2c6dfcu,0x53380d13u,
+            0x650a7354u,0x766a0abbu,0x81c2c92eu,0x92722c85u,0xa2bfe8a1u,0xa81a664bu,
+            0xc24b8b70u,0xc76c51a3u,0xd192e819u,0xd6990624u,0xf40e3585u,0x106aa070u,
+            0x19a4c116u,0x1e376c08u,0x2748774cu,0x34b0bcb5u,0x391c0cb3u,0x4ed8aa4au,
+            0x5b9cca4fu,0x682e6ff3u,0x748f82eeu,0x78a5636fu,0x84c87814u,0x8cc70208u,
+            0x90befffau,0xa4506cebu,0xbef9a3f7u,0xc67178f2u};
+        unsigned int w[64];
+        for (int i = 0; i < 16; ++i) {
+            w[i] = ((unsigned int)p[4 * i] << 24) | ((unsigned int)p[4 * i + 1] << 16) |
+                   ((unsigned int)p[4 * i + 2] << 8) | (unsigned int)p[4 * i + 3];
+        }
+        for (int i = 16; i < 64; ++i) {
+            const unsigned int a = ror(w[i - 15], 7) ^ ror(w[i - 15], 18) ^ (w[i - 15] >> 3);
+            const unsigned int b = ror(w[i - 2], 17) ^ ror(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16] + a + w[i - 7] + b;
+        }
+        unsigned int a = s[0], b = s[1], c = s[2], d = s[3];
+        unsigned int e = s[4], f = s[5], g = s[6], h = s[7];
+        for (int i = 0; i < 64; ++i) {
+            const unsigned int t1 = h + (ror(e, 6) ^ ror(e, 11) ^ ror(e, 25)) +
+                                    ((e & f) ^ (~e & g)) + k[i] + w[i];
+            const unsigned int t2 = (ror(a, 2) ^ ror(a, 13) ^ ror(a, 22)) +
+                                    ((a & b) ^ (a & c) ^ (b & c));
+            h = g; g = f; f = e; e = d + t1;
+            d = c; c = b; b = a; a = t1 + t2;
+        }
+        s[0] += a; s[1] += b; s[2] += c; s[3] += d;
+        s[4] += e; s[5] += f; s[6] += g; s[7] += h;
+    }
+    void update(const unsigned char *p, size_t n) {
+        len += (unsigned long long)n * 8ull;
+        while (n) {
+            const size_t take = (64 - have) < n ? (64 - have) : n;
+            std::memcpy(buf + have, p, take);
+            have += take; p += take; n -= take;
+            if (have == 64) { block(buf); have = 0; }
+        }
+    }
+    /* padding bytes are NOT message bytes, so they go in without touching len */
+    void raw(unsigned char c) {
+        buf[have++] = c;
+        if (have == 64) { block(buf); have = 0; }
+    }
+    std::string hex() {
+        const unsigned long long bits = len;
+        raw(0x80);
+        while (have != 56) raw(0);
+        for (int i = 0; i < 8; ++i) raw((unsigned char)(bits >> (56 - 8 * i)));
+        char out[65];
+        for (int i = 0; i < 8; ++i) {
+            std::snprintf(out + 8 * i, 9, "%08x", s[i]);
+        }
+        return std::string(out, 64);
+    }
+};
+
+std::string sha256_hex(const unsigned char *p, size_t n) {
+    Sha256 h;
+    h.update(p, n);
+    return h.hex();
+}
+
+/* ---- resident weight slot (T2) -------------------------------------------
+ *
+ * The packed weight is the only megabyte-scale input and it does not change
+ * between calls that share a handle, so it is uploaded once and kept in
+ * rpcmem for the life of the session.
+ *
+ * What is cached is the HOST rpcmem buffer, deliberately and only that. No
+ * address the DSP hands back is retained: the buffer is passed to every invoke
+ * exactly as before, so FastRPC re-establishes the mapping each call. Caching a
+ * DSP-side address would be caching something whose lifetime this process does
+ * not control.
+ *
+ * ONE slot, not a map. A second handle evicts the first and says so, so the
+ * memory ceiling is a blob rather than a workload, and an alternating workload
+ * shows up as a miss rate instead of as growth.
+ */
+struct WeightSlot {
+    /* `key` is derived on THIS side from the received bytes and the validated
+     * header: sha256-bytes-layout-formatversion. `host_id` is what the host
+     * calls the same thing, kept for diagnostics only -- it never decides
+     * whether a lookup hits. */
+    std::string key;
+    std::string host_id;
+    std::string sha;
+    unsigned char *mem = nullptr;
+    int bytes = 0;
+    int layout = 0, fmtver = 0, K = 0, N = 0;
+    bool valid = false;
+};
+WeightSlot g_slot;
+long g_slot_puts = 0, g_slot_evictions = 0, g_slot_hits = 0, g_slot_rejects = 0;
+
+void slot_release() {
+    if (g_slot.mem) {
+        rpc_free(g_slot.mem);
+        g_slot.mem = nullptr;
+    }
+    g_slot.valid = false;
+    g_slot.key.clear();
+    g_slot.host_id.clear();
+    g_slot.sha.clear();
+    g_slot.bytes = 0;
+    g_slot.layout = 0;
+    g_slot.fmtver = 0;
 }
 
 /* Open FDs, read from /proc/self/fd. A resident session that leaks a handle
@@ -320,6 +520,22 @@ bool json_num(const std::string &line, const char *key, long long *out) {
     if (b == st) return false;
     *out = std::atoll(line.substr(st, b - st).c_str());
     return true;
+}
+
+/* Finish a reply: flush, and CHECK the flush.
+ *
+ * The 1 MB stdout buffer added in main() is a performance change only. If
+ * correctness depended on it -- if a reply could sit in the buffer and the host
+ * wait forever -- then the buffer size would silently become part of the
+ * protocol, and the first output larger than it would hang instead of fail. So
+ * every complete reply ends here, and a flush that does not succeed kills the
+ * runner rather than leaving the host blocked on a line that will never come. */
+void emit_done() {
+    if (std::fflush(stdout) != 0) {
+        std::fprintf(stderr, "runner[protocol]: fflush failed, errno=%d\n", errno);
+        std::fflush(stderr);
+        std::exit(4);
+    }
 }
 
 [[noreturn]] void protocol_abort(const std::string &why) {
@@ -404,7 +620,7 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
         HELION_HEXAGON_ABI_VERSION, HELION_RUNNER_PROTOCOL_VERSION,
         build_id.c_str(), session_id.c_str(), (int)getpid(), CANARY_BYTES,
         fd_count());
-    std::fflush(stdout);
+    emit_done();
 
     remote_rpc_control_unsigned_module um;
     um.domain = CDSP_DOMAIN_ID;
@@ -419,7 +635,15 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
 
     long long last_request = 0;
     std::string line;
-    while (std::getline(std::cin, line)) {
+    /* Timing probe: the host can see only the total round trip, so the runner
+     * reports how much of it was spent waiting for the request line to arrive
+     * and how much writing the reply. Without this the remaining wall clock can
+     * only be attributed by subtraction, which is how the last two hypotheses
+     * (PTY, cin buffering) both looked plausible and were both wrong. */
+    long long t_reply_done = now_us();
+    long long read_wait_us = 0, reply_write_us = 0;
+    while (read_line_fd(&line)) {
+        read_wait_us = now_us() - t_reply_done;
         if (line.empty()) continue;
         std::string op, sid;
         long long rid = 0;
@@ -435,17 +659,154 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
         last_request = rid;
 
         if (op == "close") {
+            slot_release();  /* rpcmem is freed on the way out, not left to exit */
             helion_hexagon_close(h);
             ++g_domain_closes;
             std::printf(
                 "{\"op\":\"close\",\"session_id\":\"%s\",\"request_id\":%lld,"
                 "\"status\":\"closed\",\"fd_count\":%d,\"rpcmem_alloc\":%ld,"
                 "\"rpcmem_free\":%ld,\"domain_open\":%ld,\"domain_close\":%ld,"
-                "\"invoke_ok\":%ld,\"invoke_fail\":%ld}\n",
+                "\"invoke_ok\":%ld,\"invoke_fail\":%ld,\"slot_puts\":%ld,"
+                "\"slot_hits\":%ld,\"slot_evictions\":%ld,\"slot_rejects\":%ld}\n",
                 session_id.c_str(), rid, fd_count(), g_rpcmem_allocs, g_rpcmem_frees,
-                g_domain_opens, g_domain_closes, g_invoke_ok, g_invoke_fail);
-            std::fflush(stdout);
+                g_domain_opens, g_domain_closes, g_invoke_ok, g_invoke_fail,
+                g_slot_puts, g_slot_hits, g_slot_evictions, g_slot_rejects);
+            emit_done();
             return 0;
+        }
+        if (op == "weight_drop") {
+            const int had = g_slot.valid ? 1 : 0;
+            if (had) ++g_slot_evictions;
+            slot_release();
+            std::printf(
+                "{\"op\":\"weight_drop\",\"session_id\":\"%s\",\"request_id\":%lld,"
+                "\"dropped\":%d,\"slot_evictions\":%ld,\"rpcmem_alloc\":%ld,"
+                "\"rpcmem_free\":%ld,\"fd_count\":%d,\"read_wait_us\":%lld,"
+                "\"line_bytes\":%zu}\n",
+                session_id.c_str(), rid, had, g_slot_evictions, g_rpcmem_allocs,
+                g_rpcmem_frees, fd_count(), read_wait_us, line.size());
+            emit_done();
+            t_reply_done = now_us();  /* every reply stamps it, not just invoke:
+                                       * a probe that skips ops reports the gap
+                                       * since some earlier request instead */
+            continue;
+        }
+        if (op == "weight_put") {
+            /* Upload-and-verify.
+             *
+             * Two classes of failure, deliberately not merged:
+             *
+             *  * TRANSPORT corruption -- a field missing, a length out of
+             *    range, base64 that does not decode to the declared count --
+             *    aborts. The stream itself is untrustworthy after that, and
+             *    answering a request parsed out of a corrupt line is worse than
+             *    dying.
+             *  * CONTENT rejection -- digest mismatch, or a blob the validator
+             *    refuses -- replies `stored:0` and keeps the session alive, but
+             *    LEAVES NOTHING RESIDENT. Both are fail-loud; only the second
+             *    is survivable, and it has to be, or "the id you just failed to
+             *    upload cannot be run" would be vacuously true because the
+             *    session was dead anyway.
+             *
+             * The slot is dropped on rejection rather than left holding its
+             * previous occupant, so "after a failed upload nothing is resident"
+             * is a structural property instead of a convention.
+             */
+            std::string hostid, sha_want, b64;
+            long long wb = 0, layout = 0, wK = 0, wN = 0;
+            if (!json_str(line, "host_id", &hostid) ||
+                !json_str(line, "sha256", &sha_want) ||
+                !json_str(line, "w_b64", &b64) ||
+                !json_num(line, "w_bytes", &wb) ||
+                !json_num(line, "layout", &layout) ||
+                !json_num(line, "w_K", &wK) || !json_num(line, "w_N", &wN)) {
+                protocol_abort("weight_put missing host_id/sha256/w_b64/w_bytes/layout/w_K/w_N");
+            }
+            if (wb <= 0 || wb > HELION_MAX_INLINE_BYTES) {
+                protocol_abort("weight_put: length out of range: " + std::to_string(wb));
+            }
+            unsigned char *mem = rpc_alloc(alloc_size((int)wb));
+            if (!mem) protocol_abort("weight_put: rpcmem_alloc failed");
+            fill_canary(mem, (int)wb);
+            const long got = b64_decode(b64, mem, (int)wb);
+            if (got != (long)wb) {
+                rpc_free(mem);
+                protocol_abort("weight_put: base64 decoded " + std::to_string(got) +
+                               " bytes, declared " + std::to_string(wb));
+            }
+            const char *reject = nullptr;
+            int reject_status = 0;
+            /* recomputed HERE, over the bytes that actually arrived. The host's
+             * handle id is an identity claim; it is not evidence about bytes. */
+            const std::string sha_got = sha256_hex(mem, (size_t)wb);
+            if (sha_got != sha_want) {
+                reject = "sha256 mismatch";
+            } else {
+                /* The SAME validator the kernel uses, not a summary of it: a
+                 * blob the kernel would reject must never become resident, or
+                 * the rejection moves to whichever call happens to use it. */
+                hpk_map mp;
+                reject_status = hpk_check(mem, (int)wb, (int)wK, (int)wN,
+                                          (unsigned int)layout, &mp);
+                if (reject_status != 0) reject = "validator";
+            }
+            if (reject) {
+                rpc_free(mem);
+                const int had = g_slot.valid ? 1 : 0;
+                if (had) ++g_slot_evictions;
+                slot_release();
+                ++g_slot_rejects;
+                std::printf(
+                    "{\"op\":\"weight_put\",\"session_id\":\"%s\",\"request_id\":%lld,"
+                    "\"stored\":0,\"reject\":\"%s\",\"status\":%d,"
+                    "\"sha256\":\"%s\",\"evicted\":%d,\"slot_rejects\":%ld,"
+                    "\"slot_evictions\":%ld,\"rpcmem_alloc\":%ld,\"rpcmem_free\":%ld,"
+                    "\"fd_count\":%d}\n",
+                    session_id.c_str(), rid, reject, reject_status,
+                    sha_got.c_str(), had, g_slot_rejects, g_slot_evictions,
+                    g_rpcmem_allocs, g_rpcmem_frees, fd_count());
+                emit_done();
+                t_reply_done = now_us();
+                continue;
+            }
+            /* The DEVICE key is derived from the bytes and from the header the
+             * validator just accepted -- never from the host's handle id. A
+             * host that mislabels a blob gets a key it did not predict and its
+             * next invoke fails, instead of running the wrong weight. */
+            const unsigned int *hw = (const unsigned int *)(const void *)mem;
+            const int blob_layout = (int)hw[HPK_W_LAYOUT_ID];
+            const int blob_fmtver = (int)hw[HPK_W_FORMAT_VERSION];
+            char keybuf[160];
+            std::snprintf(keybuf, sizeof(keybuf), "%s-%lld-%d-%d",
+                          sha_got.c_str(), wb, blob_layout, blob_fmtver);
+            const int evicted = g_slot.valid ? 1 : 0;
+            if (evicted) ++g_slot_evictions;
+            slot_release();
+            g_slot.key = keybuf;
+            g_slot.host_id = hostid;
+            g_slot.sha = sha_got;
+            g_slot.mem = mem;
+            g_slot.bytes = (int)wb;
+            g_slot.layout = blob_layout;
+            g_slot.fmtver = blob_fmtver;
+            g_slot.K = (int)wK;
+            g_slot.N = (int)wN;
+            g_slot.valid = true;
+            ++g_slot_puts;
+            std::printf(
+                "{\"op\":\"weight_put\",\"session_id\":\"%s\",\"request_id\":%lld,"
+                "\"stored\":1,\"device_weight_id\":\"%s\",\"host_id\":\"%s\","
+                "\"sha256\":\"%s\",\"bytes\":%d,\"layout\":%d,\"format_version\":%d,"
+                "\"evicted\":%d,\"slot_puts\":%ld,\"slot_evictions\":%ld,"
+                "\"rpcmem_alloc\":%ld,\"rpcmem_free\":%ld,\"fd_count\":%d}\n",
+                session_id.c_str(), rid, keybuf, hostid.c_str(), sha_got.c_str(),
+                (int)wb, blob_layout, blob_fmtver, evicted, g_slot_puts,
+                g_slot_evictions, g_rpcmem_allocs, g_rpcmem_frees, fd_count());
+            emit_done();
+            t_reply_done = now_us();  /* every reply stamps it, not just invoke:
+                                       * a probe that skips ops reports the gap
+                                       * since some earlier request instead */
+            continue;
         }
         if (op != "invoke") protocol_abort("unknown op: " + op);
 
@@ -464,10 +825,14 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
         long long abiv = HELION_HEXAGON_ABI_VERSION;
         json_num(line, "abi", &abiv);
 
+        g_alloc_us = 0;
+        g_free_us = 0;
         BufArg in[3];
+        bool from_slot[3] = {false, false, false};
+        int slot_hit = 0;
         for (int i = 0; i < 3; ++i) {
             const std::string tag = "in" + std::to_string(i);
-            std::string p, b64;
+            std::string p, b64, want_cid;
             long long nb = 0;
             json_num(line, (tag + "_bytes").c_str(), &nb);
             in[i].bytes = (int)nb;
@@ -475,10 +840,37 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
              * ambiguous about which is authoritative, so it is refused. */
             const bool has_b64 = json_str(line, (tag + "_b64").c_str(), &b64);
             const bool has_path = json_str(line, tag.c_str(), &p);
-            if (has_b64 && has_path) {
+            const bool has_cache = json_str(line, (tag + "_cache").c_str(), &want_cid);
+            if ((int)has_b64 + (int)has_path + (int)has_cache > 1) {
                 protocol_abort(tag + ": both inline and path given");
             }
-            if (has_b64) {
+            if (has_cache) {
+                /* A cache reference names bytes the host is NOT sending, so
+                 * every disagreement is fatal rather than a reason to fall back
+                 * and re-upload: silently re-uploading would turn a cache-key
+                 * bug into a slow but passing test, which is exactly the bug
+                 * this cache could introduce. */
+                if (!g_slot.valid) {
+                    protocol_abort(tag + ": cache miss, no resident weight (want " +
+                                   want_cid + ")");
+                }
+                if (g_slot.key != want_cid) {
+                    protocol_abort(tag + ": cache id mismatch, resident " +
+                                   g_slot.key + " != requested " + want_cid);
+                }
+                if (g_slot.bytes != in[i].bytes) {
+                    protocol_abort(tag + ": cache length mismatch, resident " +
+                                   std::to_string(g_slot.bytes) + " != declared " +
+                                   std::to_string(in[i].bytes));
+                }
+                if (!canary_intact(g_slot.mem, g_slot.bytes)) {
+                    protocol_abort(tag + ": resident weight canary broken");
+                }
+                in[i].mem = g_slot.mem;
+                from_slot[i] = true;
+                slot_hit = 1;
+                ++g_slot_hits;
+            } else if (has_b64) {
                 load_input_inline(in[i], b64, tag.c_str());
             } else {
                 if (has_path) in[i].path = p;
@@ -487,6 +879,18 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
         }
         long long inline_out = 0;
         json_num(line, "out0_inline", &inline_out);
+        if (inline_out) {
+            /* checked here, before any work: the encoded reply is 4/3 of the
+             * payload plus the JSON around it. Refusing up front means an
+             * oversized shape is a clear error rather than a kernel run whose
+             * result cannot be delivered. */
+            const long long enc = (ob + 2) / 3 * 4 + 1024;
+            if (enc > HELION_MAX_REPLY_BYTES) {
+                protocol_abort("out0 would encode to " + std::to_string(enc) +
+                               " bytes, over the reply limit " +
+                               std::to_string((long long)HELION_MAX_REPLY_BYTES));
+            }
+        }
         BufArg out;
         out.path = outp;
         out.bytes = (int)ob;
@@ -521,20 +925,35 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
         } else {
             write_output_res(out);
         }
-        for (int i = 0; i < 3; ++i) rpc_free(in[i].mem);
+        /* the slot buffer outlives the call -- freeing it here is what would
+         * turn a cache into a use-after-free */
+        for (int i = 0; i < 3; ++i) {
+            if (!from_slot[i]) rpc_free(in[i].mem);
+        }
         rpc_free(out.mem);
 
         std::printf(
             "{\"op\":\"invoke\",\"session_id\":\"%s\",\"request_id\":%lld,"
             "\"run_id\":\"%s\",\"rpc_rc\":%d,\"output_bytes\":%d,"
             "\"invoke_us\":%lld,\"canary_ok\":%d,\"mode\":%d,"
-            "\"fd_count\":%d,\"out0_b64\":\"%s\"}\n",
+            "\"fd_count\":%d,\"device_weight_cache_hit\":%d,\"slot_hits\":%ld,"
+            "\"rpcmem_alloc\":%ld,\"rpcmem_free\":%ld,\"read_wait_us\":%lld,"
+            "\"prev_reply_write_us\":%lld,\"rpcmem_alloc_us\":%lld,"
+            "\"rpcmem_free_us\":%lld,\"out0_b64\":\"%s\"}\n",
             session_id.c_str(), rid, runid.c_str(), rc, out.bytes, invoke_us,
-            canary_ok, (int)mode, fd_count(), out_b64.c_str());
-        std::fflush(stdout);
+            canary_ok, (int)mode, fd_count(), slot_hit, g_slot_hits,
+            g_rpcmem_allocs, g_rpcmem_frees, read_wait_us, reply_write_us,
+            g_alloc_us, g_free_us, out_b64.c_str());
+        {
+            const long long t_w0 = now_us();
+            emit_done();
+            reply_write_us = now_us() - t_w0;
+            t_reply_done = now_us();
+        }
     }
-    /* EOF without an explicit close: the host loses the session. Close the
-     * domain so the handle is not leaked on the way out. */
+    /* EOF without an explicit close: the host loses the session. Release the
+     * resident weight and close the domain so neither is leaked on the way out. */
+    slot_release();
     helion_hexagon_close(h);
     ++g_domain_closes;
     return 0;
@@ -543,6 +962,35 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
 }  // namespace
 
 int main(int argc, char **argv) {
+    /* Unsynchronise cin from C stdio and give it a large buffer.
+     *
+     * Measured on the board: a 22 KB request took ~52 ms to read while the same
+     * 22 KB through `adb shell -T cat` took ~4.9 ms and a near-empty request to
+     * this same runner took ~4.1 ms. Synchronised cin refills from the socket in
+     * small pieces, and on an adb-forwarded socket each refill is a round trip,
+     * so the cost was one stall per KB rather than one per request.
+     *
+     * Input goes through cin and output through printf -- two different streams
+     * -- so dropping the synchronisation cannot reorder anything. */
+    /* Give stdout ONE buffer big enough for a whole reply.
+     *
+     * This is the single largest win in M6. Default stdio buffering on a pipe is
+     * 4 KB, so a 22 KB reply left the device as several separate writes, each
+     * its own adb packet. Split-timed from the host: the first reply byte
+     * arrived 9.9 ms after the request was written -- transit plus the 2 ms
+     * kernel, exactly as expected -- and the REMAINING bytes of that one line
+     * took a further 40.7 ms. With one buffer the reply is a single write and
+     * the drain disappears: warm wall clock went 55.6 ms -> 8.7 ms at
+     * M8/K2048/N512.
+     *
+     * Worth stating plainly because the search cost a lot: the packed weight,
+     * the PTY, cin's buffering and rpcmem allocation were all suspected first
+     * and all measured innocent. rpcmem alloc+free is 385 us per call. */
+    static char coutbuf[1 << 20];
+    std::setvbuf(stdout, coutbuf, _IOFBF, sizeof(coutbuf));
+    static char cinbuf[1 << 20];
+    std::ios::sync_with_stdio(false);
+    std::cin.rdbuf()->pubsetbuf(cinbuf, sizeof(cinbuf));
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--resident") == 0) {
             return resident_main(opt(argc, argv, "session-id", true),

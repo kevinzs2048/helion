@@ -39,13 +39,22 @@ RUNNER_NAME = "helion_runner"
 # and they change for unrelated reasons. Bump when a field's MEANING changes or a
 # required field is added/removed -- purely ADDITIVE optional fields do not need
 # a bump, because every parser here ignores keys it does not know.
-RUNNER_PROTOCOL_VERSION = 2
+RUNNER_PROTOCOL_VERSION = 3
 # v2: activation, activation scale and the output travel INLINE as base64 in the
 # existing stdin/stdout JSON. That is a transport-semantics change, not a new
 # optional field, so it is a version bump and the handshake requires an exact
 # match -- there is no negotiated downgrade, because a host that quietly fell
 # back to v1 would push files the runner never reads.
+# v3: the packed weight becomes RESIDENT -- `weight_put`/`weight_drop`, and an
+# invoke that names an uploaded blob instead of carrying it. Same reasoning: a
+# v2 host would re-send the blob every call and never drop it, so the versions
+# cannot interoperate and must not try.
 MAX_INLINE_BYTES = 4 * 1024 * 1024
+# Largest reply line the runner may emit (base64 + JSON). Must match
+# HELION_MAX_REPLY_BYTES in runner.cpp: the ceiling is DECLARED on both sides so
+# that a large output fails loud, rather than being bounded by whatever the
+# runner's stdout buffer happens to be.
+MAX_REPLY_BYTES = 8 * 1024 * 1024
 # Guard suffix the runner allocates after every rpcmem buffer. The RPC still
 # receives the exact logical length; this is beyond it.
 RUNNER_CANARY_BYTES = 64
@@ -96,6 +105,15 @@ class RunnerBuild:
         ).hexdigest()[:16]
 
 
+def _pack_format():
+    """Imported lazily: `pack_format` is a sibling of this package's parent and
+    importing it at module scope would make the device layer import the compiler
+    layer just to name a constant."""
+    from .. import pack_format
+
+    return pack_format
+
+
 def runner_fingerprint(tc: NdkToolchain, sdk_root: Path) -> dict[str, object]:
     d = device_dir()
     return {
@@ -103,6 +121,10 @@ def runner_fingerprint(tc: NdkToolchain, sdk_root: Path) -> dict[str, object]:
         "runner_sha256": _sha256_file(d / "runner.cpp"),
         "stub_sha256": _sha256_file(d / "helion_hexagon_stub.c"),
         "abi_header_sha256": _sha256_file(d / "helion_hexagon_abi.h"),
+        "pack_header_sha256": _sha256_file(d / "helion_pack_format.h"),
+        # the runner links the blob validator now, so a validator change must
+        # invalidate the runner binary like any other source change
+        "blob_validator_sha256": _sha256_text(_pack_format().BLOB_CHECK_C),
         "ndk_version": tc.version,
         "cflags": list(RUNNER_CFLAGS),
         "ldflags": list(RUNNER_LDFLAGS),
@@ -136,13 +158,22 @@ def build_runner(
     ]
     stub_o = workdir / "stub.o"
     runner_o = workdir / "runner.o"
+    # The runner validates an uploaded weight blob with the SAME validator the
+    # DSP kernel uses, generated from the same Python source rather than copied.
+    # A second implementation would drift, and the drift would show up as a blob
+    # the runner accepts and the kernel rejects -- at whichever call happened to
+    # use it, long after the upload that should have failed.
+    hpk_c = workdir / "hpk_check.c"
+    hpk_o = workdir / "hpk_check.o"
+    hpk_c.write_text(_pack_format().BLOB_CHECK_C)
     steps = [
         # stub as C -- it is C, and a C++ compiler mis-handles it
         [str(tc.cc), *RUNNER_CFLAGS, *inc, "-c", str(d / "helion_hexagon_stub.c"),
          "-o", str(stub_o)],
+        [str(tc.cc), *RUNNER_CFLAGS, *inc, "-c", str(hpk_c), "-o", str(hpk_o)],
         [str(tc.cxx), *RUNNER_CFLAGS, "-std=c++17", *inc, "-c", str(d / "runner.cpp"),
          "-o", str(runner_o)],
-        [str(tc.cxx), *RUNNER_LDFLAGS, str(runner_o), str(stub_o),
+        [str(tc.cxx), *RUNNER_LDFLAGS, str(runner_o), str(stub_o), str(hpk_o),
          f"-L{root}/ipc/fastrpc/remote/ship/android_aarch64", "-lcdsprpc", "-llog",
          "-o", str(exe)],
     ]
@@ -161,6 +192,7 @@ def build_runner(
     manifest.write_text(json.dumps(fp, indent=2, sort_keys=True))
     stub_o.unlink(missing_ok=True)
     runner_o.unlink(missing_ok=True)
+    hpk_o.unlink(missing_ok=True)
     return RunnerBuild(path=exe, manifest_path=manifest, fingerprint=fp)
 
 
@@ -227,6 +259,19 @@ __all__ = [
 
 
 # --- deploy + invoke (M4.2/M4.3) --------------------------------------------
+
+@dataclass(frozen=True)
+class ResidentWeight:
+    """Marker: this input is ALREADY on the device -- send its name, not bytes.
+
+    Passed in place of a path or a byte string. The runner refuses the call if
+    the named blob is not resident rather than re-uploading it, because a
+    fallback upload would turn a cache-key bug into a slow pass instead of a
+    failure.
+    """
+
+    cache_id: str
+
 
 @dataclass
 class RunResult:
@@ -428,6 +473,13 @@ class ResidentSession:
         self.stats: dict[str, object] = {}
         self._proc: subprocess.Popen[str] | None = None
         self._request_id = 0
+        # cache id of the weight resident in the runner's rpcmem, or None.
+        # Bound to THIS session object: when the runner dies the resident buffer
+        # dies with it, and a new session must start out believing nothing is
+        # cached rather than inheriting a predecessor's claim.
+        self.device_weight: str | None = None
+        self.device_weight_bytes = 0
+        self.last_put: dict[str, object] = {}
 
     # -- state helpers --------------------------------------------------------
     def _require_open(self, what: str) -> None:
@@ -447,6 +499,8 @@ class ResidentSession:
         from ..hexagon_device import SessionInvalidatedError
 
         self.state = SessionState.INVALIDATED
+        self.device_weight = None
+        self.device_weight_bytes = 0
         self._kill()
         return SessionInvalidatedError("session", 0, f"{self.session_id}: {why}")
 
@@ -524,9 +578,17 @@ class ResidentSession:
         _sh(_adb(self.cfg, "push", str(self.runner_bin), f"{self.remote_dir}/"), "push-runner")
         _sh(_adb(self.cfg, "shell", f"chmod 755 {self.remote_dir}/{RUNNER_NAME}"), "chmod")
         env = f"ADSP_LIBRARY_PATH={self.remote_dir} LD_LIBRARY_PATH={self.remote_dir}:/vendor/lib64"
+        # `-T` disables PTY allocation. Measured in isolation on this board, a
+        # 44 KB round trip costs 47,960 us through a PTY and 6,873 us without
+        # one (7.0x) -- the line discipline does per-character work on a payload
+        # that is already one line. It was NOT the cause of the warm wall clock
+        # (that was the runner's stdout buffer), and turning it on alone moved
+        # the end-to-end number very little; it is kept for the 7x on the
+        # transfer itself and because a PTY may translate bytes in a stream this
+        # protocol needs delivered verbatim.
         cmd = _adb(
             self.cfg,
-            "shell",
+            "shell", "-T",
             f"cd {self.remote_dir} && {env} ./{RUNNER_NAME} --resident "
             f"--session-id={self.session_id} --build-id={self.build_id}",
         )
@@ -548,6 +610,68 @@ class ResidentSession:
             raise self._invalidate(f"bad READY: {line[:160]}")
         self.state = SessionState.OPEN
         return self.ready
+
+    def put_weight(
+        self, host_id: str, blob: bytes, layout: int, k: int, n: int,
+        timeout: float = 120.0,
+    ) -> str:
+        """Upload a packed weight, keep it resident, return its DEVICE id.
+
+        The digest is computed here and recomputed on the device over the bytes
+        that actually arrived. Length alone would not catch the failure that
+        matters -- a blob of the right size and the wrong content looks like a
+        numerical bug afterwards, not a transport one.
+
+        The returned id is the device's, derived from those bytes and from the
+        header its validator accepted. ``host_id`` (the handle's cache id) is an
+        identity claim about what the host *meant* to send; it is deliberately
+        not what a later lookup matches on, because then a mislabelled blob
+        would run instead of failing.
+
+        ``device_weight`` is set only after the runner confirms the store, so a
+        rejected upload cannot leave the host believing anything is resident.
+        """
+        from ..hexagon_device import DeviceDispatchError
+
+        self._require_open("put_weight")
+        if len(blob) > MAX_INLINE_BYTES:
+            raise DeviceDispatchError(
+                "args", 0,
+                f"packed weight is {len(blob)} bytes, over the inline limit "
+                f"{MAX_INLINE_BYTES}")
+        digest = hashlib.sha256(blob).hexdigest()
+        # dropped BEFORE the request: if this raises midway, nothing is assumed
+        self.device_weight = None
+        resp = self._request({
+            "op": "weight_put", "host_id": host_id, "sha256": digest,
+            "w_bytes": len(blob), "layout": int(layout), "w_K": int(k),
+            "w_N": int(n),
+            "w_b64": base64.b64encode(blob).decode("ascii"),
+        }, timeout)
+        if resp.get("stored") != 1:
+            # a CONTENT rejection: the session is alive and nothing is resident
+            raise DeviceDispatchError(
+                "weight_put", int(resp.get("status") or 0),
+                f"device rejected the packed weight: {resp.get('reject')} "
+                f"status={resp.get('status')} (nothing is resident now)")
+        if resp.get("sha256") != digest:
+            raise self._invalidate(
+                f"weight_put digest {resp.get('sha256')} != {digest}")
+        did = resp.get("device_weight_id")
+        if not isinstance(did, str) or not did:
+            raise self._invalidate(f"weight_put returned no device id: {resp}")
+        self.device_weight = did
+        self.device_weight_bytes = len(blob)
+        self.last_put = resp   # carries `evicted`: whether a slot was occupied
+        return did
+
+    def drop_weight(self, timeout: float = 30.0) -> dict[str, object]:
+        """Release the resident weight. Idempotent on the device side."""
+        self._require_open("drop_weight")
+        resp = self._request({"op": "weight_drop"}, timeout)
+        self.device_weight = None
+        self.device_weight_bytes = 0
+        return resp
 
     def invoke(
         self,
@@ -585,7 +709,14 @@ class ResidentSession:
         }
         for i, (src, nbytes) in enumerate(inputs):
             if nbytes > 0:
-                if isinstance(src, (bytes, bytearray)):
+                if isinstance(src, ResidentWeight):
+                    if self.device_weight != src.cache_id:
+                        raise DeviceDispatchError(
+                            "args", 0,
+                            f"in{i}: {src.cache_id} is not the resident weight "
+                            f"({self.device_weight})")
+                    req[f"in{i}_cache"] = src.cache_id
+                elif isinstance(src, (bytes, bytearray)):
                     if len(src) != nbytes:
                         raise DeviceDispatchError(
                             "args", 0,
@@ -604,6 +735,12 @@ class ResidentSession:
                     req[f"in{i}"] = f"{rdir}/{run_id}_in{i}.bin"
             req[f"in{i}_bytes"] = nbytes
         if inline_out:
+            enc = (out_bytes + 2) // 3 * 4 + 1024
+            if enc > MAX_REPLY_BYTES:
+                raise DeviceDispatchError(
+                    "args", 0,
+                    f"out0 would encode to {enc} bytes, over the reply limit "
+                    f"{MAX_REPLY_BYTES}; request it as a file instead")
             req["out0_inline"] = 1
         resp = self._request(req, timeout)
 
@@ -660,7 +797,18 @@ class ResidentSession:
         self._kill()
 
     def stderr_text(self) -> str:
-        if self._proc and self._proc.stderr:
+        """Diagnostics from a runner that has EXITED. Empty while it is alive.
+
+        ``read()`` on the pipe of a live process blocks until EOF, so calling
+        this on a running session would hang the caller forever -- which is
+        exactly what happened once a rejection stopped implying death: v2's
+        failures all killed the runner, so the read always hit EOF, and v3's
+        content rejections keep the session alive by design. A diagnostic helper
+        that can deadlock the thing it is diagnosing is worse than no helper, so
+        it reports nothing rather than waiting; a live runner's reason for
+        refusing is in its JSON reply, not on stderr.
+        """
+        if self._proc and self._proc.stderr and self._proc.poll() is not None:
             try:
                 return self._proc.stderr.read() or ""
             except ValueError:

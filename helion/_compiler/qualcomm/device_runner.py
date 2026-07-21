@@ -72,13 +72,21 @@ class HexagonDeviceRunner:
         self._sessions: dict[str, hr.ResidentSession] = {}
         self._runner_bin: Path | None = None
         self.stats = {"kernel_builds": 0, "kernel_cache_hits": 0,
-                      "sessions_opened": 0, "session_reuses": 0, "invocations": 0}
-        # Packed weights are owned by the CALLER, so the runner cannot cache
-        # them -- but it can record which ones it has already seen, which is what
-        # makes "blob hit" a checkable claim rather than an inference from the
-        # handle being the same object.
+                      "sessions_opened": 0, "session_reuses": 0, "invocations": 0,
+                      "weight_uploads": 0}
+        # Packed weights are owned by the CALLER, so this process does not own
+        # their bytes -- but it records which ones it has already seen, which is
+        # what makes "host packed hit" a checkable claim rather than an inference
+        # from the handle being the same object. Whether a weight is RESIDENT on
+        # the device is a separate question answered by the session.
         self._seen_blobs: set[str] = set()
-        self._last = {"kernel": None, "session": None, "blob": None}
+        # handle cache id -> the id the DEVICE derived for those bytes
+        self._device_ids: dict[str, str] = {}
+        # "host_packed" and "device_weight" are two DIFFERENT caches and are
+        # never merged into one flag: host_packed says this process has seen the
+        # handle, device_weight says the live session still holds its bytes.
+        self._last = {"kernel": None, "session": None,
+                      "host_packed": None, "device_weight": None}
 
     # -- artifacts ------------------------------------------------------------
     def _runner(self) -> Path:
@@ -146,7 +154,12 @@ class HexagonDeviceRunner:
             raise DeviceRunnerError("route decision carries no device mode")
         m, k = act.shape
         n = handle.n
-        self._last["blob"] = "hit" if handle.cache_id in self._seen_blobs else "miss"
+        # TWO different questions, deliberately two different names:
+        #   host_packed_cache_hit    -- has THIS PROCESS seen this handle
+        #   device_weight_resident_hit -- is it resident in THIS SESSION's rpcmem
+        # A killed runner makes the first true and the second false. One name for
+        # both would report a hit while a megabyte goes back over the wire.
+        host_hit = handle.cache_id in self._seen_blobs
         self._seen_blobs.add(handle.cache_id)
         b = self.build_for(mode, hvx=hvx, fast_fake=fast_fake)
         sess = self._session(b)
@@ -154,14 +167,30 @@ class HexagonDeviceRunner:
         extra = fused.CN_SLOTS * 4 if self.counters else 0
         out_file = self.io / f"{rid}_out.bin"
         out_file.unlink(missing_ok=True)
-        # v2 inline transport: the activation and its scale are small and travel
-        # in the request line; the output comes back the same way. Only the
-        # packed blob is still a pushed file (megabytes -- T2 makes it resident).
-        # A warm call therefore spawns exactly one adb process instead of five.
+        # v3 transport: activation and scale travel inline in the request line,
+        # the output comes back the same way, and the packed blob is uploaded
+        # ONCE per handle and stays resident in the runner's rpcmem. A warm call
+        # spawns no adb process and re-sends no weight bytes.
+        #
+        # The device is asked about the SESSION, not this process: the resident
+        # id is what the DEVICE derived from the bytes it received, so a handle
+        # whose id the host got wrong misses here instead of running.
+        want = self._device_ids.get(handle.cache_id)
+        device_hit = want is not None and sess.device_weight == want
+        if device_hit:
+            upload_bytes = 0
+        else:
+            want = sess.put_weight(handle.cache_id, handle.blob,
+                                   handle.layout_id, k, n)
+            self._device_ids[handle.cache_id] = want
+            upload_bytes = len(handle.blob)
+            self.stats["weight_uploads"] += 1
+        self._last["host_packed"] = "hit" if host_hit else "miss"
+        self._last["device_weight"] = "hit" if device_hit else "miss"
         a_bytes = ascale.astype(np.float32).tobytes()
         inputs = [
             (act.tobytes(), int(act.size)),
-            (_w(self.io / f"{rid}_b.bin", handle.blob), len(handle.blob)),
+            (hr.ResidentWeight(want), len(handle.blob)),
             (a_bytes, len(a_bytes)),
         ]
         res = sess.invoke(rid, inputs, m * n * 4 + extra, out_file,
@@ -187,10 +216,21 @@ class HexagonDeviceRunner:
             "kernel_build_id": b.build_id,
             "kernel_cache_id": b.cache_id,
             "packed_cache_id": handle.cache_id,
+            "host_packed_cache_hit": host_hit,
+            "device_weight_resident_hit": device_hit,
+            "device_weight_id": want,
+            "device_weight_upload_bytes": upload_bytes,
+            "device_weight_evictions": int(res.status.get("slot_evictions") or 0),
             "session_id": sess.session_id,
             "rpc_count": 1,
             "rpc_rc": res.rpc_rc,
             "cache": dict(self._last),
+            "host_packed_cache": self._last["host_packed"],
+            "device_weight_cache": self._last["device_weight"],
+            "device_weight_cache_hit": bool(
+                res.status.get("device_weight_cache_hit")),
+            "weight_upload_bytes": (
+                0 if self._last["device_weight"] == "hit" else len(handle.blob)),
             "compiled_mode": mode,
             "executed_mode": res.status.get("mode", mode),
             "request_id": res.status.get("request_id"),
@@ -199,6 +239,7 @@ class HexagonDeviceRunner:
             "partial_ddr_bytes": (cnt[fused.CN_PARTIAL_BYTES] if cnt else None),
             "invoke_us": hr.invoke_us(res.status),
             "canary_ok": hr.canary_ok(res.status),
+            "fd_count": res.status.get("fd_count"),
             "packed": handle.as_evidence(),
         }
         return t
@@ -218,6 +259,6 @@ class HexagonDeviceRunner:
         self.close()
 
 
-def _w(p: Path, data: bytes) -> Path:
-    p.write_bytes(data)
-    return p
+# No `_w` file-staging helper any more: as of v3 nothing this module sends
+# reaches the device as a file. Activation and scale go inline, the weight goes
+# resident, the output comes back inline.
