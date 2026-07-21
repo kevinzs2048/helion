@@ -26,6 +26,7 @@ import json
 import os
 import shutil
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import field
 from pathlib import Path
@@ -122,12 +123,43 @@ def device_dir() -> Path:
     return Path(__file__).parent
 
 
+def _dependency_records(paths: Sequence[Path]) -> list[dict[str, str]]:
+    """Path, content hash and ORDER for each declared dependency.
+
+    Order is part of the record because it is part of the build: two support
+    sources that define the same symbol link differently depending on which the
+    compiler sees first, and a fingerprint that sorted them would call those two
+    builds the same build.
+    """
+    out: list[dict[str, str]] = []
+    for p in paths:
+        p = Path(p)
+        if not p.is_file():
+            raise CrossCompileError(f"declared dependency does not exist: {p}")
+        out.append({"name": p.name, "path": str(p), "sha256": _sha256_file(p)})
+    return out
+
+
 def build_fingerprint(
-    kernel_c: str, adapter_c: str, toolchain: CrossToolchain
+    kernel_c: str,
+    adapter_c: str,
+    toolchain: CrossToolchain,
+    dependencies: Sequence[Path] = (),
+    support_sources: Sequence[Path] = (),
 ) -> dict[str, object]:
-    """Everything whose change must invalidate a built ``.so``."""
+    """Everything whose change must invalidate a built ``.so``.
+
+    ``dependencies`` are files the build READS (headers); ``support_sources`` are
+    files it also COMPILES. Both are declared by the caller rather than
+    discovered: a general C dependency scanner is a different piece of work, and
+    a half-working one would report a clean fingerprint for a stale object.
+
+    Both default to empty, and when empty their keys are ABSENT rather than
+    present-and-empty -- so a build that declares nothing keeps exactly the
+    fingerprint, and therefore exactly the build id, it had before this existed.
+    """
     d = device_dir()
-    return {
+    fp: dict[str, object] = {
         "abi_version": abi.ABI_VERSION,
         "kernel_c_sha256": _sha256_text(kernel_c),
         "adapter_c_sha256": _sha256_text(adapter_c),
@@ -139,6 +171,11 @@ def build_fingerprint(
         "dsp_arch": toolchain.dsp_arch,
         "codegen_flags": list(CODEGEN_FLAGS),
     }
+    if dependencies:
+        fp["dependencies"] = _dependency_records(dependencies)
+    if support_sources:
+        fp["support_sources"] = _dependency_records(support_sources)
+    return fp
 
 
 def cross_compile_skel(
@@ -147,12 +184,20 @@ def cross_compile_skel(
     workdir: Path,
     toolchain: CrossToolchain | None = None,
     numerics_status: str = "unknown",
+    dependencies: Sequence[Path] = (),
+    support_sources: Sequence[Path] = (),
 ) -> BuildResult:
     """Compile kernel + adapter + fixed wrapper + qaic skel into a DSP6 ``.so``.
 
     ``numerics_status`` travels with the artifact (see ``numerics_status.py``).
     A path whose error model has not been established must be identifiable from
     the build, not from somebody remembering which one it was.
+
+    ``support_sources`` are extra ``.c`` files to compile into the same object --
+    a shared device helper lives here rather than being pasted into each kernel.
+    ``dependencies`` are headers the build reads. Both go into the fingerprint by
+    path, content hash and order, so editing one file makes every object built
+    from the old one refuse to load instead of quietly still working.
     """
     tc = toolchain or CrossToolchain.from_env()
     d = device_dir()
@@ -174,7 +219,11 @@ def cross_compile_skel(
         d / "skel_wrapper.c",
         adapter_path,
         kernel_path,
+        *[Path(s) for s in support_sources],
     ]
+    for dep in (*dependencies, *support_sources):
+        if not Path(dep).is_file():
+            raise CrossCompileError(f"declared dependency does not exist: {dep}")
     cmd = [
         str(tc.clang),
         f"-m{tc.dsp_arch}",
@@ -196,14 +245,14 @@ def cross_compile_skel(
 
     # STALE gate 2: the object must post-date every source that went into it.
     so_mtime = so.stat().st_mtime
-    for s in sources:
+    for s in (*sources, *[Path(x) for x in dependencies]):
         if s.stat().st_mtime > so_mtime:
             raise CrossCompileError(
                 f"STALE: {so.name} is older than source {s.name}; the build did "
                 "not actually rebuild"
             )
 
-    fp = build_fingerprint(kernel_c, adapter_c, tc)
+    fp = build_fingerprint(kernel_c, adapter_c, tc, dependencies, support_sources)
     fp["so_sha256"] = _sha256_file(so)
     manifest.write_text(json.dumps(fp, indent=2, sort_keys=True))
     return BuildResult(so_path=so, manifest_path=manifest, fingerprint=fp)

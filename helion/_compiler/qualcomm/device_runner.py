@@ -111,7 +111,11 @@ class HexagonDeviceRunner:
         t0 = time.time()
         res = hx.cross_compile_skel(
             src, fused.adapter_c(mode, hvx=hvx, with_counters=self.counters),
-            self.root / f"build_{cid[:12]}")
+            self.root / f"build_{cid[:12]}",
+            # The fused kernels #include this header for the scale contract and
+            # the status codes. It was outside the fingerprint, so editing it
+            # left every previously built .so loadable and silently wrong.
+            dependencies=[hx.device_dir() / "helion_f32_epilogue.h"])
         b = _Build(so_path=res.so_path, build_id=res.build_id, cache_id=cid,
                    compile_s=time.time() - t0,
                    skel_bytes=res.so_path.stat().st_size,

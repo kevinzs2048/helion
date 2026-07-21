@@ -1,0 +1,949 @@
+{
+  "stage": "D1a-1: shared per-RPC VTCM helper on silicon",
+  "target": "QCS8550 Hexagon v73 DSP/HVX",
+  "requested_bytes": 4096,
+  "calls": 100,
+  "gates": {
+    "consecutive_calls": 100,
+    "each_call": "acquire -> get pointer -> acquire_cached -> use -> release_cached -> release, inside the one RPC",
+    "checksum": "computed from the GRANTED size, keyed on request_id",
+    "injections": {
+      "1": 201,
+      "2": 202,
+      "3": 207,
+      "4": 206
+    },
+    "counters": "fd_count / rpcmem alloc-free / domain open-close back to baseline",
+    "faults": "zero 0x8000040D"
+  },
+  "checks": [
+    {
+      "case": "helper .c and .h are both in the build manifest",
+      "ok": true,
+      "detail": "e869486238e89ebb"
+    },
+    {
+      "case": "the probe compiled to a Hexagon DSP6 object",
+      "ok": true,
+      "detail": "QUALCOMM DSP6 Processor"
+    },
+    {
+      "case": "100 consecutive calls all returned HEX_OK",
+      "ok": true,
+      "detail": "[]"
+    },
+    {
+      "case": "100 checksums match the host model of THIS call's id",
+      "ok": true,
+      "detail": "[]"
+    },
+    {
+      "case": "granted size is consistent and reported separately from the request",
+      "ok": true,
+      "detail": "requested=4096 granted=[262144]"
+    },
+    {
+      "case": "fail_inject=1 lands on status 201 (no acquire attempted)",
+      "ok": true,
+      "detail": "got 201"
+    },
+    {
+      "case": "the call after fail_inject=1 succeeds (release completed)",
+      "ok": true,
+      "detail": "status=0 checksum_ok=True"
+    },
+    {
+      "case": "fail_inject=2 lands on status 202 (data verify failed after acquiring)",
+      "ok": true,
+      "detail": "got 202"
+    },
+    {
+      "case": "the call after fail_inject=2 succeeds (release completed)",
+      "ok": true,
+      "detail": "status=0 checksum_ok=True"
+    },
+    {
+      "case": "fail_inject=3 lands on status 207 (canary failed after acquiring)",
+      "ok": true,
+      "detail": "got 207"
+    },
+    {
+      "case": "the call after fail_inject=3 succeeds (release completed)",
+      "ok": true,
+      "detail": "status=0 checksum_ok=True"
+    },
+    {
+      "case": "fail_inject=4 lands on status 206 (helper refused a 0-byte request)",
+      "ok": true,
+      "detail": "got 206"
+    },
+    {
+      "case": "the call after fail_inject=4 succeeds (release completed)",
+      "ok": true,
+      "detail": "status=0 checksum_ok=True"
+    },
+    {
+      "case": "zero 0x8000040D across every call",
+      "ok": true,
+      "detail": "[]"
+    },
+    {
+      "case": "fd and domain counters unchanged across every call",
+      "ok": true,
+      "detail": "{}"
+    },
+    {
+      "case": "every rpcmem allocation was freed",
+      "ok": true,
+      "detail": "alloc=444 free=444"
+    },
+    {
+      "case": "rpcmem grew by exactly one call's worth per call",
+      "ok": true,
+      "detail": "alloc=444 want=444 (4/call x 110 calls)"
+    },
+    {
+      "case": "the session is still usable after all of it",
+      "ok": true,
+      "detail": "status=0 state=open"
+    },
+    {
+      "case": "exactly one FastRPC domain opened and closed for the session",
+      "ok": true,
+      "detail": "open=1 close=1"
+    },
+    {
+      "case": "rpcmem alloc == free at close",
+      "ok": true,
+      "detail": "alloc=444 free=444"
+    },
+    {
+      "case": "the runner's failure count is exactly the injected failures",
+      "ok": true,
+      "detail": "ok=107 fail=4 injected=4"
+    }
+  ],
+  "calls_log": [
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 633546181,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3661112773,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 633415109,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3660981701,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 633284037,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3660850629,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 633152965,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3660719557,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 633021893,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3660588485,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 632890821,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3660457413,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 632759749,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3660326341,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 632628677,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3660195269,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 632497605,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3660064197,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 632366533,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3659933125,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 632235461,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3659802053,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 632104389,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3659670981,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 631973317,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3659539909,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 631842245,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3659408837,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 631711173,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3659277765,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 631580101,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3659146693,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 631449029,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3659015621,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 631317957,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3658884549,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 631186885,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3658753477,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 631055813,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3658622405,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 630924741,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3658491333,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 630793669,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3658360261,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 630662597,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3658229189,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 630531525,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3658098117,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 630400453,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3657967045,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 630269381,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3657835973,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 630138309,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3657704901,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 630007237,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3657573829,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 629876165,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3657442757,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 629745093,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3657311685,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 629614021,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3657180613,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 629482949,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3657049541,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 629351877,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3656918469,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 629220805,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3656787397,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 629089733,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3656656325,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 628958661,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3656525253,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 628827589,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3656394181,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 628696517,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3656263109,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 628565445,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3656132037,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 628434373,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3656000965,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 628303301,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3655869893,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 628172229,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3655738821,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 628041157,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3655607749,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 627910085,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3655476677,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 627779013,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3655345605,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 627647941,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3655214533,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 627516869,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3655083461,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 627385797,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3654952389,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 627254725,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3654821317,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 627123653,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    },
+    {
+      "status": 0,
+      "rpc_rc": 0,
+      "checksum": 3654690245,
+      "granted_bytes": 262144,
+      "base_addr": 4260888576
+    }
+  ],
+  "injection_log": [
+    {
+      "fail_inject": 1,
+      "expected_status": 201,
+      "got_status": 201,
+      "rpc_rc": 201,
+      "proves": "no acquire attempted",
+      "next_call_status": 0,
+      "next_call_checksum_ok": true
+    },
+    {
+      "fail_inject": 2,
+      "expected_status": 202,
+      "got_status": 202,
+      "rpc_rc": 202,
+      "proves": "data verify failed after acquiring",
+      "next_call_status": 0,
+      "next_call_checksum_ok": true
+    },
+    {
+      "fail_inject": 3,
+      "expected_status": 207,
+      "got_status": 207,
+      "rpc_rc": 207,
+      "proves": "canary failed after acquiring",
+      "next_call_status": 0,
+      "next_call_checksum_ok": true
+    },
+    {
+      "fail_inject": 4,
+      "expected_status": 206,
+      "got_status": 206,
+      "rpc_rc": 206,
+      "proves": "helper refused a 0-byte request",
+      "next_call_status": 0,
+      "next_call_checksum_ok": true
+    }
+  ],
+  "address_reuse_reported_not_gated": {
+    "distinct_addresses": 1,
+    "first": 4260888576,
+    "note": "a single VTCM window returns the same base every call; that is expected and is NOT a leak. No pointer survives a call because the helper has no file-scope state and every call re-acquires and re-verifies its own pattern."
+  },
+  "head": "8f5ede08d2429b9720607f8996d86f5690b11499",
+  "build": {
+    "build_id": "e869486238e89ebb",
+    "elf": "QUALCOMM DSP6 Processor",
+    "dependencies": [
+      {
+        "name": "helion_vtcm.h",
+        "path": "/home/kevin/helion-torch/helion/_compiler/qualcomm/device/helion_vtcm.h",
+        "sha256": "33085b46a7a49bd429c6065e8e797567c71bade906db66fb29ed00b3a9218cdc"
+      }
+    ],
+    "support_sources": [
+      {
+        "name": "helion_vtcm.c",
+        "path": "/home/kevin/helion-torch/helion/_compiler/qualcomm/device/helion_vtcm.c",
+        "sha256": "c26e7863fba80eb7debe11ca7612da7014fe7f7b667e8c803bfc0d75818999ed"
+      }
+    ]
+  },
+  "ready": {
+    "event": "ready",
+    "abi_version": 2,
+    "protocol_version": 4,
+    "build_id": "d1a_e8694862",
+    "session_id": "s0c6ddd23e2a7",
+    "pid": 8696,
+    "canary_bytes": 64,
+    "fd_count": 7
+  },
+  "ready_counters_before_any_call": {
+    "fd_count": 7,
+    "rpcmem_alloc": null,
+    "rpcmem_free": null,
+    "domain_open": null,
+    "domain_close": null
+  },
+  "baseline_counters": {
+    "fd_count": 15,
+    "rpcmem_alloc": 4,
+    "rpcmem_free": 4,
+    "domain_open": null,
+    "domain_close": null
+  },
+  "rpcmem_alloc_per_call": 4,
+  "baseline_note": "taken after one warm call: the domain open and the first rpcmem allocation are one-time, and the invariant under test is per-call conservation",
+  "granted_bytes": [
+    262144
+  ],
+  "final_counters": {
+    "fd_count": 15,
+    "rpcmem_alloc": 444,
+    "rpcmem_free": 444,
+    "domain_open": null,
+    "domain_close": null
+  },
+  "calls_since_baseline": 110,
+  "close": {
+    "op": "close",
+    "session_id": "s0c6ddd23e2a7",
+    "request_id": 112,
+    "status": "closed",
+    "fd_count": 7,
+    "rpcmem_alloc": 444,
+    "rpcmem_free": 444,
+    "domain_open": 1,
+    "domain_close": 1,
+    "invoke_ok": 107,
+    "invoke_fail": 4,
+    "cache_entries": 0,
+    "cache_bytes": 0,
+    "cache_capacity": 134217728,
+    "cache_hits": 0,
+    "cache_misses": 0,
+    "cache_puts": 0,
+    "cache_evictions": 0,
+    "cache_rejects": 0
+  },
+  "all_green": true
+}

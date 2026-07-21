@@ -34,6 +34,7 @@ deliberately excluded and are NOT covered by the envelope below.
 from __future__ import annotations
 
 import math
+import re
 import struct
 import uuid
 from dataclasses import dataclass
@@ -497,101 +498,134 @@ def new_run_id() -> str:
 
 # --------------------------------------------------------------- VTCM probe
 # Kernel status codes live BELOW 1000 (1000+ is the ABI/marshaling band), so a
-# VTCM acquisition failure can never be mistaken for a wire-level error.
-HEX_KSTAT_VTCM_ACQUIRE_FAILED = 201
-HEX_KSTAT_VTCM_VERIFY_FAILED = 202
+# VTCM failure can never be mistaken for a wire-level error. They are READ FROM
+# the device header rather than restated: a host copy of a device constant is a
+# copy that can be edited on one side only, and the symptom would be a test
+# asserting the wrong failure and passing.
+VTCM_HEADER = (Path(__file__).resolve().parent.parent / "helion" / "_compiler"
+               / "qualcomm" / "device" / "helion_vtcm.h")
+
+
+def _vtcm_status_codes() -> dict[str, int]:
+    codes = {}
+    for m in re.finditer(r"#define\s+(HEX_KSTAT_VTCM_\w+)\s+(\d+)",
+                         VTCM_HEADER.read_text()):
+        codes[m.group(1)] = int(m.group(2))
+    if not codes:
+        raise AssertionError(f"no VTCM status codes found in {VTCM_HEADER}")
+    return codes
+
+
+VTCM_STATUS = _vtcm_status_codes()
+HEX_KSTAT_VTCM_ACQUIRE_FAILED = VTCM_STATUS["HEX_KSTAT_VTCM_ACQUIRE_FAILED"]
+HEX_KSTAT_VTCM_VERIFY_FAILED = VTCM_STATUS["HEX_KSTAT_VTCM_VERIFY_FAILED"]
+HEX_KSTAT_VTCM_PTR_FAILED = VTCM_STATUS["HEX_KSTAT_VTCM_PTR_FAILED"]
+HEX_KSTAT_VTCM_CACHED_FAILED = VTCM_STATUS["HEX_KSTAT_VTCM_CACHED_FAILED"]
+HEX_KSTAT_VTCM_TOO_SMALL = VTCM_STATUS["HEX_KSTAT_VTCM_TOO_SMALL"]
+HEX_KSTAT_VTCM_BAD_REQUEST = VTCM_STATUS["HEX_KSTAT_VTCM_BAD_REQUEST"]
+HEX_KSTAT_VTCM_CANARY_FAILED = VTCM_STATUS["HEX_KSTAT_VTCM_CANARY_FAILED"]
 
 VTCM_PROBE_BYTES = 4096
 VTCM_PATTERN = 0x5A3C
+VTCM_CANARY = 0xC0DECAFE
 
-VTCM_KERNEL = """/* VTCM probe: acquire, write, verify and release WITHIN one RPC.
+VTCM_KERNEL = """/* VTCM probe: one lease, taken and released WITHIN one RPC.
  *
- * The discipline this exists to prove: a VTCM lease taken in one FastRPC method
- * is NOT mapped in another. Reserving in open() and dereferencing in run() is
- * the classic 0x8000040D fault, so this kernel acquires and releases inside
- * every single call and keeps NO static/global VTCM pointer between calls --
- * there is deliberately no place to cache one.
+ * The lifecycle itself is NOT written here. It lives in device/helion_vtcm.c and
+ * this probe calls it, because the D1a C kernel calls the same function: two
+ * copies of an acquire/release sequence are two things that can drift, and the
+ * one that drifts is the one nobody re-measured.
  *
- * `request_id` is written into the buffer and read back, so the check proves
- * THIS call's data round-tripped, not that some earlier call's data survived.
+ * What IS written here is the probe's own job -- write a pattern, read it back,
+ * and check a canary word that nothing should have touched. `request_id` goes
+ * into the pattern, so a pass proves THIS call's data round-tripped rather than
+ * that some earlier call's data survived.
+ *
+ * fail_inject, each landing on its own status:
+ *   0  normal
+ *   1  return before acquiring at all            -> ACQUIRE_FAILED (201)
+ *   2  corrupt one data word after acquiring     -> VERIFY_FAILED  (202)
+ *   3  corrupt the canary after acquiring        -> CANARY_FAILED  (207)
+ *   4  ask the helper for 0 bytes                -> BAD_REQUEST    (206)
+ * 2 and 3 are the interesting ones: they fail AFTER a successful acquire, so
+ * the next call succeeding is evidence that the failure path released.
  */
-#include "HAP_compute_res.h"
 #include "helion_hexagon_abi.h"
+#include "helion_vtcm.h"
 
-#define KSTAT_VTCM_ACQUIRE_FAILED 201
-#define KSTAT_VTCM_VERIFY_FAILED  202
+#define VTCM_PROBE_REQUEST 4096u
+#define VTCM_CANARY 0xC0DECAFEu
 
 int helion_vtcm_probe(int request_id, int fail_inject, unsigned int *out_checksum,
-                      unsigned int *out_bytes){
-    unsigned int vsz = 4096;
-    if (fail_inject) return KSTAT_VTCM_ACQUIRE_FAILED;   /* injected, no acquire */
+                      unsigned int *out_bytes, unsigned int *out_addr){
+    helion_vtcm_lease lease;
+    volatile unsigned int *v;
+    unsigned int n, i, sum = 0u;
+    int bad = 0, canary_bad = 0, rc;
 
-    compute_res_attr_t attr;
-    HAP_compute_res_attr_init(&attr);
-    HAP_compute_res_attr_set_serialize(&attr, 0);
-    HAP_compute_res_attr_set_cache_mode(&attr, 1);
-    HAP_compute_res_attr_set_vtcm_param_v2(&attr, vsz, vsz, vsz);
-    unsigned int rctx = HAP_compute_res_acquire(&attr, 1000000);
-    if (!rctx) return KSTAT_VTCM_ACQUIRE_FAILED;
+    if (fail_inject == 1) return HEX_KSTAT_VTCM_ACQUIRE_FAILED;  /* never acquires */
 
-    void *p = 0;
-    unsigned int got = vsz;
-    if (HAP_compute_res_attr_get_vtcm_ptr_v2(&attr, &p, &got) != 0 || !p) {
-        HAP_compute_res_release(rctx);
-        return KSTAT_VTCM_ACQUIRE_FAILED;
-    }
+    rc = helion_vtcm_acquire(&lease, fail_inject == 4 ? 0u : VTCM_PROBE_REQUEST,
+                             1000000u);
+    if (rc != HEX_OK) return rc;
 
-    /* Latch in THIS call's context before touching it -- the reservation alone
-     * does not make the mapping live here. */
-    HAP_compute_res_acquire_cached(rctx, 1000000);
-
-    volatile unsigned int *v = (volatile unsigned int *)p;
-    const unsigned int n = got / 4u;
-    for (unsigned int i = 0; i < n; ++i)
+    v = (volatile unsigned int *)lease.base;
+    n = lease.granted_bytes / 4u;          /* the GRANT, not the request */
+    /* last word is the canary; the pattern owns [0, n-1) */
+    for (i = 0; i + 1u < n; ++i)
         v[i] = ((unsigned int)request_id << 16) ^ (0x5A3Cu + i);
+    v[n - 1u] = VTCM_CANARY;
 
-    unsigned int sum = 0;
-    int bad = 0;
-    for (unsigned int i = 0; i < n; ++i) {
+    if (fail_inject == 2 && n > 1u) v[0] = ~v[0];
+    if (fail_inject == 3) v[n - 1u] = ~VTCM_CANARY;
+
+    for (i = 0; i + 1u < n; ++i) {
         unsigned int want = ((unsigned int)request_id << 16) ^ (0x5A3Cu + i);
         if (v[i] != want) bad = 1;
         sum += v[i];
     }
+    if (v[n - 1u] != VTCM_CANARY) canary_bad = 1;
 
-    HAP_compute_res_release_cached(rctx);
-    HAP_compute_res_release(rctx);
-    if (bad) return KSTAT_VTCM_VERIFY_FAILED;
+    *out_bytes = lease.granted_bytes;
+    *out_addr = (unsigned int)((unsigned long)lease.base & 0xFFFFFFFFul);
+    helion_vtcm_release(&lease);           /* before returning, on every path */
+
+    if (canary_bad) return HEX_KSTAT_VTCM_CANARY_FAILED;
+    if (bad) return HEX_KSTAT_VTCM_VERIFY_FAILED;
     *out_checksum = sum;
-    /* Report the size actually granted: VTCM is handed out at the hardware's
-     * granularity, which need not equal the request, and the host cannot model
-     * the checksum without knowing it. */
-    *out_bytes = got;
     return HEX_OK;
 }
 """
 
 VTCM_ADAPTER = """#include "helion_hexagon_abi.h"
 int helion_vtcm_probe(int request_id, int fail_inject, unsigned int *out_checksum,
-                      unsigned int *out_bytes);
+                      unsigned int *out_bytes, unsigned int *out_addr);
 int helion_kernel_entry(int mode,int M,int N,int K,float eps,
     const unsigned char* in0,int in0Len,const unsigned char* in1,int in1Len,
     const unsigned char* in2,int in2Len,unsigned char* out0,int out0Len){
     (void)eps;(void)in0;(void)in0Len;(void)in1;(void)in1Len;(void)in2;(void)in2Len;
     (void)mode;(void)K;
-    if(out0Len < 12) return HEX_ERR_OUT_TOO_SHORT;
-    unsigned int cks = 0, nb = 0;
-    int st = helion_vtcm_probe(M, N, &cks, &nb);   /* M=request_id, N=fail_inject */
+    if(out0Len < 16) return HEX_ERR_OUT_TOO_SHORT;
+    unsigned int cks = 0, nb = 0, ad = 0;
+    int st = helion_vtcm_probe(M, N, &cks, &nb, &ad); /* M=request_id, N=fail_inject */
     ((unsigned int*)out0)[0] = (unsigned int)st;
     ((unsigned int*)out0)[1] = cks;
     ((unsigned int*)out0)[2] = nb;
+    ((unsigned int*)out0)[3] = ad;
     return st;   /* kernel status travels as the rc; <1000 by construction */
 }
 """
 
 
 def vtcm_expected_checksum(request_id: int, nbytes: int = VTCM_PROBE_BYTES) -> int:
-    """The checksum the probe must report for this request_id."""
-    n = nbytes // 4
+    """The checksum the probe must report for this request_id.
+
+    ``nbytes`` is the GRANTED size the device reported, not the requested one --
+    VTCM comes at hardware granularity and a host modelling the request is
+    modelling a number it invented. The last word of the grant is the canary and
+    is deliberately outside the sum.
+    """
+    n = nbytes // 4 - 1
     total = 0
     for i in range(n):
         total = (total + (((request_id << 16) & 0xFFFFFFFF) ^ ((VTCM_PATTERN + i) & 0xFFFFFFFF))) & 0xFFFFFFFF
