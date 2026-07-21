@@ -138,7 +138,8 @@ def kv_shapes_ok(kv, seq_len: int) -> bool:
         and tuple(v.shape) == (1, 12, seq_len, 64) for k, v in kv)
 
 
-def run_capturing(model, ids, n_new, mods, runner=None, snapshot_caches=False):
+def run_capturing(model, ids, n_new, mods, runner=None, snapshot_caches=False,
+                  prompt_key=PROMPT_KEY):
     """One generation, capturing per step what B1 has to compare.
 
     Uses the host driver's loop -- the ONE loop -- and hangs observers off it.
@@ -191,7 +192,7 @@ def run_capturing(model, ids, n_new, mods, runner=None, snapshot_caches=False):
             seen["n"] = now
 
     try:
-        res = s3b.greedy_generate(model, ids, n_new, prompt_key=PROMPT_KEY,
+        res = s3b.greedy_generate(model, ids, n_new, prompt_key=prompt_key,
                                   observer=observer)
     finally:
         for h in handles:

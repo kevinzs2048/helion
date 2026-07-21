@@ -229,3 +229,116 @@ decode tokens project to ~1.6 minutes of board time; T stays fixed at 16 and is
 not adjusted by that estimate.
 
 Stops here, before B2.
+
+---
+
+## Part 3 -- B2, the acceptance run, and a split verdict
+
+Driver: `test/qualcomm_s3b_b2_board.py`. Guards:
+`test/test_qualcomm_s3b_b2_judge.py`. Committed results:
+`test/qualcomm_s3b_b2_results.json`, validated by
+`test/test_qualcomm_s3b_b2_results.py`.
+
+Six groups: short / mid / long x Q8 / Q4, each generating the 16 tokens the
+public entry point returns.
+
+### What "16 tokens" counts
+
+The authoritative semantics is `model.generate(max_new_tokens=16)`: **token
+indices 0..15**, where index 0 comes from the prefill logits and the other
+**15** from M=1 decode forwards. `GENERATED_TOKENS = 16` and
+`M1_DECODE_STEPS = 15` carry that in code. One further M=1 forward is run and
+index 16 recorded as a **diagnostic** that never enters a verdict or a pass
+rate.
+
+This is worth stating plainly because the first B2 work order and the driver
+disagreed about it, and the ambiguity landed exactly on a token where B0 had
+already measured the two CPU references parting company. A host test recomputes
+every verdict from the raw token lists so the slice cannot drift.
+
+### The verdicts
+
+| layout | verdict | evidence |
+|---|---|---|
+| **Q8** | `greedy16_validated_on_fixed_prompts_v73` | all three prompts, 16/16 tokens identical to the host bridge **and** to torchao; `model.generate` identical to the hand-written loop |
+| **Q4** | `greedy16_failed_on_v73` | `short` diverges at index 6, `long` at index 14; `mid` passes |
+
+Q4/mid passing does not soften Q4's verdict, and no pass rate is computed across
+the two layouts -- a percentage over Q8 and Q4 together would launder a red
+verdict.
+
+### The six groups
+
+| group | 16-token gate | first divergence | audit steps (tightest torchao margin) | 48/48 envelopes |
+|---|---|---|---|---|
+| Q8/short (7 tok) | **PASS** | — | 1, 2, **6**, 8, 16 (0.1653@6) | all pass, max 2.11e-04 |
+| Q8/mid (28) | **PASS** | — | 1, 2, **7**, 8, 16 (0.5597@7) | all pass, max 2.36e-04 |
+| Q8/long (67) | **PASS** | — | 1, 2, **7**, 8, 16 (0.0333@7) | all pass, max 3.30e-04 |
+| Q4/short (7) | **FAIL** | index 6, then 7..15 | 1, 2, **6**, 8, 16 (0.0797@6) | all pass, max 2.37e-04 |
+| Q4/mid (28) | PASS | — | 1, 2, 8, **11**, 16 (0.0637@11) | all pass, max 2.15e-04 |
+| Q4/long (67) | **FAIL** | index 14, then 15 | 1, 2, **7**, 8, 16 (0.0649@7) | all pass, max 2.67e-04 |
+
+Both Q4 failures are near-ties. At Q4/short index 6 the device picks 257 with
+margin 0.0741 while both CPU references pick 4497 with margins 0.0728 and
+0.0797; the top-2 candidates are the same pair in the opposite order. At
+Q4/long index 14 the device's margin is 0.0331 against torchao's 0.2800.
+
+### What is still green in Q4, and what is not
+
+The failure is at the model level only, and the instruments that judge the
+kernel all hold in the failing groups:
+
+* the device **scalar** path reproduces the host bridge **bit-exactly** -- tokens,
+  logits and all 12 layers of KV -- at every one of the 17 forwards, including
+  the ones where HVX's token differs. The integer core and the bridge are not
+  implicated;
+* `fast_fake` is bit-exact against scalar throughout;
+* every sampled step carries **48/48** HVX projection envelopes inside
+  `V73_QF32_EPILOGUE` + correction, in the failing groups as much as the passing
+  ones (max 2.67e-04 across all Q4 samples);
+* the common-state shadow at Q4/short's failing step 6 returns **host's** token
+  4497 with a top1-top2 gap of 0.0728 against host's 0.0728, and 48/48
+  envelopes pass at max 2.374e-04. Given the same recursive state the DSP
+  computes the same decision.
+
+So Q4's arithmetic meets its contract step by step, and its 16-token trajectory
+still does not: the ~1e-7 fp32-epilogue difference, amplified deterministically
+at quantization boundaries and carried through the recursion, moves decisions
+whose margin is ~0.03-0.08. **The token gate is the model-level exit, and Q4
+does not pass it.** "int4's quantum is coarser, so the token gate does not
+apply" is not an argument this project accepts.
+
+### Board accounting
+
+Every group: 816 generation RPCs (17 forwards x 48), 48 resident hits per
+forward, 0 B uploaded, 0 evictions, one session per layout round, request ids
+strictly increasing. Shadow audits add 720 RPCs per group (5 sampled steps x
+(48 audit + 96 envelope)) and are **never** counted as generation cost.
+
+| | Q8 short / mid / long | Q4 short / mid / long |
+|---|---|---|
+| cold preload (per round) | 6791 ms | 4673 ms |
+| warm prefill | 1050 / 2283 / 4535 ms | 1210 / 2591 / 4182 ms |
+| decode median (p10/p90) | 446 (429/466) / 460 (442/478) / 441 (429/452) ms | 446 (400/457) / 453 (435/630) / 430 (407/470) ms |
+| of which 48 FastRPC | 86 / 81 / 82 ms | 90 / 91 / 86 ms |
+| of which CPU side | 360 / 379 / 359 ms | 356 / 362 / 344 ms |
+| audit, listed apart | 16.3 / 16.8 / 16.1 s | 17.9 / 18.7 / 17.6 s |
+| torchao CPU generation | 1.1 / 1.4 / 1.2 s | 1.2 / 1.3 / 1.2 s |
+
+Wall clock includes the adb/FastRPC transport, which is development scaffolding
+and is not an optimised number. The DSP's own invocation time is ~19 % of a
+decode step; the rest is the PyTorch-side attention, KV, `lm_head`, host
+activation quantization and the rank-one correction.
+
+### Backlog, not implemented
+
+Three ways Q4's model-level gate could plausibly be reached. None is attempted
+here, and none is evidence of anything until measured:
+
+1. a scalar IEEE epilogue for Q4, trading throughput for association order;
+2. selective scalar epilogue on the layers where amplification starts;
+3. a higher-precision HVX epilogue.
+
+Stops here. Nothing beyond the 16 gated tokens is claimed, per-forward fusion is
+not attempted, and Gap B -- Helion's compiler emitting Hexagon code -- remains
+untouched.
