@@ -86,8 +86,10 @@ class TestLaunchSpec(unittest.TestCase):
             self.assertFalse(spec.accepts(n), n)
 
     def test_the_spec_is_read_from_the_source_not_from_a_shape(self):
+        """B2 added the lowering path, which is not in the text; no shape."""
         sig = inspect.signature(dj.launch_spec_from_source)
-        self.assertEqual(list(sig.parameters), ["c_source"])
+        self.assertEqual(list(sig.parameters), ["c_source", "lowering_path"])
+        self.assertNotIn("numel", list(sig.parameters))
 
     def test_the_spec_records_the_language_and_the_pid_parameter(self):
         spec = dj.launch_spec_from_source(TAIL_SRC)
@@ -205,9 +207,6 @@ class TestBuildKey(unittest.TestCase):
 
 
 class TestExecutionRouting(unittest.TestCase):
-    def tearDown(self):
-        hj.set_execution("host")
-
     def test_the_default_execution_is_host(self):
         self.assertEqual(hj.execution(), "host")
 
@@ -216,7 +215,8 @@ class TestExecutionRouting(unittest.TestCase):
 
         for bad in ("gpu", "hexagon", "", "HOST"):
             with self.assertRaises(helion_exc.BackendUnsupported):
-                hj.set_execution(bad)
+                with hj.execution_scope(bad):
+                    pass
 
     def test_the_host_path_reads_no_sdk_or_adb(self):
         """The default must not have acquired a device dependency."""
@@ -246,12 +246,15 @@ class TestExecutionRouting(unittest.TestCase):
     def test_device_execution_refuses_a_non_slow_path(self):
         from helion import exc as helion_exc
 
-        k = hj.hexagon_jit(lambda: None)
+        def _noop():
+            return None
+
+        k = hj.hexagon_jit(_noop)
         k.path = "fast"
-        hj.set_execution("device")
-        with self.assertRaises(helion_exc.BackendUnsupported):
-            k.launch_on_device(1, torch.zeros(4), torch.zeros(4),
-                               torch.zeros(4))
+        with hj.execution_scope("device"):
+            with self.assertRaises(helion_exc.BackendUnsupported):
+                k.launch_on_device(1, torch.zeros(4), torch.zeros(4),
+                                   torch.zeros(4))
 
     def test_the_mode_is_256_and_not_a_quantized_mode(self):
         from helion._compiler.qualcomm import fused

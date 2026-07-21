@@ -104,7 +104,8 @@ def main() -> int:
           all(torch.equal(host_ref[n][2], host_ref[n][0] + host_ref[n][1])
               for n in SIZES))
 
-    hj.set_execution("device")
+    device_scope = hj.execution_scope("device")
+    device_scope.__enter__()
     runner = dj.device_jit_runner()
     try:
         # ---- the correctness matrix ---------------------------------------
@@ -290,7 +291,8 @@ def main() -> int:
             str(n): rep["sizes"][str(n)]["wall_us"] for n in SIZES}
         rep["perf_us"]["device_invoke_by_size"] = {
             str(n): specs[n].get("invoke_us") for n in SIZES}
-        hj.set_execution("host")
+        device_scope.__exit__(None, None, None)
+        device_scope = None
         t0 = time.perf_counter()
         contract.gap_b1_add(*contract.deterministic_inputs(129))
         rep["perf_us"]["host_slow_129"] = (time.perf_counter() - t0) * 1e6
@@ -298,7 +300,8 @@ def main() -> int:
                                   "chain is real, not that an add is worth "
                                   "offloading")
     finally:
-        hj.set_execution("host")
+        if device_scope is not None:
+            device_scope.__exit__(None, None, None)
         dj.close_device_jit_runner()
 
     rep["all_green"] = bool(ok)

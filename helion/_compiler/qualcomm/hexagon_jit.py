@@ -18,22 +18,30 @@ step.
 from __future__ import annotations
 
 import ast
+import contextlib
 import ctypes
 import inspect
 import subprocess
 import tempfile
 import textwrap
+from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import torch
 
 from ... import exc
+from .c_ast_walker import PATH_FAST_FAKE
 from .c_ast_walker import PATH_SLOW
 from .c_ast_walker import emit_for_path
 
+# Paths B2 allows on the device. PATH_FAST is compiled and disassembled in the
+# B2.0 audit but is NOT run: its numerics contract has not been decided.
+DEVICE_PATHS = (PATH_SLOW, PATH_FAST_FAKE)
+
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from collections.abc import Iterator
 
 # torch dtype -> host (x86, g++) C type for the slow-path golden build.
 _DTYPE_TO_HOST_C: dict[torch.dtype, str] = {
@@ -65,25 +73,43 @@ def _host_param(arg: object) -> tuple[str, object]:
     raise exc.BackendUnsupported("qualcomm", f"host build arg type: {type(arg)}")
 
 
-# Process-level execution selection for the JIT. "host" is the default and the
-# behaviour every existing caller gets; "device" is opt-in and never inferred.
-# It is a module global rather than an environment variable on purpose: a board
-# path that switches itself on because of a stray variable in a shell is exactly
-# the kind of thing that makes a measurement unattributable.
-_EXECUTION = "host"
+# Execution selection for the JIT, as a ContextVar rather than a module global.
+#
+# A global would be a process-wide switch: one thread choosing the device would
+# silently reroute another thread's host call, and an exception mid-run would
+# leave the process in whichever mode it happened to die in. Neither failure
+# announces itself -- the second run just quietly measures the wrong thing.
+#
+# A ContextVar is per-thread and per-async-task, restores on scope exit however
+# the scope ends, and nests. The default is "host" in every context that has not
+# said otherwise, and it is never read from the environment.
+VALID_EXECUTIONS = ("host", "device")
 
-
-def set_execution(execution: str) -> None:
-    """Choose "host" (default, g++/ctypes) or "device" (Hexagon, one RPC)."""
-    global _EXECUTION
-    if execution not in ("host", "device"):
-        raise exc.BackendUnsupported(
-            "qualcomm", f"execution must be host|device, got {execution!r}")
-    _EXECUTION = execution
+_EXECUTION: ContextVar[str] = ContextVar(
+    "helion_hexagon_jit_execution", default="host")
 
 
 def execution() -> str:
-    return _EXECUTION
+    """The execution selected for THIS context. "host" unless scoped."""
+    return _EXECUTION.get()
+
+
+@contextlib.contextmanager
+def execution_scope(execution: str) -> Iterator[None]:
+    """Select "host" or "device" for the duration of the block.
+
+    Restores the previous value on every exit path, including exceptions, and
+    nests: an inner scope does not clobber the outer one's choice.
+    """
+    if execution not in VALID_EXECUTIONS:
+        raise exc.BackendUnsupported(
+            "qualcomm",
+            f"execution must be one of {VALID_EXECUTIONS}, got {execution!r}")
+    token = _EXECUTION.set(execution)
+    try:
+        yield
+    finally:
+        _EXECUTION.reset(token)
 
 
 def hexagon_jit(fn: Callable[..., object]) -> _HexagonKernel:
@@ -137,9 +163,9 @@ class _HexagonKernel:
         """Cross-compile and run on the DSP. Never falls back to the host."""
         from .device_jit import device_jit_runner
 
-        if self.path != PATH_SLOW:
+        if self.path not in DEVICE_PATHS:
             raise exc.BackendUnsupported(
-                "qualcomm", f"device execution supports {PATH_SLOW!r} only, "
+                "qualcomm", f"device execution supports {DEVICE_PATHS}, "
                 f"got {self.path!r}")
         tensors = [a for a in args if isinstance(a, torch.Tensor)]
         if len(tensors) != 3:
@@ -147,9 +173,14 @@ class _HexagonKernel:
                 "qualcomm",
                 f"device execution expects two inputs and one output, "
                 f"got {len(tensors)} tensors")
+        chosen = execution()          # read ONCE, for this call
         self.c_source = self.generate_source(*args)
         x, y, out = tensors
-        result, evidence = device_jit_runner().run(self.c_source, x, y)
+        result, evidence = device_jit_runner().run(self.c_source, x, y,
+                                                   self.path)
+        # the evidence reports the configuration THIS call ran under, not
+        # whatever the context happens to hold by the time somebody reads it
+        evidence["execution"] = chosen
         evidence["host_grid"] = grid0
         self.last_device_evidence = evidence
         out.copy_(result)

@@ -96,6 +96,7 @@ class LaunchSpec:
     """
 
     source_language: str          # "c++"
+    lowering_path: str            # slow | fast_fake | fast
     symbol: str                   # the generated entry point
     tensor_arity: int             # pointer parameters (inputs + output)
     input_count: int
@@ -136,12 +137,18 @@ _MASK = re.compile(r"indices_(\d+) < (\d+)")
 _DTYPE_OF_C = {"float": ("float32", 4)}
 
 
-def launch_spec_from_source(c_source: str) -> LaunchSpec:
-    """Read the contract off the generated source. No shape argument.
+def launch_spec_from_source(c_source: str,
+                            lowering_path: str = "slow") -> LaunchSpec:
+    """Read the contract off the generated source, plus the path that made it.
 
     Whether the object is size-specialised is a property of the SOURCE (does it
     carry a tail mask), not of the call that happened to produce it -- which is
     what lets 32 and 128 share one artifact honestly.
+
+    ``lowering_path`` is NOT in the source and cannot be: for a 1-D elementwise
+    kernel the slow and fast_fake emitters produce byte-identical text. It is
+    carried here so the two are different builds with different evidence, and so
+    a result can never be labelled with a path it did not run.
     """
     sig = _SIGNATURE.search(c_source)
     if sig is None:
@@ -193,6 +200,7 @@ def launch_spec_from_source(c_source: str) -> LaunchSpec:
 
     return LaunchSpec(
         source_language="c++",
+        lowering_path=lowering_path,
         symbol=symbol,
         tensor_arity=len(tensors),
         input_count=len(tensors) - 1,
@@ -370,12 +378,13 @@ class HelionDeviceJitRunner:
     def build_of(self, cache_id: str) -> _JitBuild:
         return self._builds[cache_id]
 
-    def build_for(self, c_source: str) -> _JitBuild:
+    def build_for(self, c_source: str,
+                  lowering_path: str = "slow") -> _JitBuild:
         """Cross-compile the generated C++ + a generated adapter."""
         import time
 
         tc = hx.CrossToolchain.from_env()
-        spec = launch_spec_from_source(c_source)
+        spec = launch_spec_from_source(c_source, lowering_path)
         adapter = adapter_cpp(spec)
         key = build_key(c_source, adapter, spec, tc, tc.dsp_arch)
         cid = key.cache_id
@@ -416,10 +425,10 @@ class HelionDeviceJitRunner:
         self.stats["sessions_opened"] += 1
         return s
 
-    def run(self, c_source: str, x: torch.Tensor, y: torch.Tensor
-            ) -> tuple[torch.Tensor, dict]:
+    def run(self, c_source: str, x: torch.Tensor, y: torch.Tensor,
+            lowering_path: str = "slow") -> tuple[torch.Tensor, dict]:
         """One RPC: whole array, grid looped on the device."""
-        b = self.build_for(c_source)
+        b = self.build_for(c_source, lowering_path)
         spec = b.spec
         for name, t in (("x", x), ("y", y)):
             if t.dtype != torch.float32:
@@ -457,7 +466,9 @@ class HelionDeviceJitRunner:
         evidence = {
             "source_origin": "helion_codegen",
             "execution": "device",
-            "path": "slow",
+            # the path this ARTIFACT was built for, carried from the spec so it
+            # cannot disagree with what was compiled
+            "path": spec.lowering_path,
             "mode": MODE_HELION_JIT_SINGLE_KERNEL_V1,
             "executed_mode": int(r.status.get("mode",
                                               MODE_HELION_JIT_SINGLE_KERNEL_V1)),
