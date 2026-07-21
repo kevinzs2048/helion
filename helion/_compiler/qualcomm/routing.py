@@ -47,12 +47,16 @@ class Path(str, enum.Enum):
 class Epilogue(str, enum.Enum):
     """Which float epilogue the caller is ASKING for.
 
-    ``DEFAULT`` is whatever the layout ships today -- Q4 means mode 17 -- and is
-    the only value any existing caller produces. ``SCALAR_IEEE`` asks for the Q4
-    fidelity kernel, mode 18, and is refused unless the caller ALSO passes
-    ``experimental_numerics=True``: mode 18's numerics status is pending, and a
-    path that becomes reachable by naming one thing is a path somebody reaches
-    by accident.
+    ``DEFAULT`` is whatever the layout ships today -- Q4 means mode 17, the
+    throughput path -- and is the only value any existing caller produces.
+    ``SCALAR_IEEE`` asks for the Q4 FIDELITY kernel, mode 18: the same integer
+    dot with the partial in VTCM and a scalar IEEE epilogue.
+
+    Since D4.1 mode 18 is production-ready, so naming the epilogue is enough --
+    no experimental authorisation is required. What did NOT change is that it
+    stays explicit: AUTO and the default never select it, because the two kernels
+    are a real trade (D2.1 measured M=1 1.512x, M=28 2.114x) and which side of
+    that trade a caller wants is not something routing can infer.
     """
 
     DEFAULT = "default"
@@ -149,7 +153,7 @@ NUMERICS_FOR_MODE = {
     fused.MODE_Q8_FUSED_U8_F32_V1: ns.Q8_FUSED_QF32_VALIDATED_V73,
     fused.MODE_Q4_FUSED_U8_F32_V1: ns.Q4_FUSED_QF32_VALIDATED_V73,
     fused.MODE_Q4_FUSED_U8_F32_SCALAR_EPILOGUE_V1:
-        ns.Q4_FUSED_SCALAR_IEEE_VTCM_V73_PENDING_MODEL,
+        ns.Q4_FUSED_SCALAR_IEEE_VTCM_V73,
 }
 
 # The default for a layout is unchanged: Q4 selects mode 17. Mode 18 is a
@@ -173,6 +177,12 @@ MODE_FOR_LAYOUT_EPILOGUE = {
 # selected. Every field is part of the key: this is deliberately not a general
 # "allow unvalidated numerics" bypass, because such a bypass would let any
 # future pending status ride in on a flag that was granted for a different one.
+#
+# Since D4.1 it authorises NOTHING REACHABLE: mode 18 carries the promoted
+# status and no longer needs it, and the pending status it names is not produced
+# by any mode. The mechanism and its tests stay because the next pending kernel
+# will want exactly this shape, and because deleting it would quietly remove the
+# proof that it was never a general bypass.
 EXPERIMENTAL_EXCEPTION = {
     "layout_id": pf.LAYOUT_HELION_Q4X4X2_KBLOCK_V1,
     "epilogue": Epilogue.SCALAR_IEEE,

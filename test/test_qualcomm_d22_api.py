@@ -45,6 +45,7 @@ Q8 = api.LAYOUT_Q8
 Q4 = api.LAYOUT_Q4
 M17 = fused.MODE_Q4_FUSED_U8_F32_V1
 M18 = fused.MODE_Q4_FUSED_U8_F32_SCALAR_EPILOGUE_V1
+PROMOTED = ns.Q4_FUSED_SCALAR_IEEE_VTCM_V73
 PENDING = ns.Q4_FUSED_SCALAR_IEEE_VTCM_V73_PENDING_MODEL
 
 
@@ -74,7 +75,7 @@ class TestRoutingContract(unittest.TestCase):
         self.assertFalse(ev["experimental_numerics"])
         self.assertTrue(ev["production_ready"])
 
-    def test_scalar_ieee_with_authorisation_selects_mode_18(self):
+    def test_scalar_ieee_selects_mode_18(self):
         d = decide(epilogue=rt.Epilogue.SCALAR_IEEE, experimental=True)
         self.assertIs(d.selected_path, rt.Path.FAST)
         self.assertEqual(d.mode, M18)
@@ -82,19 +83,16 @@ class TestRoutingContract(unittest.TestCase):
         self.assertEqual(ev["requested_epilogue"], "scalar_ieee")
         self.assertEqual(ev["selected_epilogue"], "scalar_ieee")
         self.assertTrue(ev["experimental_numerics"])
-        self.assertEqual(ev["numerics_status"], PENDING)
-        self.assertFalse(ev["production_ready"])
+        self.assertEqual(ev["numerics_status"], PROMOTED)
+        self.assertTrue(ev["production_ready"])
 
     def test_auto_never_selects_mode_18(self):
-        """Neither by default, nor by naming the mode without the epilogue."""
+        """The default is mode 17 for Q4 and mode 16 for Q8, still."""
         self.assertEqual(decide().mode, M17)
-        d = decide(mode=M18)
-        self.assertIs(d.selected_path, rt.Path.LEGACY)
-        # a REFUSED decision carries no mode: a mode field on a rejection is a
-        # field somebody later reads as "the mode that ran"
-        self.assertIsNone(d.mode)
-        self.assertTrue(any("production-ready" in r
-                            for r in d.unsupported_reasons))
+        self.assertEqual(decide(layout=Q8).mode,
+                         fused.MODE_Q8_FUSED_U8_F32_V1)
+        for exp in (False, True):
+            self.assertEqual(decide(experimental=exp).mode, M17)
 
     def test_an_unroutable_explicit_request_raises_rather_than_downgrading(self):
         """The failure mode this exists to prevent: asking for 18, getting 17."""
@@ -114,10 +112,20 @@ class TestRoutingContract(unittest.TestCase):
 
 
 class TestNegativeControls(unittest.TestCase):
-    def test_1_scalar_ieee_without_authorisation(self):
-        with self.assertRaises(rt.RoutingUnsupported) as cm:
-            decide(epilogue=rt.Epilogue.SCALAR_IEEE)
-        self.assertIn("experimental_numerics=True", str(cm.exception))
+    def test_1_scalar_ieee_without_authorisation_is_now_allowed(self):
+        """D4.1: naming the epilogue is enough. The flag is no longer a gate.
+
+        This test used to assert the refusal. The refusal existed because the
+        status was pending; D4 supplied the evidence, so what it was protecting
+        is gone. It is kept, inverted, so the change is visible in the history
+        rather than looking like a deleted safeguard.
+        """
+        d = decide(epilogue=rt.Epilogue.SCALAR_IEEE)
+        self.assertEqual(d.mode, M18)
+        ev = d.as_evidence()
+        self.assertFalse(ev["experimental_numerics"])
+        self.assertTrue(ev["production_ready"])
+        self.assertEqual(ev["numerics_status"], PROMOTED)
 
     def test_2_q8_handle_asking_for_scalar_ieee(self):
         with self.assertRaises(rt.RoutingUnsupported) as cm:
@@ -283,12 +291,13 @@ class TestCacheAndState(unittest.TestCase):
         self.assertEqual(tuple(out.shape), (2, 64))
 
 
-class TestStatusStaysPending(unittest.TestCase):
-    def test_production_ready_is_still_false(self):
+class TestPromotedStatus(unittest.TestCase):
+    def test_mode_18_is_production_ready_and_the_old_status_is_not(self):
+        self.assertIn(PROMOTED, ns.PRODUCTION_READY_STATUSES)
+        self.assertTrue(ns.is_production_ready(PROMOTED))
         self.assertNotIn(PENDING, ns.PRODUCTION_READY_STATUSES)
-        self.assertFalse(ns.is_production_ready(PENDING))
-        d = decide(epilogue=rt.Epilogue.SCALAR_IEEE, experimental=True)
-        self.assertFalse(d.as_evidence()["production_ready"])
+        d = decide(epilogue=rt.Epilogue.SCALAR_IEEE)
+        self.assertTrue(d.as_evidence()["production_ready"])
 
 
 if __name__ == "__main__":

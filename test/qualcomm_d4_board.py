@@ -18,9 +18,10 @@ The driver refuses a mixed configuration before it opens a session.
 
 Everything here goes through ``HexagonQuantizedLinear`` and the registered custom
 op with ``epilogue="scalar_ieee", experimental_numerics=True``. No device helper
-is called directly. The numerics status stays pending and production_ready stays
-False: passing D4 is what makes promotion *discussable*, and this driver does not
-promote anything.
+is called directly. This driver does not promote anything: it reports whatever
+status mode 18 currently carries and asserts every step agrees with it. When D4
+first ran that was the pending status; D4.1 promoted it on the strength of this
+run.
 
 Gates, thresholds, sampling rule and the token window are B2's, unmodified and
 imported rather than restated. The decisive-gap metric is D1's, restated here in
@@ -71,7 +72,13 @@ assert GENERATED_TOKENS == 16 and M1_DECODE_STEPS == 15
 
 M16, M17 = 16, 17
 M18 = fused.MODE_Q4_FUSED_U8_F32_SCALAR_EPILOGUE_V1
-PENDING = ns.Q4_FUSED_SCALAR_IEEE_VTCM_V73_PENDING_MODEL
+# Whatever mode 18 currently carries. D4 ran under the pending status and the
+# committed results record it; after D4.1 a re-run sees the promoted one. The
+# driver asserts CONSISTENCY with the routing table rather than a literal, so a
+# re-run is not self-contradictory and cannot silently accept the wrong status.
+MODE18_STATUS = rt.NUMERICS_FOR_MODE[
+    fused.MODE_Q4_FUSED_U8_F32_SCALAR_EPILOGUE_V1]
+MODE18_PRODUCTION_READY = ns.is_production_ready(MODE18_STATUS)
 GAP_RATIO_MAX = 0.5                             # D1's pre-registered rule
 PROJECTIONS = 48
 
@@ -171,7 +178,8 @@ def main() -> int:
         "assets": {k: assets[k] for k in (
             "model_id", "model_fingerprint_sha256",
             "tokenizer_fingerprint_sha256")},
-        "status": {"numerics": PENDING, "production_ready": False,
+        "status": {"numerics": MODE18_STATUS,
+                   "production_ready": MODE18_PRODUCTION_READY,
                    "promotion": "NOT performed by this driver"},
         "checks": [], "groups": {}, "negative_controls": [], "rounds": [],
     }
@@ -392,10 +400,12 @@ def main() -> int:
                           for r in per_step),
                       str(per_step[0]["epilogue"]))
                 if lname == "Q4":
-                    check(C, f"[{gname}] numerics stayed pending and NOT "
-                             f"production-ready throughout",
-                          all(r["numerics_status"] == PENDING
-                              and r["production_ready"] is False
+                    check(C, f"[{gname}] every step reported the mode-18 "
+                             f"status {MODE18_STATUS} "
+                             f"(production_ready={MODE18_PRODUCTION_READY})",
+                          all(r["numerics_status"] == MODE18_STATUS
+                              and r["production_ready"]
+                              is MODE18_PRODUCTION_READY
                               for r in per_step))
                 check(C, f"[{gname}] lm_head is still a CPU PyTorch Linear",
                       isinstance(model.lm_head, torch.nn.Linear)

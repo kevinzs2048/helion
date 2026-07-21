@@ -45,16 +45,23 @@ QF32_EPILOGUE_VALIDATED_V73 = "qf32_epilogue_validated_v73"
 Q8_FUSED_QF32_VALIDATED_V73 = "q8_fused_qf32_validated_v73"
 Q4_FUSED_QF32_VALIDATED_V73 = "q4_fused_qf32_validated_v73"
 
-# The Q4 fidelity mode (18): the same integer dot, the int32 partial in a per-RPC
-# VTCM lease, and a scalar IEEE epilogue that is bit-equal to the frozen fp32
-# order on the board. The arithmetic is settled; what is NOT settled is the
-# end-to-end token behaviour, which is D4 and has not run. The name says
-# `pending_model` because the error MODEL this path is entitled to -- the
-# tolerance entry derived for scalar IEEE -- has not been re-argued for a kernel
-# whose partial now lives in VTCM, and because a status that reads as finished
-# tends to be treated as finished.
+# The Q4 fidelity mode's PENDING status. HISTORICAL. Mode 18 carried this while D2.1/D2.2/D4 were being produced, and
+# the committed reports from those stages record it. It is kept so those files
+# can still be parsed and judged, and it is deliberately still NOT
+# production-ready -- no mode produces it any more, so nothing can be selected
+# through it.
 Q4_FUSED_SCALAR_IEEE_VTCM_V73_PENDING_MODEL = (
     "q4_fused_scalar_ieee_vtcm_validated_v73_pending_model")
+
+# The status D4 earned. The arithmetic was already bit-equal to the frozen fp32
+# order at the kernel level (D2.1); what was missing was evidence that the whole
+# recursion agrees, and that is what D4 supplied: three fixed prompts, sixteen
+# greedy tokens each, logits/hidden/KV bit-identical to the host bridge at every
+# step, tokens identical to both CPU references, decisive-gap ratio 0.0000.
+#
+# The scope of that evidence is exactly those three prompts at sixteen tokens on
+# GPT-2. It is not a claim about arbitrary prompts, models or lengths.
+Q4_FUSED_SCALAR_IEEE_VTCM_V73 = "q4_fused_scalar_ieee_vtcm_validated_v73"
 
 # Integer-only paths: no rounding exists, so there is nothing to validate.
 INTEGER_EXACT = "integer_exact"
@@ -68,6 +75,7 @@ ALL_STATUSES = (
     Q8_FUSED_QF32_VALIDATED_V73,
     Q4_FUSED_QF32_VALIDATED_V73,
     Q4_FUSED_SCALAR_IEEE_VTCM_V73_PENDING_MODEL,
+    Q4_FUSED_SCALAR_IEEE_VTCM_V73,
     QF32_EPILOGUE_UNVALIDATED,
     INTEGER_EXACT,
     UNKNOWN,
@@ -82,6 +90,7 @@ PRODUCTION_READY_STATUSES = frozenset(
         QF32_EPILOGUE_VALIDATED_V73,
         Q8_FUSED_QF32_VALIDATED_V73,
         Q4_FUSED_QF32_VALIDATED_V73,
+        Q4_FUSED_SCALAR_IEEE_VTCM_V73,
         INTEGER_EXACT,
     }
 )
@@ -112,6 +121,13 @@ STATUS_REASONS = {
         "VTCM lease: bit-equal to the frozen per-operation fp32 order on v73, "
         "but the end-to-end token evidence (D4) has not been produced and the "
         "error model has not been re-argued -- NOT production-ready"
+    ),
+    Q4_FUSED_SCALAR_IEEE_VTCM_V73: (
+        "fused Q4 with the scalar IEEE epilogue and the partial in a per-RPC "
+        "VTCM lease: bit-equal to the frozen per-operation fp32 order on v73, "
+        "and (D4) bit-identical logits/hidden/KV plus token identity against "
+        "both CPU references over three fixed prompts x 16 greedy tokens on "
+        "GPT-2 -- which is the extent of the model-level evidence"
     ),
     INTEGER_EXACT: "integer arithmetic; no rounding to model",
     UNKNOWN: "no evidence recorded",

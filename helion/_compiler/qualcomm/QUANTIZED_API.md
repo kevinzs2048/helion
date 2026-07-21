@@ -147,3 +147,66 @@ Numerics: integer paths are exact; the float epilogue is bit-judged in its scala
 form and envelope-judged (`V73_QF32_EPILOGUE`) in its vector form, with the
 subnormal and non-finite domain routed to the scalar path. See `NUMERICS.md` and
 `numerics_status.py`.
+
+---
+
+## Two Q4 kernels, and how to choose between them
+
+Q4 has two device kernels. They compute the same formula over the same packed
+bytes with different float arithmetic, and neither is a strict improvement on the
+other, so the choice is the caller's and routing never makes it.
+
+| | mode 17 (`epilogue="default"`) | mode 18 (`epilogue="scalar_ieee"`) |
+|---|---|---|
+| role | **default, throughput** | **explicit, fidelity** |
+| epilogue | qf32 vector | scalar IEEE fp32 |
+| int32 partial | consumed in-register | per-RPC **VTCM** lease, 128B-aligned, canary-bracketed |
+| judged by | `V73_QF32_EPILOGUE` envelope | **bit equality** with the frozen per-operation fp32 order |
+| numerics status | `q4_fused_qf32_validated_v73` | `q4_fused_scalar_ieee_vtcm_validated_v73` |
+
+Selecting mode 18:
+
+```python
+layer = HexagonQuantizedLinear.from_module(m, layout_id=api.LAYOUT_Q4,
+                                           execution="device", path="fast",
+                                           epilogue="scalar_ieee")
+```
+
+`epilogue` travels with the module through `deepcopy` and checkpointing.
+AUTO and the default never select mode 18; an explicit request that cannot be
+served (Q8 layout, non-v73 arch, K needing D > 16, N > 8192) raises
+`RoutingUnsupported` rather than quietly running mode 17. `experimental_numerics`
+still exists as a parameter so the D2.2/D4 assets reproduce, but it no longer
+gates mode 18 and it authorises no other pending status.
+
+### What mode 18 costs (measured, D2.1, one projection at a time)
+
+| | mode 18 / mode 17 |
+|---|---|
+| M=1, 48-projection weighted | **1.512×** |
+| M=28, 48-projection weighted | **2.114×** |
+| one M=28 prefill + 15 M=1 decodes | **1.728×** |
+
+The per-RPC VTCM acquire/release is inside every one of those numbers; nothing is
+cached across calls. The lease the resource scheduler sees is **262144 B** on
+every call, while the partial the algorithm touches is 768 B (D=3) or 3072 B
+(D=12) -- two different numbers that are never reported as one.
+
+At model level (D4) the DSP portion of a decode step is 121--137 ms against
+mode 17's 82--88 ms, but the CPU side (attention, KV, lm_head, activation
+quantisation and the correction) is 429--497 ms and dominates the step. Decode
+medians overlapping is not evidence that mode 18 is free.
+
+### What the fidelity evidence covers, and what it does not
+
+Mode 18's model-level evidence is **GPT-2, three fixed prompts, 16 greedy tokens
+each** (D4): tokens identical to both CPU references, and logits, final hidden
+state and all 12 layers of KV bit-identical to the host bridge at every step,
+decisive-gap ratio 0.0000. That is the whole claim. It is **not** a claim about
+other prompts, other lengths, other models, sampling, or batch inference.
+
+Unchanged and still true of both kernels: these are hand-written M5 C kernels
+cross-compiled for Hexagon -- **the Helion compiler does not generate them**.
+Only the 48 GPT-2 projections run on the DSP; embedding, LayerNorm, attention,
+softmax, GELU, residuals, the KV cache and lm_head stay in PyTorch on the CPU.
+The DSP is a DSP, not an "NPU" in any marketing sense.

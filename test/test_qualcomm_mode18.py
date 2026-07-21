@@ -89,8 +89,10 @@ class TestBuildContract(unittest.TestCase):
         self.assertEqual(k.mode, M18)
         self.assertEqual(k.arch, "v73")
         self.assertEqual(k.layout_id, Q4)
+        # D4.1 promoted the status; the contract in the key moved with it,
+        # which is what gives mode 18 a new build id for the same generated C.
         self.assertEqual(k.numerics_contract,
-                         ns.Q4_FUSED_SCALAR_IEEE_VTCM_V73_PENDING_MODEL)
+                         ns.Q4_FUSED_SCALAR_IEEE_VTCM_V73)
         self.assertTrue(k.flags_sha256)
         self.assertTrue(k.source_sha256)
         self.assertNotEqual(k.deps_sha256, _sha(""))
@@ -210,24 +212,29 @@ class TestNegativeControls(unittest.TestCase):
                          **kw)
 
     def test_auto_never_selects_mode_18(self):
-        d = self._decide(mode=M18)
-        self.assertIs(d.selected_path, rt.Path.LEGACY)
-        blocking = [r for r in d.unsupported_reasons if "production-ready" in r]
-        self.assertEqual(len(blocking), 1, d.unsupported_reasons)
-        self.assertIn(ns.Q4_FUSED_SCALAR_IEEE_VTCM_V73_PENDING_MODEL, blocking[0])
-        # D2.2 added the way OUT of this refusal to the message; naming it here
-        # keeps the two in step, so the reason can never become a dead end that
-        # tells a caller nothing about what to do.
-        self.assertIn("experimental_numerics=True", blocking[0])
+        """The invariant that survived promotion: AUTO does not choose it.
+
+        Before D4.1 mode 18 was unreachable because its numerics were pending.
+        Now it is production-ready and an explicit request gets it -- so the
+        thing keeping it off the default path is no longer the status but the
+        routing table itself, and that is what this asserts.
+        """
+        self.assertEqual(self._decide().mode, 17)
+        self.assertEqual(self._decide(layout_id=Q8).mode, 16)
+        self.assertEqual(rt.MODE_FOR_LAYOUT_EPILOGUE[(Q4, rt.Epilogue.DEFAULT)],
+                         17)
 
     def test_default_q4_still_routes_to_mode_17(self):
         d = self._decide()
         self.assertIs(d.selected_path, rt.Path.FAST)
         self.assertEqual(d.mode, 17)
 
-    def test_force_fast_on_mode_18_raises(self):
-        with self.assertRaises(rt.RoutingUnsupported):
-            self._decide(mode=M18, route_mode=rt.Mode.FORCE_FAST)
+    def test_force_fast_on_mode_18_is_honoured_since_d4_1(self):
+        """It used to raise on the pending status. The status is what changed."""
+        d = self._decide(mode=M18, route_mode=rt.Mode.FORCE_FAST)
+        self.assertIs(d.selected_path, rt.Path.FAST)
+        self.assertEqual(d.mode, M18)
+        self.assertTrue(d.as_evidence()["production_ready"])
 
     def test_a_q8_layout_is_refused_by_mode_18(self):
         with self.assertRaises(rt.RoutingUnsupported):
@@ -235,13 +242,15 @@ class TestNegativeControls(unittest.TestCase):
         self.assertFalse(rt.mode_accepts_layout(M18, Q8))
         self.assertTrue(rt.mode_accepts_layout(M18, Q4))
 
-    def test_the_status_is_not_production_ready(self):
-        s = ns.Q4_FUSED_SCALAR_IEEE_VTCM_V73_PENDING_MODEL
-        self.assertIn(s, ns.ALL_STATUSES)
-        self.assertNotIn(s, ns.PRODUCTION_READY_STATUSES)
-        self.assertFalse(ns.is_production_ready(s))
+    def test_the_pending_status_stays_unusable_and_unproduced(self):
+        """Kept for parsing the D2.1/D2.2/D4 reports; reachable by nothing."""
+        old = ns.Q4_FUSED_SCALAR_IEEE_VTCM_V73_PENDING_MODEL
+        self.assertIn(old, ns.ALL_STATUSES)
+        self.assertNotIn(old, ns.PRODUCTION_READY_STATUSES)
+        self.assertFalse(ns.is_production_ready(old))
         with self.assertRaises(ns.NumericsNotValidated):
-            ns.assert_production_ready(s, "mode 18")
+            ns.assert_production_ready(old, "the historical status")
+        self.assertNotIn(old, rt.NUMERICS_FOR_MODE.values())
 
     def test_k_beyond_the_scratch_is_refused_for_mode_18_only(self):
         big = pf.K_BLOCK * (fused.SCALAR_EPI_MAX_D + 1)
