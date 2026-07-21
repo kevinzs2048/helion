@@ -48,7 +48,8 @@ make every measurement and every judge meaningless.
 ## What the numbers mean
 
 Two different ratios, measured at M8/K2048/N512 and reported separately because
-conflating them overstates what a caller gets:
+conflating them overstates what a caller gets. The wall-clock rows are **as
+measured at M5-G**; the erratum below carries the current numbers.
 
 | measurement | value | what it is |
 |---|---|---|
@@ -57,11 +58,50 @@ conflating them overstates what a caller gets:
 | public API, fast vs `execution="host"` | 0.06× | the device path is currently **slower** than host at this shape |
 
 The kernel ratio is real and is the arithmetic result. The wall clock is
-dominated by transport: every call ships 1,114,272 bytes, of which **97 % is the
-packed weight blob, re-pushed even though it never changes between calls with the
-same handle**. Caching the blob on-device per `packed_cache_id` is the obvious
-next optimisation and is recorded as the baseline for it, not as a defect in the
-kernel.
+dominated by transport — but **not by the bytes**. See the erratum below.
+
+### Erratum (M6): the M5-G attribution was wrong
+
+M5-G said the wall clock was dominated by the packed blob, which is 97 % of the
+1,114,272 bytes shipped per call, and concluded that caching the blob on-device
+was the fix. That was arithmetic on byte counts, not a measurement, and
+instrumenting the call (`test/qualcomm_perf_audit.py`) contradicts it. At
+M8/K2048/N512, of a 173 ms call:
+
+| bucket | per call | note |
+|---|---|---|
+| `adb push` blob (1,048,576 B) | 54.9 ms | 97 % of the bytes, 32 % of the time |
+| `adb shell mkdir` (0 B) | 35.4 ms | no payload at all |
+| `adb pull` output (16,384 B) | 23.1 ms | |
+| `adb push` scale (32 B) | 21.8 ms | 32 bytes |
+| `adb push` activation (16,384 B) | 20.8 ms | |
+| resident `_request` (incl. FastRPC) | 9.4 ms | of which 3.0 ms is the kernel |
+| residual (host-side) | 7.5 ms | 4.3 % |
+
+A 32-byte push costs 21.8 ms and a zero-byte `mkdir` costs 35.4 ms, so the cost
+is **per adb invocation, not per byte** — a micro-benchmark puts the fixed cost
+at ~18 ms per process, with marginal bandwidth of 35–45 MB/s on top. This is a
+latency wall, not a bandwidth wall.
+
+The practical consequence is that M5-G's proposed fix was aimed at 32 % of the
+problem. Removing the blob push alone would have given 1.46×. **M6-T1 instead
+removed four of the five adb invocations** — activation, scale and output now
+travel inline over the resident pipe and the `mkdir` is gone — for 2.55× with the
+blob push still in place. Making the blob resident (M6-T2) is still worth doing,
+but it is the second lever, not the first.
+
+Current measured state after T1 (same board, same shape):
+
+| measurement | value |
+|---|---|
+| public API wall clock | median **67.9 ms**, p10 60.9, p90 93.6 |
+| adb processes per warm call | **1** (the blob push), was 5 |
+| device invoke | 2.5 ms |
+| vs `execution="host"` | 11.3× slower, was 32× |
+
+This erratum does not amend the M5-G commit. The number reported there was
+correctly measured; only its explanation was wrong, and rewriting history would
+hide a mistake worth being able to find.
 
 Numerics: integer paths are exact; the float epilogue is bit-judged in its scalar
 form and envelope-judged (`V73_QF32_EPILOGUE`) in its vector form, with the
