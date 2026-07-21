@@ -3800,6 +3800,15 @@ def default_hexagon_launcher(
         )
     import ctypes
 
+    # A DEVICE kernel runs the grid loop on the DSP, inside one RPC: the
+    # generated function still computes one tile per call, but iterating here
+    # would mean one FastRPC per tile. The kernel object says which it is; the
+    # host path below is untouched.
+    if getattr(hexagon_kernel, "handles_grid_on_device", False):
+        hexagon_kernel.launch_on_device(  # type: ignore[attr-defined]
+            grid[0] if grid else 1, *args)
+        return
+
     cfn = hexagon_kernel(*args)  # type: ignore[operator]
     call_args: list[object] = []
     for a in args:

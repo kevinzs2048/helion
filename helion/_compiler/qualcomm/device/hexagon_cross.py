@@ -68,6 +68,7 @@ class CrossToolchain:
     clang: Path
     version: str
     dsp_arch: str
+    clangxx: Path | None = None
 
     @classmethod
     def from_env(cls, dsp_arch: str | None = None) -> "CrossToolchain":
@@ -86,11 +87,16 @@ class CrossToolchain:
         out = subprocess.run(
             [str(clang), "--version"], capture_output=True, text=True, check=True
         ).stdout
+        # The C++ driver is resolved EXPLICITLY, beside the C one. Generated
+        # Helion kernels are C++ (`auto`, <cmath>); guessing a language from a
+        # file extension is how a build silently compiles the wrong dialect.
+        cxx = clang.with_name("hexagon-clang++")
         return cls(
             sdk_root=sdk,
             clang=clang,
             version=out.splitlines()[0].strip(),
             dsp_arch=dsp_arch or os.environ.get("HELION_HEXAGON_DSP_ARCH", DSP_ARCH_DEFAULT),
+            clangxx=cxx if cxx.is_file() else None,
         )
 
     def include_flags(self, device_dir: Path) -> list[str]:
@@ -186,6 +192,9 @@ def cross_compile_skel(
     numerics_status: str = "unknown",
     dependencies: Sequence[Path] = (),
     support_sources: Sequence[Path] = (),
+    cpp_sources_text: dict[str, str] | None = None,
+    omit_kernel_c: bool = False,
+    omit_adapter_c: bool = False,
 ) -> BuildResult:
     """Compile kernel + adapter + fixed wrapper + qaic skel into a DSP6 ``.so``.
 
@@ -198,6 +207,14 @@ def cross_compile_skel(
     ``dependencies`` are headers the build reads. Both go into the fingerprint by
     path, content hash and order, so editing one file makes every object built
     from the old one refuse to load instead of quietly still working.
+
+    ``cpp_sources_text`` maps a filename to C++ SOURCE TEXT. Those files are
+    compiled with the Hexagon C++ driver and everything else stays C: the
+    language is stated, never inferred from an extension. The final LINK uses
+    the C driver on purpose -- linking with ``clang++`` adds libc++/libc++abi to
+    NEEDED, which the accepted device artifacts do not carry, and the generated
+    code needs no C++ runtime. ``omit_kernel_c`` drops the empty kernel.c from
+    the compile line for builds whose kernel arrives through this argument.
     """
     tc = toolchain or CrossToolchain.from_env()
     d = device_dir()
@@ -217,13 +234,42 @@ def cross_compile_skel(
     sources = [
         d / "helion_hexagon_skel.c",
         d / "skel_wrapper.c",
-        adapter_path,
-        kernel_path,
-        *[Path(s) for s in support_sources],
     ]
+    if not omit_adapter_c:
+        sources.append(adapter_path)
+    if not omit_kernel_c:
+        sources.append(kernel_path)
+    sources.extend(Path(s) for s in support_sources)
     for dep in (*dependencies, *support_sources):
         if not Path(dep).is_file():
             raise CrossCompileError(f"declared dependency does not exist: {dep}")
+
+    cpp_written: list[Path] = []
+    objects: list[Path] = []
+    for name, text in (cpp_sources_text or {}).items():
+        if not name.endswith((".cpp", ".cc")):
+            raise CrossCompileError(f"C++ source must be .cpp/.cc: {name!r}")
+        src = workdir / name
+        src.write_text(text)
+        cpp_written.append(src)
+    if cpp_written and tc.clangxx is None:
+        raise CrossCompileError(
+            "C++ sources were requested but no hexagon-clang++ was found "
+            f"beside {tc.clang}; refusing to fall back to the C driver or to "
+            "the host compiler")
+    for src in cpp_written:
+        obj = src.with_suffix(".o")
+        cxx_cmd = [
+            str(tc.clangxx), f"-m{tc.dsp_arch}", *CODEGEN_FLAGS, "-fPIC",
+            "-c", str(src), *tc.include_flags(d), "-o", str(obj),
+        ]
+        rc = subprocess.run(cxx_cmd, capture_output=True, text=True)
+        if rc.returncode != 0:
+            raise CrossCompileError(
+                f"C++ compile rc={rc.returncode}\ncmd: {' '.join(cxx_cmd)}\n"
+                f"{rc.stderr or rc.stdout}")
+        objects.append(obj)
+
     cmd = [
         str(tc.clang),
         f"-m{tc.dsp_arch}",
@@ -231,6 +277,7 @@ def cross_compile_skel(
         "-fPIC",
         "-shared",
         *[str(s) for s in sources],
+        *[str(o) for o in objects],
         *tc.include_flags(d),
         "-o",
         str(so),
@@ -253,6 +300,15 @@ def cross_compile_skel(
             )
 
     fp = build_fingerprint(kernel_c, adapter_c, tc, dependencies, support_sources)
+    if cpp_sources_text:
+        # language, driver and version recorded explicitly: a later reader must
+        # not have to infer which dialect this object was built from.
+        fp["cpp_sources"] = [
+            {"name": n, "sha256": _sha256_text(t)}
+            for n, t in sorted(cpp_sources_text.items())]
+        fp["cpp_compiler"] = str(tc.clangxx)
+        fp["cpp_language"] = "c++"
+        fp["link_driver"] = str(tc.clang)
     fp["so_sha256"] = _sha256_file(so)
     manifest.write_text(json.dumps(fp, indent=2, sort_keys=True))
     return BuildResult(so_path=so, manifest_path=manifest, fingerprint=fp)

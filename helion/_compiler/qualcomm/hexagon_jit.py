@@ -65,6 +65,27 @@ def _host_param(arg: object) -> tuple[str, object]:
     raise exc.BackendUnsupported("qualcomm", f"host build arg type: {type(arg)}")
 
 
+# Process-level execution selection for the JIT. "host" is the default and the
+# behaviour every existing caller gets; "device" is opt-in and never inferred.
+# It is a module global rather than an environment variable on purpose: a board
+# path that switches itself on because of a stray variable in a shell is exactly
+# the kind of thing that makes a measurement unattributable.
+_EXECUTION = "host"
+
+
+def set_execution(execution: str) -> None:
+    """Choose "host" (default, g++/ctypes) or "device" (Hexagon, one RPC)."""
+    global _EXECUTION
+    if execution not in ("host", "device"):
+        raise exc.BackendUnsupported(
+            "qualcomm", f"execution must be host|device, got {execution!r}")
+    _EXECUTION = execution
+
+
+def execution() -> str:
+    return _EXECUTION
+
+
 def hexagon_jit(fn: Callable[..., object]) -> _HexagonKernel:
     """Decorator that JIT-compiles a Python function to a Hexagon C kernel."""
     return _HexagonKernel(fn)
@@ -81,6 +102,57 @@ class _HexagonKernel:
         self.c_source: str | None = None
         self._lib: ctypes.CDLL | None = None
         self._cfn: Callable[..., None] | None = None
+        self.last_device_evidence: dict | None = None
+
+    # -- device execution ---------------------------------------------------
+    @property
+    def handles_grid_on_device(self) -> bool:
+        """True when this call must be launched as ONE device RPC."""
+        return execution() == "device"
+
+    def generate_source(self, *args: object) -> str:
+        """Emit the C++ for these arguments WITHOUT compiling anything.
+
+        Shared by both executions so the device runs the same text the host
+        would have run -- the point of the whole exercise.
+        """
+        source = textwrap.dedent(inspect.getsource(self._fn))
+        fn_def = next(
+            n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef)
+        )
+        param_names = [a.arg for a in fn_def.args.args]
+        params: list[tuple[str, str]] = []
+        for name, arg in zip(param_names, args, strict=True):
+            c_type, _argtype = _host_param(arg)
+            params.append((c_type, name))
+        block_sizes = {
+            k: v
+            for k, v in self._fn.__globals__.items()
+            if k.startswith("_BLOCK_SIZE_")
+        }
+        return emit_for_path(self.path, self.name, params, fn_def.body,
+                             block_sizes)
+
+    def launch_on_device(self, grid0: int, *args: object) -> None:
+        """Cross-compile and run on the DSP. Never falls back to the host."""
+        from .device_jit import device_jit_runner
+
+        if self.path != PATH_SLOW:
+            raise exc.BackendUnsupported(
+                "qualcomm", f"device execution supports {PATH_SLOW!r} only, "
+                f"got {self.path!r}")
+        tensors = [a for a in args if isinstance(a, torch.Tensor)]
+        if len(tensors) != 3:
+            raise exc.BackendUnsupported(
+                "qualcomm",
+                f"device execution expects two inputs and one output, "
+                f"got {len(tensors)} tensors")
+        self.c_source = self.generate_source(*args)
+        x, y, out = tensors
+        result, evidence = device_jit_runner().run(self.c_source, x, y)
+        evidence["host_grid"] = grid0
+        self.last_device_evidence = evidence
+        out.copy_(result)
 
     def __call__(self, *args: object) -> Callable[..., None]:
         """Compile (once) and return the ctypes callable for the launcher."""
