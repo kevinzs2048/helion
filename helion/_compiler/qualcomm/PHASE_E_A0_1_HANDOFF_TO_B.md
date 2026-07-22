@@ -33,7 +33,7 @@
 ## E-A0.1 交付清单（六项任务全部完成）
 
 ### Task #1: Host bit-exact self-check ✅
-**Commit**: `2e6fb456` — Q8 fused projection host bit-exact self-check
+**Included in E-A0.1 runtime closeout commit**: `1cad42a1021835516d9429c0a630ba79e5d5b4ee`
 
 **交付**:
 - `test/test_qualcomm_phase_e_fused_host_bitexact.py` (6 tests, all pass)
@@ -52,7 +52,7 @@
 ---
 
 ### Task #2: Real device runtime entry ✅
-**Commit**: `4c1908e3` — Q8 fused projection real device runtime entry
+**Included in E-A0.1 runtime closeout commit**: `1cad42a1021835516d9429c0a630ba79e5d5b4ee`
 
 **交付**:
 - `HelionDeviceJitRunner.run_q8_fused_projection(...)` in `device_jit.py`
@@ -92,7 +92,7 @@ def run_q8_fused_projection(
 ---
 
 ### Task #3: Frozen packed in2 ABI ✅
-**Commit**: `92787a9b` — Freeze packed in2 ABI with validation
+**Included in E-A0.1 runtime closeout commit**: `1cad42a1021835516d9429c0a630ba79e5d5b4ee`
 
 **交付**:
 - `test/test_qualcomm_phase_e_packed_in2_abi.py` (8 tests, all pass)
@@ -121,7 +121,7 @@ def run_q8_fused_projection(
 ---
 
 ### Task #4: SDK 6.5 fresh-build verification (≥2x) ✅
-**Commit**: `9a3b7fc0` — SDK 6.5 fresh-build verification
+**Included in E-A0.1 runtime closeout commit**: `1cad42a1021835516d9429c0a630ba79e5d5b4ee`
 
 **交付**:
 - `test/test_qualcomm_phase_e_sdk_build.py` (9 tests, all pass)
@@ -149,7 +149,7 @@ def run_q8_fused_projection(
 ---
 
 ### Task #5: Adapter marshalling-only proved by test ✅
-**Commit**: `7de5dc4e` — Adapter marshalling-only proved by test
+**Included in E-A0.1 runtime closeout commit**: `1cad42a1021835516d9429c0a630ba79e5d5b4ee`
 
 **交付**:
 - `test/test_qualcomm_phase_e_adapter_marshalling.py` (8 tests, all pass)
