@@ -504,8 +504,8 @@ class HostRefRunner:
                                     np.ascontiguousarray(wscale),
                                     np.ascontiguousarray(ascale))
         self.calls.append(("epilogue",))
-        ev = {"execution": "host-ref", "build_id": "1bad9fa393cb3975518b883bdeae6a6e",
-              "symbol": "_hexkl_q8_epilogue_helion", "rpc": 1,
+        ev = {"execution": "host-ref", "build_id": SCALAR_EPILOGUE_BUILD_ID,
+              "symbol": SCALAR_EPILOGUE_SYMBOL, "rpc": 1,
               "input_partial_sha256": _sha(np.ascontiguousarray(partial).tobytes()),
               "session_cache_hit": True, "session_pool": self.session_pool,
               "canary_ok": True, "output_sha256": _sha(out.tobytes())}
