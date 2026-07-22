@@ -250,6 +250,59 @@ def run_projection_helion_codegen(
                             evidence=evidence)
 
 
+# --- D-A1 Part 2: Phase-D projection board manifest (B schema v1) -----------
+PROJECTION_SCHEMA_ID = "phase_d.gpt2_projection_codegen.v1"
+PROJECTION_MODULE = "transformer.h.0.mlp.c_fc"
+MODEL_STATE_SHA256 = "dba84d2c855de566de82c528dfbb95cca860ca1e9fe345cfc0abbb53fb7460af"
+Q8_CORRECTED_PARTIAL_BUILD_ID = "e654b0ccb69d8b9e303d31b69e49404c"
+Q8_CORRECTED_PARTIAL_SYMBOL = "_hexkl_q8_corrected_partial_slow"
+SCALAR_EPILOGUE_BUILD_ID = "1bad9fa393cb3975518b883bdeae6a6e"
+SCALAR_EPILOGUE_SYMBOL = "_hexkl_q8_epilogue_helion_q8_scalar_epilogue"
+# schema hash key -> Worker-B golden hash key (from harness _HASH_MAP)
+_GOLDEN_HASH_KEY = {
+    "act_u8": "act_u8", "blob": "hpk1_blob", "body": "packed", "scale": "wscale",
+    "sumw": "logical_sumw", "ascale": "ascale", "zp_u8": "zp_u8", "bias": "bias",
+    "corrected_partial": "corrected_partial", "prebias": "prebias",
+    "postbias": "postbias",
+}
+
+
+def emit_phase_d_projection_manifest(golden_entry: dict, *,
+                                     compiler_commit: str) -> dict:
+    """Build a ``phase_d.gpt2_projection_codegen.v1`` manifest for one Q8 case,
+    binding Worker-B's canonical hashes (``cfc_golden/manifest.json``) VERBATIM --
+    A recomputes none of them. The build ids / symbols / commit are the real D-A1
+    corrected-partial + accepted epilogue artifacts."""
+    if golden_entry["layout"] != "Q8":
+        raise ValueError("D-A1 Part 2 emits Q8 manifests only")
+    g = golden_entry["hashes"]
+    return {
+        "schema": PROJECTION_SCHEMA_ID,
+        "backend": "helion_codegen",
+        "source_origin": "helion_codegen",
+        "module": PROJECTION_MODULE,
+        "model_state_sha256": MODEL_STATE_SHA256,
+        "layout": "Q8",
+        "M": golden_entry["M"], "N": golden_entry["N"],
+        "K": golden_entry["K"], "D": golden_entry["D"],
+        "compiler_commit": compiler_commit,
+        "activation_zero_point_domain": "uint8",
+        "correction_owner": "partial_kernel",
+        "partial_build_id": Q8_CORRECTED_PARTIAL_BUILD_ID,
+        "partial_symbol": Q8_CORRECTED_PARTIAL_SYMBOL,
+        "epilogue_build_id": SCALAR_EPILOGUE_BUILD_ID,
+        "epilogue_symbol": SCALAR_EPILOGUE_SYMBOL,
+        "rpc_total": 2,
+        "wscale_and_sumw_same_blob": True,
+        "bias_on_host_after_epilogue": True,
+        "forbidden": {"mode16": False, "mode17": False, "mode18": False,
+                      "old_gap_b_partial": False, "handwritten": False,
+                      "host_fallback": False},
+        "hashes": {sk: g[gk] for sk, gk in _GOLDEN_HASH_KEY.items()},
+        "silicon_numerics": "not_tested",
+    }
+
+
 class HostRefRunner:
     """A board-free executor for A-side host verification (loads no SDK/ADB/
     registry). It computes the EXACT int32 partial and scalar-IEEE epilogue the
