@@ -1,0 +1,4040 @@
+{
+  "schema_consumed": "phase_e.gpt2_b3_decode_batch.v1",
+  "compiler_commit": "f6acc98a4775bf4951a22194c04e1da28c2bfc12",
+  "ruler_commit": "a229b2550e551a25a3158e76c264bdc88cda70c2",
+  "silicon_numerics": "not_tested",
+  "policy": "decode_fused_prefill_staged",
+  "batch_lanes": 3,
+  "logical_m_per_lane": 1,
+  "physical_m": 3,
+  "batch_axis": "session",
+  "selected_path": "fused_batch",
+  "fused_build_id": "15483e9e6ba495ded1125eb5f95721fb",
+  "fused_symbol": "_hexkl_q8_fused_projection_slow",
+  "fused_mode": 512,
+  "prefill_partial_build_id": "e654b0ccb69d8b9e303d31b69e49404c",
+  "prefill_epilogue_build_id": "1bad9fa393cb3975518b883bdeae6a6e",
+  "modules": {
+    "transformer.h.0.attn.c_attn": {
+      "layer": 0,
+      "module": "attn.c_attn",
+      "K": 768,
+      "N": 2304,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "15aef0974f9d723cb72ae8e018889a770b508af6e0d039ff9d668a338eb9bd6a",
+        "packed_body_sha256": "19df4e8dc2ad4ecbf16f1c6a210d7ec1e3ecbba03abf9971885b6b5523c2c47a",
+        "wscale_sha256": "32ef7f52f15e14788e0f82f2a4b4cc4cf601e5f6b2b862e600bf1e16789720f5",
+        "sumw_sha256": "4607ca681177d4b19ed3e866c5a2047530c80d2ba8ee6c6f3a4cfccd8b92f7f3",
+        "bias_sha256": "ef36c6f4fcc7f15fdb5882316834dc7e304ae5f9e8ae32673108c6efa441f787"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 0,
+        "module": "attn.c_attn",
+        "K": 768,
+        "N": 2304,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "08d8f255177bcfa85a6801866475975407f9ea3d38561ed48baec31972ba2b05",
+          "29d2a1327ecb82cd6c4a0eede5bf57ba6ae41c1e8e3129fd7e9c17d240ac8965",
+          "701bd1950451e229a3ae631d5742082e3824a80546148a49c63ac28c62ecd500"
+        ],
+        "lane_output_sha256": [
+          "583dc91be0bceaeff9071ec231fd671ccd723e555346eba1f8681c0fa142dbfd",
+          "8b42476b2307f079d452d95a8258961c8a6a6ec7ad63980780a9cedf5b3fedba",
+          "09844d756561fd235c166f4bd0e8ae3b8b07678bf080a88fafd45b0d34c8dcf4"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.0.attn.c_proj": {
+      "layer": 0,
+      "module": "attn.c_proj",
+      "K": 768,
+      "N": 768,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "c587c43202c2d9d8053b442a1b295585f27bb30470d7c731ae4d30610189b30e",
+        "packed_body_sha256": "707f546849146b7dfb1302600ce9649710d8349f9ba011eec2328cef94471698",
+        "wscale_sha256": "11286f7995aaba8f1b81afed5df365dc8395082eeaae9282e59fb9307535f4f5",
+        "sumw_sha256": "7db063f4c09486aa9c8c7eabe50ba6b03d6761fc319822ca2eeb1fa7c77f94f0",
+        "bias_sha256": "52c55de1fa9685a50e5bd91c5741fc9ad80c03671c1eec71d92010194140e9a7"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 0,
+        "module": "attn.c_proj",
+        "K": 768,
+        "N": 768,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "c1cd71380ec5253e399172b681b4a99b23ebc3f55ad0d35553dfe32ec31e5e4d",
+          "68513860c835f4f7183828d0250472b7af0f146c944af590fef09770ea0c343d",
+          "65794596bf7502010a7c35d9af8040a753bba295075be7bed79f7c56b50fcf90"
+        ],
+        "lane_output_sha256": [
+          "997e6796bf79faa93c164edd7817f2781a51f9bfe216ad3df9a31676a02263dc",
+          "aa3bccbcfa1d2706c180b4dd5185bcfea2f08c9e6a55b19f9c4e0bb960331a8c",
+          "5592840bffaf3fbd1d809b92134082faa45107b32d0437aca8e253dcca1f2e2f"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.0.mlp.c_fc": {
+      "layer": 0,
+      "module": "mlp.c_fc",
+      "K": 768,
+      "N": 3072,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "3dd6ca66ad7da9cca1d0247093f1ca29bcbbb582affdb8ee6f6e187f867e209f",
+        "packed_body_sha256": "52228a0829e25594a86f606a25aaa2a49d2f599c43977c18dbe074223fa93e23",
+        "wscale_sha256": "76d943464da52750420eeb164ce8b25281caf76e18b41bba20b2e23537bb1102",
+        "sumw_sha256": "ba42da1846e28fc3b4194414e09140aa00fc46dc0d8711952361e1ac4288d619",
+        "bias_sha256": "d71a74a230d32edd0a3e2562ba65a4cbc8ca1d1ff918a5f53468b0d096ad0086"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 0,
+        "module": "mlp.c_fc",
+        "K": 768,
+        "N": 3072,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "2214876f71580d67d354a6a3ec95923ab9b18882f31eb05aee731343dc0d7a7a",
+          "8e321009bea23ff675b1b3a956ab444aa7db39f228e7022560245341c5bf487b",
+          "4c3d784cd5dd93a3c2aa00714d7d9d6ffcbc9e77390424956af971d723ee9243"
+        ],
+        "lane_output_sha256": [
+          "54830db2240c8e345526bedfcc3a7a6dda0005319e810747016b22c962315b1f",
+          "40dfd3078191bf7995300d498429a5ccb2ed4c74a89b4a2da4c4f94b4a81e8a5",
+          "02a78b70c9078e7a2109f0917dfda295d32d724dc1ae372c16522aefcd152868"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.0.mlp.c_proj": {
+      "layer": 0,
+      "module": "mlp.c_proj",
+      "K": 3072,
+      "N": 768,
+      "D": 12,
+      "shared_static": {
+        "input_blob_sha256": "985bec1037f0b4c30fc389bd3f3ffc43901fa22a4ee2e4399c454624c4ddf71d",
+        "packed_body_sha256": "3abd3b6ef7a7c83e937d0205f87ff88b72f397fd0a82b2445b28c4f00c617bbe",
+        "wscale_sha256": "7879c000f28be825888673eec24c306ee9d9507fc07ae71902eb9de3e9058ccc",
+        "sumw_sha256": "001f0b67c6018840337ea4e366b283e9e6babcc00045a748d01ce6f07337f4ff",
+        "bias_sha256": "10a0e86f0d29a95ba16fa1a2cf5cca3ccc9b8c5cc21e82ed3169f40101e459be"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 0,
+        "module": "mlp.c_proj",
+        "K": 3072,
+        "N": 768,
+        "D": 12,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "dd800cfffffddcc52cc8de4ab43e3137527bf6971bc18fb0c49f895fbdb904fe",
+          "a2f5a36656d690f882dc73adfeff291d9cf322d8751f203466b7214136323d05",
+          "ee3ca34425fb5fb28979f107972ef72aa09c925fa92cfb62d9a27c2c7c1ec0bd"
+        ],
+        "lane_output_sha256": [
+          "686a463062e4224c31e215e68b396c62ab9e1cbf62688ec5092074b86ede768c",
+          "be57bab1cabe3787af8a931ef451388ad7186ee92653b742c4ca92093f52a251",
+          "d1cb2d5fdc2baad16470e6cf6ac45629adf40e12927be62e076ab9c71be36e05"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.1.attn.c_attn": {
+      "layer": 1,
+      "module": "attn.c_attn",
+      "K": 768,
+      "N": 2304,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "8175d6b57de77b6635991c57d95294fec315762f4efd29a6e562814b67acc446",
+        "packed_body_sha256": "7601b826b1fb4b1743b781d82172cc2aa31315808b76743917775e3009b6fa76",
+        "wscale_sha256": "a3a885a2b20f1e8e4974734a20e208e0aa2d841864384a039c5435cfb34f537a",
+        "sumw_sha256": "f7553a1239b71919aaa01cb38af15be565db3181afda1bf73697a85d4a205df6",
+        "bias_sha256": "467fba1ba8e52f8646c93bb101234c37b07fd51ba3cb5772c010e6aa68d1ed34"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 1,
+        "module": "attn.c_attn",
+        "K": 768,
+        "N": 2304,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "b4ecaeadf64b45c9564cdd8958a567b92bcdf4b10848087670f49666283776c3",
+          "db64426d666528b49d6d6e77b60ab06d5a338ee213678a1b0e568aaa217216b8",
+          "856b778605a9751081ceba285a32877c565b5fdef52effdb5b44e767bf48160b"
+        ],
+        "lane_output_sha256": [
+          "767191cc2720bb4c5c5ad4253408837c17ee07a9aeec987684e3d8e42f098adc",
+          "ff6a823ebfb03e7a6ef4daa7ff4462a78b70586c0359102a496f2fb48ee44d0b",
+          "1b6a12a7ee0aea6280c09ed9940ab1794dc123e9c3a5d0a74d6e0c366d76736c"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.1.attn.c_proj": {
+      "layer": 1,
+      "module": "attn.c_proj",
+      "K": 768,
+      "N": 768,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "a9d48666b0e7b5267b5bfd5e834fb1cbdffc66675c9afef9422b785ee99341d8",
+        "packed_body_sha256": "2497f3e0175362a7d7600302ff4de27366aafbb2740ee73dd6c76a36153cf3f0",
+        "wscale_sha256": "08e363eb2e1c653f0a9cf85bafa4152b3f0937f6ed27534241ce7a3cfc8cc925",
+        "sumw_sha256": "d9c51f4cd8ddffa0b91137c6076bbc9700e80f2a217add5fcff75cc89fc765d6",
+        "bias_sha256": "2637585a0b7a7cddc1cb97129712dcc3f1ee75cc4455cfb2429c956867ea24c5"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 1,
+        "module": "attn.c_proj",
+        "K": 768,
+        "N": 768,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "1b9eea3f339fc5d36e78de70f3c8de6f4b28184af21dec692168670e29c1f4bb",
+          "31fc4fe469a9ae3f459daa002c44d95d8f075862441e5d8bf8599f2df9cc3ff4",
+          "066e052fda30aba7da25853a064005643560d6ff63a4b7f4d67c411b736f4a63"
+        ],
+        "lane_output_sha256": [
+          "abcf0c9f22236061fe0e1b4854abe602b69d84df1c865c869edb93feebd53d74",
+          "b7c9f7533f8917ded5bee1119d55cc333c5b85fd88375a883e12839bd7128197",
+          "806af3927433fd5f6b2966eafc63117991105e25711176fc8b128b9778fddb58"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.1.mlp.c_fc": {
+      "layer": 1,
+      "module": "mlp.c_fc",
+      "K": 768,
+      "N": 3072,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "5d257abb78760292f1c76c8f8d65b6d9019216ecb3a07336ccff528ef146eec8",
+        "packed_body_sha256": "ecf099b81e73cb33a11a3e8567d911bfceedbb69daa7ec0a19f3093d7d28b44b",
+        "wscale_sha256": "092d736907823ba8e526b3810df880a9b0dfee1172c62b02d94b0118550bd30c",
+        "sumw_sha256": "d7107e5c90f59e9221d5a2953258b8f8d947ebbc67251f9ee951ea48c665b8c3",
+        "bias_sha256": "65347695d5a622d1f3a42b6a95b9010a1fce980dfd707abcefcb36088f9076d8"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 1,
+        "module": "mlp.c_fc",
+        "K": 768,
+        "N": 3072,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "42ad8d919d6c2ba9c5b284f5dfc901a34a169725063dd4549ac8f41af1c3925c",
+          "f06b29e7ce4196697d5d83bbdaab637c5fb6207e98efbc191a062fde2036d67b",
+          "974dd1c9b823058dcbdd5d0c2233e3cf740c8d6e96f4d1c1b7301a31b6fff7f9"
+        ],
+        "lane_output_sha256": [
+          "122ebb93fa29df6f24842151a0ce3007446132637352971c3b92ce1ce5e5d7b2",
+          "447e0e510ed40300f61784a575f8f0dca6e291aa68b75628d6e0550e45f9ede1",
+          "a630cd10798d6ea2850aad1ff45d5bf3fed2dd5e73a974eba0ac2727b94ae0e4"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.1.mlp.c_proj": {
+      "layer": 1,
+      "module": "mlp.c_proj",
+      "K": 3072,
+      "N": 768,
+      "D": 12,
+      "shared_static": {
+        "input_blob_sha256": "d2a3c0ea1f47fac3a115b1c8a600f1fa0fe52052ec9912c37a7281f5703169c9",
+        "packed_body_sha256": "1d8890f0438005989b0c64c1f110d25da7c931b91f06828c52e0a97148e4a2ac",
+        "wscale_sha256": "a72527ac2f9337d9a599d1f2b85fd796e8301429040945d1750c75213b123272",
+        "sumw_sha256": "2390d7746bf003b3f19df83205e3290702b5f97ff9f585527d755b755b8c408f",
+        "bias_sha256": "39965842da4b639219358ba6757393ade2d2d0b0b6eda6c5e51cad2ac4aec205"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 1,
+        "module": "mlp.c_proj",
+        "K": 3072,
+        "N": 768,
+        "D": 12,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "42db684a90afae5784b7d2527df50b9ed57fb902c3c0682d77ca87cd10d86892",
+          "480d7c4d40e9e811c650934fef1c1209d095658ec0f78efb0c33c8700b696dfa",
+          "2abc392b94b3749810f00baf6a97e550b7723352784a0783a641d8e794eed722"
+        ],
+        "lane_output_sha256": [
+          "b1a613821bb10505621ccdbb6722e58ab71667ca654b90604974c164e16128b1",
+          "eebaed684a4c1c386336b269bb0d44f4bd675cfc2d6c9897d821609ec783a57e",
+          "113f1d35b0bc7113f68c81876c1afb10ae0c518404d48fb2eac0541a9632f1af"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.2.attn.c_attn": {
+      "layer": 2,
+      "module": "attn.c_attn",
+      "K": 768,
+      "N": 2304,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "9b28de60e0fb4b37fb97c766afd4d2c2ffff02a67bff39023fcac93b1070d651",
+        "packed_body_sha256": "eeb6403664629e3ddc7796bd1860f25880f04f00ad816e57c5fc747cd592d273",
+        "wscale_sha256": "16f31ca6702f47b03cd4cf6aed9cc54951790318931c3be23969c8d9a575f718",
+        "sumw_sha256": "75a895f6581c666861b8570d6635a49f6b3ae7cc0b68161dd8e70265caa682c1",
+        "bias_sha256": "9cd34935245ac07685284ea2eac419f2a68bcbe8f045eecf262544d457678bc7"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 2,
+        "module": "attn.c_attn",
+        "K": 768,
+        "N": 2304,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "a164749eae39957542daa4fcf6935e98946928eb561e092935b34096d64d6c5f",
+          "81ba0c6b74ab3a2d31e9828ca7fed60b86bc9b1afcd35a0aeb9fa009d56e5f53",
+          "9e4bafae3153b3e9ea317ba624eb9765844a44f011f5dbc6165753130c722bc9"
+        ],
+        "lane_output_sha256": [
+          "27d03a78cc021f3166471df7ca47bfb8d43913a7121e6e5f888d216b93202553",
+          "0d02b58839c5b9e09a0ca2ae41491b9b50bbf6d1f69479764ee9c0b36e2bbb78",
+          "8ee5f4a67082dbec02bdfdada04070e626f7879a658b949b17b58c324bacc3b4"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.2.attn.c_proj": {
+      "layer": 2,
+      "module": "attn.c_proj",
+      "K": 768,
+      "N": 768,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "a4a3147a0fcd16cd9ca64406a8292d12486d80626578b91d5cd619c9ac62ad47",
+        "packed_body_sha256": "60f6615068c585a251b0727c13453edebf4f670ad0ba350b125f993135e36cca",
+        "wscale_sha256": "f440fcff6637c4cbaca53916741e39b83553803a57915107b839c539c7bcd6f7",
+        "sumw_sha256": "8f0717651fe396fdba8159fa6d45bdcde97dac163c7bc08b8caf59c63d164940",
+        "bias_sha256": "22dc4d1b92f2696b72362acd3238dc8491fe45d6ffa07f72747f35561fd1ff8e"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 2,
+        "module": "attn.c_proj",
+        "K": 768,
+        "N": 768,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "d7fe7348b1731956315f0d1d5199b5d7f0a4a703c31c60a680afba54bc45c767",
+          "1e7c76dbf866af3d86c323e0de3e0edd7bf0152b505c1a533ec1217fc076c839",
+          "9406cc638c60fe96691da15c63844aa65a9d68a22b56365d33eeb8cfe51ce120"
+        ],
+        "lane_output_sha256": [
+          "5e102319d6610c5f824eb9bdf8fc5a0f105ec0d4724b1b75b7d448c57db317c3",
+          "dba1cec71c243b38fe84c4321159cb3eeaa055311499421c631bf6b8f93460a1",
+          "7579422f9f8b53d867521a2100c0cea7fc595dd385daf72c6e6425c80e60eb64"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.2.mlp.c_fc": {
+      "layer": 2,
+      "module": "mlp.c_fc",
+      "K": 768,
+      "N": 3072,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "76fbc428c15292bd059cc800d50bf432978be6b8ada05b2bd32e061a1f66af88",
+        "packed_body_sha256": "10e931222eefafb670f762b0f128aad537e0579e966601420441a27cb449e071",
+        "wscale_sha256": "03ae057d903a2cddffa82439bff207829b1f5ef02097efdd0938a477f8062a29",
+        "sumw_sha256": "1d34d5fe3e812d1a61e51afed2864f2d5ec495f06350db0a8dcecd67435536fb",
+        "bias_sha256": "2765ac2cd7430cf0c1bb511e0ce3ff8ec36f13c3c7523e714f40358fec128ffd"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 2,
+        "module": "mlp.c_fc",
+        "K": 768,
+        "N": 3072,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "6acc3ceab4070258012929e1aaef59b08021418014c64f15fb1259f90e2b0c46",
+          "6d7c67f165c245994994e78029b4b72a0c22f2d3a2a5e649b9de9f516a412fd0",
+          "25ec10ff479c18e22d8013f3b823f52396a05d7d02e68cc6af5e45cb3c9051dd"
+        ],
+        "lane_output_sha256": [
+          "902e5cab9019443c545c14136aad9f2736b1fb76031819997cdccefdc9da374f",
+          "9021820954dfca1567559fc5b83fd9a831cc1647d162957a1d38950eba3bb757",
+          "74a1a68a73f1f7fea99e3227c557cf7a9851188b83cdc4e2df157f3cf85c5056"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.2.mlp.c_proj": {
+      "layer": 2,
+      "module": "mlp.c_proj",
+      "K": 3072,
+      "N": 768,
+      "D": 12,
+      "shared_static": {
+        "input_blob_sha256": "9aa87f47d7bdedef35f8387dff4b89768804b5e34e1ee4bbab242eaf3d892460",
+        "packed_body_sha256": "82fca342129c22381492e85b412ac0051ce2231804bc61eb6dc397dcf00d3296",
+        "wscale_sha256": "a559c4be6b363b2df1a03857fa2fe799f66bf1a6ebf409f0a8a968b044af03d6",
+        "sumw_sha256": "a8e490b7e193174eacbc0d15888fb4b3f8b0f4adb206d5ad1778229959783ed2",
+        "bias_sha256": "bc1394c11c732512984180b39a2b81d7d93b92654d19b59356f76b829d8653c1"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 2,
+        "module": "mlp.c_proj",
+        "K": 3072,
+        "N": 768,
+        "D": 12,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "058208bc2cb3c24eefee40ad5e0233e10a0a647da06f77f30333f2a2626a3ca1",
+          "5f0ab297e4307f1ba0ffdef3c82960d1ff6c76221d609efdf9c49cfc15d50e82",
+          "703ae945b25216192a5f59f23ddb99f256229527a3952a4cbe003716cf8bf322"
+        ],
+        "lane_output_sha256": [
+          "31381e26d7a443306f5be798123a202f7a8fb061d0c5bd95a7e17b87e93f71bd",
+          "2fb3b79c38c35eb5f9362dc1133ec5e6fe8112bb08e24206fa7028f775977fad",
+          "98f4cfe2a658a44065c648c4455d3c1861a42b13466178a2a996381a292a7a96"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.3.attn.c_attn": {
+      "layer": 3,
+      "module": "attn.c_attn",
+      "K": 768,
+      "N": 2304,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "c34b9ada77215094a574f76262bec9ab80987de6834803b97145e005b9e99b6b",
+        "packed_body_sha256": "8a9efb5e38fb7f5dcfcf006a1a7d4677b759e09e5d266a33198d14292f2ddc21",
+        "wscale_sha256": "7424a75da5946d3d358a267bb458c4699ae98211e4625a770b17f0c8a5cf6bda",
+        "sumw_sha256": "05c70024d34be39505e29ccfccaf6703f2c84196fb6636859a206d39ea9c3327",
+        "bias_sha256": "ccba1e26e98da0553ebde3f439ebfd477288a7019da77e7c4458d8e8ef9ba03e"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 3,
+        "module": "attn.c_attn",
+        "K": 768,
+        "N": 2304,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "1223d45a8f3f235686b1280b04e017c69fdca68ce6dcac83f1f2a63b37caff0d",
+          "e8ba2ef8c8d157efaf6810fde46ba8080f4eaf86c5aee547b47b8ca8d20e426e",
+          "1894bd236fa9325e2c37d9d9c17462d881527b954a819638e4b2ba021baeeb48"
+        ],
+        "lane_output_sha256": [
+          "370685ba41c221e6e1b2258ef5b26fbc0b718b53f81ffb2b91bcd88113b550eb",
+          "8aebc0a8ab5a3c360b69d4ad0c870b53fd7a502ca37583cad60254e559d4817a",
+          "fa0bd06f1523dabc40916196b3c5cef24dbd80a41afb5575cb4fae24858ff65a"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.3.attn.c_proj": {
+      "layer": 3,
+      "module": "attn.c_proj",
+      "K": 768,
+      "N": 768,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "d7b8c6703039ac15b1d8fa801514c314dbd1cc93ce57d6e972a04b65e12d0231",
+        "packed_body_sha256": "bf311b41efd111f68f01a4e8820a353e34b4d18fffa26bb27d3c50879958369e",
+        "wscale_sha256": "1817f372e43aeb24a7dd1a69bac749abf291c302d2c7b5feeef4a8c1d051fccb",
+        "sumw_sha256": "a196af7e6fc07c8ee9b13ba9385b2653f983a4cbef2c6005864f51ad6d6332b8",
+        "bias_sha256": "517b2e2187c251971aa455c516ab10cdc1ffb329b10e10668847e9d73a45d161"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 3,
+        "module": "attn.c_proj",
+        "K": 768,
+        "N": 768,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "aea5218db9b24d7323b001c560122ae8fb97d2556b65c887186164faec0ebeb3",
+          "707cd2d42d764ed4aac96195d71602fd1ccd85c64411f1c9ac8a235b9be0f958",
+          "0c610d909489a2bfdd614859678835d5800a0473d45d7e32c18e5de66fc80302"
+        ],
+        "lane_output_sha256": [
+          "bf1ef7af67f6f6219ecd381f582ee13e5cd78e471beecbf0e573ae47a9652fcc",
+          "5dae8e7a515565c6bdc05f5a8d1bfa2f7f3b1e22cefa8f92195fe6f9cafa80c5",
+          "2aa1eab3550199f4e8ada2dd9d23b53fbe001d199bf284f3f92691fc37709e36"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.3.mlp.c_fc": {
+      "layer": 3,
+      "module": "mlp.c_fc",
+      "K": 768,
+      "N": 3072,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "3a7556f7a67d9863cf5b77104db402bc6a61aeed890f3c4a9cdeb26b3c770bb8",
+        "packed_body_sha256": "d4226f37a13f291ebc9ae5ed3b8a73ca39026d7be35da8f57a962e97b36a2f3c",
+        "wscale_sha256": "acc1e706029358132dc5876d9cce36f6d81ea52202e441164672958e656b7c5b",
+        "sumw_sha256": "f95905e213c57fa45be9f1975a44211198f45551d9bf19309df2a9aedb63d6bf",
+        "bias_sha256": "1c8f1f1bae9d7a47c5c4dff6d3fbb59b6b04f03a2306f76f590c32eda1ce586e"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 3,
+        "module": "mlp.c_fc",
+        "K": 768,
+        "N": 3072,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "26211bae032d3cb777cd9bc5f4677f8511233e163352948002392d94ebe1f5a4",
+          "c40e7e254eaa73c41cef9fa3ae9b5bac3e81e2108f17df2b1f2931f94a5a1233",
+          "a511db21d48fcbd970b9bc9a8888a4bb6c0d714eea7d1f3a0518638e0ae279a6"
+        ],
+        "lane_output_sha256": [
+          "d7ce2441935485d65d7a82b6f05dd95d8fdd666a61a3eb6de02877ea36ccdd16",
+          "ee7bca426ebe75183e15bf8e14ea4062494ff26e9d93b6d0150c238bdf229160",
+          "fc554afb4d3ac60c2dcf11d05fcf0c8ee42addae9af316509e04aeac52af8ef2"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.3.mlp.c_proj": {
+      "layer": 3,
+      "module": "mlp.c_proj",
+      "K": 3072,
+      "N": 768,
+      "D": 12,
+      "shared_static": {
+        "input_blob_sha256": "e660c0f24d862395c201ee2caaedf6a32c52207bde5def67e771d141b00f9703",
+        "packed_body_sha256": "c64ceb573096d63c9b9e489d54187b3efea2a3bb8efc4d984b7bb2d073e5f579",
+        "wscale_sha256": "f360890b0cbc7ce4f98c972c0993c7d8bb077427e284bfd93edb0da8c9a4b0b3",
+        "sumw_sha256": "7dda6d02a75d2e22b1da1c3480dd07363155b76472f3eeb92bc7f3602a722fb5",
+        "bias_sha256": "203983d8a4b322ff0d0914a96537a9e42c27016b2589473c5eb733d546c28370"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 3,
+        "module": "mlp.c_proj",
+        "K": 3072,
+        "N": 768,
+        "D": 12,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "6b03a27c78f188e977a46f4d6201b88baad6c13191b4bd4e937a2275cd04f394",
+          "797dd3e87cba2365a8642e2cf809fb1c4eaaec180cba3ed09d9331288e451246",
+          "72e0b45aa3baa345125e958a28c9929ba8ab4c65f1fe191c36ede71e632c65d9"
+        ],
+        "lane_output_sha256": [
+          "45862a2ee275cbed9f5336743be3a679077b59ecddd5d6dba56b271546743296",
+          "720562290b716389315ba040e0d1d94926d9e62f2fb05408c04b1d7f2262db4c",
+          "4cde23ba24b875188b4c409aad5a41e03ccb8fb097feb2c66bf0b5def81b67a1"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.4.attn.c_attn": {
+      "layer": 4,
+      "module": "attn.c_attn",
+      "K": 768,
+      "N": 2304,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "a50674f710f4faf8908603f0595f08853b110e22063d865fb4a075d733bd8d6e",
+        "packed_body_sha256": "7ab4289fdac303d3ccd305eaf34ce22492f18d7de1545169daf06710e046ce64",
+        "wscale_sha256": "6f868ffaee9c2471abde1f237f993528e59bfb6829e26a43e6893b90eaec913d",
+        "sumw_sha256": "dcd4174727eb1fb513bb29ef750e5a7832470d9f6c749bc4efe917a164f66af1",
+        "bias_sha256": "13caa8e5d0cde4068374b220a6d61978f9eedeac7018a914d0c7d4494505109d"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 4,
+        "module": "attn.c_attn",
+        "K": 768,
+        "N": 2304,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "b75c9659a5e5508d5f7b667b5d398c2c05c8551364a32f6c48421da1362fc6c7",
+          "be6099ce2b7ccaca97c1522c366e5c14034603437d3048a23846a18b18d64238",
+          "6ef03f4b594db86ae965377c3f71e20b85b55b38b320fa04c48bc4678bb22a39"
+        ],
+        "lane_output_sha256": [
+          "0f6c63ec25ff7ca64a942986508d117af4eb610570ee86faa8aa3b1b7ff8fb36",
+          "b7ccf0beb83fadf8d493cb57826448a3129c723163a36a8c721ef11120e085f7",
+          "403aa2636af2371e547014c47da9f725e04946cd82b41ca05c12fbddf46277cf"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.4.attn.c_proj": {
+      "layer": 4,
+      "module": "attn.c_proj",
+      "K": 768,
+      "N": 768,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "f500bf8fec2c69ebcac13c94bee911a15e5337d2f219a52b6cf04018d1b33fa8",
+        "packed_body_sha256": "fe48bbf76696e757b5acb318c85ae1a34007ab3d426a1a08b6918f9bcbe3046d",
+        "wscale_sha256": "2c6f079cf407c5a534c22008e698cadbaca87d338b6dfe37f4b970c446aa31de",
+        "sumw_sha256": "c2110f2552def4df9c57e81cdf58381f85adc0e6f60d9ac91e998cee7a08f941",
+        "bias_sha256": "12ce61485860901638dbb967bfcfb3ae30939d345fbc2f5fc1fde99022c70e8e"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 4,
+        "module": "attn.c_proj",
+        "K": 768,
+        "N": 768,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "da975e61bfdc2e2b21facc4acf183157e75b2790756f2e2b8bf38dd1d47b7c6c",
+          "b376654cb4356a930b686aacfdb2155033694cd3d590423cb79dc3b04a573b82",
+          "37a0a538931eb799bf5ca93b6080478b36eac24333465d9681281d0e4c8c1059"
+        ],
+        "lane_output_sha256": [
+          "b93e30704e9b55855d02583e87ce3a3dbe87883d2cf66a3338332bf1ba804e79",
+          "bdd44976ff2402de1d9e7ece16fb338f2419f9b2519b481b45f08b5f06b83cf9",
+          "83076fc1af5bbcaa6aed9b41ae994d378c9d80dd4dac318c9bff433b306deaac"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.4.mlp.c_fc": {
+      "layer": 4,
+      "module": "mlp.c_fc",
+      "K": 768,
+      "N": 3072,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "b42913b3e8efad7c0248219f7baeae51a73b6d09eb1596d2b0fc813a76536768",
+        "packed_body_sha256": "19cb832c3cd6cde24dc21b175bfe0d1f8f902bcefacafcbf5c5b829259a3b3d3",
+        "wscale_sha256": "8b5989b74cd6119d3e37aaffdce170bac0527637d7c381afa26931f620f83924",
+        "sumw_sha256": "b9eacf3b5dec9e79cec82c62b168b666056c95dd3a1a8f8b7a50b5dc588cfbc4",
+        "bias_sha256": "2d18dab3491739f503390f1fb0d50925a296ecae2acbee224224c08456041bd5"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 4,
+        "module": "mlp.c_fc",
+        "K": 768,
+        "N": 3072,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "84f6fb94d203f8ff0b31c8fc795e2948a9a4dddfc759a52c9048b56c6a04c089",
+          "002947d42f67cb750962bbb3628b6d9eee6f12092fbdc2f5040bd98ae43be703",
+          "32d00a044562e977b6505d970688cfbb7616e95cba55c0257e0cd19a2498e930"
+        ],
+        "lane_output_sha256": [
+          "dba6f5234c7184f75d9666c919f52ce0d62b9235821cf8dbbdbda90a0476d787",
+          "08b1e2b9ce94034ad7da824523ae6047126812a131294399672daacabc12e86a",
+          "80d7cb467df8093c1c28c2caa6dd9186d035ee9dbe1280e064d80d27b8e6aee1"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.4.mlp.c_proj": {
+      "layer": 4,
+      "module": "mlp.c_proj",
+      "K": 3072,
+      "N": 768,
+      "D": 12,
+      "shared_static": {
+        "input_blob_sha256": "ffc137810f55bb5d46cc1002d7199d7858fb68dd32b06b84a521042cef69928b",
+        "packed_body_sha256": "3a55248b60a014e71512454bfa9b7c9361c08ee8bb6b639be65b60c8c04d2cfc",
+        "wscale_sha256": "3d2cd398a402020d7a55917baf18d8982bce12acd531f3e13113123dbca06529",
+        "sumw_sha256": "50dc12a1b806c8e8e6958a603e4cb601e20b7603eff41d240ac67ae175414c27",
+        "bias_sha256": "8357e8ef29c291564e7b24f12bba0419e67ebe68f9ec5b6e0434bec11f420af2"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 4,
+        "module": "mlp.c_proj",
+        "K": 3072,
+        "N": 768,
+        "D": 12,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "179d2fc15681b1f5c213f603f3025629c901b329937a27938a50de4eba4a7af1",
+          "2434349ec53ced286ab8263a00bd72cd9b2f9d27be72a7679fe50b482f5e5209",
+          "0d4c417f046c1ebefcb2e102c1e15b71c8d74faa89af32b1a8c966755ed918c7"
+        ],
+        "lane_output_sha256": [
+          "ab5254c0245ebbb04bd2ded1b17091f251ce35376dd704b2f0a4c9bc57d880fc",
+          "6d556dde366b9c0c6e04b686613ec2e9c33c888e71ac67fc14eef1bde5386642",
+          "ddbf62e91819364abc30aacd882c30eda81aaf84d004d5054e0b62896b7941ae"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.5.attn.c_attn": {
+      "layer": 5,
+      "module": "attn.c_attn",
+      "K": 768,
+      "N": 2304,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "04e49ebfad99069f3d9079abaef3b1ee7f9d188b4016c4d783f34f39fa6fd93b",
+        "packed_body_sha256": "bbea6d6f1e83c36acd714d7e1e4fae21d0226ebc589bfb89c239c3ad14973ca9",
+        "wscale_sha256": "f489d1b8e6b8980620a4891e7cf693bf722724b72cff05babfa6f6793833d5af",
+        "sumw_sha256": "3fcaa1ddf05dac1399c08cfc0f3b5a6a59079401d97ebb43ba525a77ce84c574",
+        "bias_sha256": "88f7a9fed056edb8150cecb3aa04108ca555d54f04fc8371693b643571d7ecd1"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 5,
+        "module": "attn.c_attn",
+        "K": 768,
+        "N": 2304,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "c46825eb41ed04316954c9c0b59ba8516ac11000419de739ec3e2b97be3b5de9",
+          "fa04de742b5bf23e9384d958bd4f34e7f9cc233f076e43f67ef3450d3fcb29ea",
+          "639b6ed7a8bdc5a1ef28ece846ece4ea020d08f24359fafb4212e6cd756d3929"
+        ],
+        "lane_output_sha256": [
+          "b148fe3173736a59ebcce1d7547b3b2a86da00a369eb9fb3fe8a4a177ec1738d",
+          "131982eee779e8d37714694e56edfe3aeb3338ba25f644c728a2ab71e1d60001",
+          "7f8ae16abca6becb54c3a0374aaa2683fdc4a0bcb17af488a7c9d6c3e4af1e2c"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.5.attn.c_proj": {
+      "layer": 5,
+      "module": "attn.c_proj",
+      "K": 768,
+      "N": 768,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "1365d35d05a34e9149e920ecd82bbd88374bba211bd4e96d2afd7fe7ee8c62af",
+        "packed_body_sha256": "0fa6d4cc349bf5ecab7d82eeab0e25e7e800309ebb82c29d540ccc3523c2d405",
+        "wscale_sha256": "f24c89c3c8bfb353f6a44bcbf27a9ba61793988f3ef4e1c5dd42d11da53ac9ad",
+        "sumw_sha256": "e76d58d1effe6c87704f6fe4450a7ee9559f5f6128d0d6fdfc932a35f4028f6c",
+        "bias_sha256": "257e6070c41a5ac1c1977f407249c38453370a7e2b7b7083b801178e4b07392b"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 5,
+        "module": "attn.c_proj",
+        "K": 768,
+        "N": 768,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "705455e5ea4f586e32c4303a3cc3f39a009eb3a2efa89ba99cee3aa5ecc341a7",
+          "e3306f97d817e029e9043cdf74d99cbb7896c608a5018ec7a8061bbea16b2da7",
+          "caebaf4aed1c8100cda3cf5c43a8fb8248e8551a898ba8c53223e49ce957800e"
+        ],
+        "lane_output_sha256": [
+          "154aac9f3d59275a507d090f5438962d5a3176a9556e8ae293a35431f2ef7fb3",
+          "2432d14b65878df82310b5830cce04984739a6382d5fa1c3013eaced8754a2fd",
+          "036a8b3cfebe99ea6d2297f4e2433572d8ee99718ca94b55e8de18c97dd66695"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.5.mlp.c_fc": {
+      "layer": 5,
+      "module": "mlp.c_fc",
+      "K": 768,
+      "N": 3072,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "4762ca34703f73c9784b2593efb15ddcce72ac8be24e764bc16eae63935fa5e5",
+        "packed_body_sha256": "4fd02107be0646a682af757af82747e39e1c5a0693c9ad9692900a5da0e69189",
+        "wscale_sha256": "8973f670e91ff51b96d9f5733297e9ee8c280ba5fd301087b67f3eec0ae3c5a6",
+        "sumw_sha256": "22d2cb6573d6f78b55c8524805d3226cdbca9cc13781ff5c8cb6ca96ceb33800",
+        "bias_sha256": "f9d1f6351e138e2a48744a782e398796ef21d667ea1c813646b7994ba137fbf3"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 5,
+        "module": "mlp.c_fc",
+        "K": 768,
+        "N": 3072,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "d06355eadbe7eb4c2c6ef3ffc4131177d0a218bb08ae976568dd39027128b5b9",
+          "481548ea98ed9856de0bc94f26e39514165bef8cf463271796b6b69127c5c341",
+          "f18556002cdef40c8e30633d2817c409c9f5874f3559a15f9bd360a945fec82d"
+        ],
+        "lane_output_sha256": [
+          "6ec9dc511ce23bb7fdfe7e920a1f3bd39ef01f62922443db94b59d661bbb3fa3",
+          "af5009eb8c1a4e16b3010b0e88f94300da5f4ed483b95db6b8fdb9b97b81de8a",
+          "3cb4a833ea4e3179e8aadc971b36c643b084195e97a2e77346cc3afc08edb5b4"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.5.mlp.c_proj": {
+      "layer": 5,
+      "module": "mlp.c_proj",
+      "K": 3072,
+      "N": 768,
+      "D": 12,
+      "shared_static": {
+        "input_blob_sha256": "6f80ac5246e075a9dbb0d0ffa1c83cbc6d632f9693d37af8ec850138b8e71be1",
+        "packed_body_sha256": "83879892c451bf306b7b0a29cd65626e97c1710803f443f430b870fc9f61edf6",
+        "wscale_sha256": "7d78296383093ffb3656e211448f7c62cafd5ba9c5f3aee8bd809077bfaf1bf6",
+        "sumw_sha256": "b22a6b874791a72e7a7e41036b8a399f66c7ffc4e2e74baf21987522502c7f18",
+        "bias_sha256": "0389e2ca03a50993765309402691f0312c269bb6d0194f3f80001ce7881086f2"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 5,
+        "module": "mlp.c_proj",
+        "K": 3072,
+        "N": 768,
+        "D": 12,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "d0f3df59f102aa8964eff59531d38efafef6e09e99b1d526bce8d0f5e0135e74",
+          "7da57c5d9c976a7f607aa0ab9899e8285a5b699694d093195be043d4c9bafeca",
+          "8cc3e0dd0f6c56ad761f31cede7c45319d719e9915a4283f979ce7d57772af85"
+        ],
+        "lane_output_sha256": [
+          "c999022ad1a2133c20ad3907f5cfae48f613aa3e3ac27a174f7c6e74a458cd31",
+          "292cab7a64febba797f31f9c4750c85227ff0a0854642062025d001e0103cac8",
+          "f68ee705e0fd50a5f1abe81bdb1bd6e444669ba7d1b651aab01b8698d231697d"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.6.attn.c_attn": {
+      "layer": 6,
+      "module": "attn.c_attn",
+      "K": 768,
+      "N": 2304,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "2d845614357237e7a98ddd74101e1588a3eb435f0141d0292f8b959f9448941a",
+        "packed_body_sha256": "8805737c0c9df9c92243481067cc9f524c885e0309d847e43a2715a1e0c03d59",
+        "wscale_sha256": "e30063adafa6b26d37edb3fc98222989354156c53f162c4742bb39e65240ec16",
+        "sumw_sha256": "fc43d3d90f32ec2861373b43b555b41622d37721e4c6bffd4dd8a7809d2a2f2b",
+        "bias_sha256": "60a1bbc9ad182f5bfeb2dbb60614a06c00551676ac7627ca044aff55b0247ccf"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 6,
+        "module": "attn.c_attn",
+        "K": 768,
+        "N": 2304,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "51546fad8325dcf7a281bcd9fc78f2fdda50fe4f03b31a933f1bd0677c6cdfff",
+          "477fdde8503e7427b4bb15acd24d90465465ebf6745fadaab89ec308f997286f",
+          "9747ad4fdeda536ec77574813a58f4174a8ec5b3eeab49adea9a6b4e2a84dc03"
+        ],
+        "lane_output_sha256": [
+          "c527d5466c2dfd058ed33419b4210b5beb9e64e2fb8e309e475603ef86033db4",
+          "9ab4e4176cb54a6fdd94f33b529577c4063c72b4431cf97138e17b7eeb266420",
+          "c5ee952b14231c45cbabf5da5b7b40525e7bd5eb219fe22219cc680314b0c4bb"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.6.attn.c_proj": {
+      "layer": 6,
+      "module": "attn.c_proj",
+      "K": 768,
+      "N": 768,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "9bc1064998afb7abdb0dd72c06b66df502c49a537a4314d683d8490fef390cf9",
+        "packed_body_sha256": "14787fc2fe35f64e8aa43c7fceb43075b957393e81123d2c53fce66d177b5a44",
+        "wscale_sha256": "36ce186eabc8806a55b260a1224faaa3aca79c2338c0e18111644a2f5b025d0e",
+        "sumw_sha256": "8972dd49735dd565958fda777fb30dd943fbfc13f510cc86ef33afd7b364e549",
+        "bias_sha256": "4798e6f3ed4910c11cc55ed530966fd4f747c25743739ad8de152ffef0996718"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 6,
+        "module": "attn.c_proj",
+        "K": 768,
+        "N": 768,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "0d5a7d9a99d419a68404f797679a60bbcc4172ffbe83becbe0dc1f73856e256a",
+          "afda4a1e3ebba044f6ae778af4d240608e6ab93c81bc8e9768ed6e9e3c85a14a",
+          "975f53dcecaa472925f0edcf5dda7cd029cfe0df456516ac32b04e7008edbd48"
+        ],
+        "lane_output_sha256": [
+          "4223bd2f4000c57f5a2a8d945f22518797b42731f57521f619a8cd060a9a5eb4",
+          "938259f50b9337bcc9dd0080ee365bd0b3c554313936dd48c89f362d61e06553",
+          "5f0e3fe80aebe9eb6084d15291fd4db6882da6abe5c9b58a7b321a9fb829084c"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.6.mlp.c_fc": {
+      "layer": 6,
+      "module": "mlp.c_fc",
+      "K": 768,
+      "N": 3072,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "92e90cbeb97b7e7f330f4d3d7e2ed1916d1efff5a0da44b21d2fdf30308037d0",
+        "packed_body_sha256": "290888b74974aabe40638b4ab3de473c859d51b3863d4c5f018e4627775ead0f",
+        "wscale_sha256": "55ffa747256ed34655ee3ef32b91d7cae360c6ac78c0b869ad8603a33c2df8d7",
+        "sumw_sha256": "66690d28ce7b9adfd0e7aff8c49aee8915c3220145a94e15e8a2c66aafd457ae",
+        "bias_sha256": "ee10d3e344c4f45d9c6f4e293ef30fc45513c1407139f5f2efbfeb62edf4571c"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 6,
+        "module": "mlp.c_fc",
+        "K": 768,
+        "N": 3072,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "3c696469a8c4f9c23a6642a9171eac5884822e3e336c5badf71432ea680afd08",
+          "97491fede31efeb9277bca20927b83ed09c2a2811ad01ddd794de99173891a72",
+          "4d8b06108427630aec07f7605ffbb08b7c3569fd78b521bba659fe74264371df"
+        ],
+        "lane_output_sha256": [
+          "e69beef16afb055bf37bbce6a8d6b235aa6d0d07f7054cc4bc6a8ac403194d59",
+          "3ff82a943ed6886b37004eab729f9859b4b33f11fd4d1a6dabc235ed0db88374",
+          "1ba78640c380a6f4d28f16d0d9daf4051830963f6ed180132489943ec24839d1"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.6.mlp.c_proj": {
+      "layer": 6,
+      "module": "mlp.c_proj",
+      "K": 3072,
+      "N": 768,
+      "D": 12,
+      "shared_static": {
+        "input_blob_sha256": "fa8292df031c972009947c655d05076c936079c12c22e86f8f742ded2b144f56",
+        "packed_body_sha256": "6a20690abc172d52985ee72dc54d84a63ea2b47451596c0f61a31a8b9dcab2ba",
+        "wscale_sha256": "6faa9f1b5221b15f8f77b9c862d7f911d56b0f57af583c89c6d96243ff25dd27",
+        "sumw_sha256": "a7bd8fafe0b06593187d70e28e8f678e96ca8b7b61af6d3c8836e8b3648e71e5",
+        "bias_sha256": "27a09ed1c198859314c993301fdd25b101107c42a8ea8dad0194a61e9e9fea61"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 6,
+        "module": "mlp.c_proj",
+        "K": 3072,
+        "N": 768,
+        "D": 12,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "cdd2329b412005687263b4c7963dc18736cbef47a85aa97c36db60f844474191",
+          "e2fef1745700c3708c8276706174cb5bfc0b8ff7b7b38ef68d9f685de536a59c",
+          "75af76610a07f6f39978eaafed7071631ebf8301f411dd77c9e1eaa5f60691cc"
+        ],
+        "lane_output_sha256": [
+          "0d6e7db8305f89119780ef861d70954ec22b027a7648bb5dc3a582f8ccd84019",
+          "90103fb69eb9f04c63459ea88e867ad9f618bd7ab2be46a58d7a477ec1a894db",
+          "cf5760f0289a6a0a1f8ad81a21b263c95e7b0a093f6937e1d24e0160de66e061"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.7.attn.c_attn": {
+      "layer": 7,
+      "module": "attn.c_attn",
+      "K": 768,
+      "N": 2304,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "98d86d5405161108dd1bd5a3483791e286ac4235bc2326d6b0c04ff41f173cde",
+        "packed_body_sha256": "1e27f0b74c6caef812763366cf336ad99d2e0c250bd63981e514ed6d913594b8",
+        "wscale_sha256": "06d43a2ea0897eeb0b6dc9f763abdc0209643a79519cef492ce215e668de906b",
+        "sumw_sha256": "dfd641e91b38ab665fb9b936eca71d81f2c3bae98083c2535e9bbecfe0f7acef",
+        "bias_sha256": "3c44f02bfaf0d3c7e299bd47f0e59421326e7fcdb8128a9dd38002e1245de5c4"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 7,
+        "module": "attn.c_attn",
+        "K": 768,
+        "N": 2304,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "568af0bc92caf0cfa41d1f9ac1a7f11a5c4a49391879cf3ccd42e8f2f829dd98",
+          "b5a48063bbfd5e93ec0a6141c31c62aeb3483423a5ae7373531fc0a43ba3b613",
+          "32da776648eca6ae420382eed44cd50e214e9729e1528551dd19e85d6bb72ea8"
+        ],
+        "lane_output_sha256": [
+          "5101c82d8abe22aca6c38d8480e04d4f6a7ddb7394e4a6239d12b9d995167869",
+          "c62a7117ad9e92c072e4492eec453fa2626bcb1d68d4c32b3d9fcc9fd77b1813",
+          "66dd5753fdff4525a880c6b611ca362b1ae3d3461d664b65b28815c734ba12d9"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.7.attn.c_proj": {
+      "layer": 7,
+      "module": "attn.c_proj",
+      "K": 768,
+      "N": 768,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "ab49aa93dc524df336472900011a6591124199c4c297202e108d3c13de4914f5",
+        "packed_body_sha256": "09ee6790b526bbc18dc7c71b576a3280f5c0eb303477780e3654f882873f94d1",
+        "wscale_sha256": "ef76703d18012a084a2d664c529222fc63d53570ff29256bbc86e6dab5530ca2",
+        "sumw_sha256": "81e964ea2e2f272939be59b24c8ff0ddcb07b729f9457ef9a1ee512621c3743a",
+        "bias_sha256": "4b7a5e213d9ee9872981592c873ef6f338c682ab5654c817e4014618502f5fb4"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 7,
+        "module": "attn.c_proj",
+        "K": 768,
+        "N": 768,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "c2dd9665fe3da73aa7f0341b0b5aca20f9df31165db72c380eb381c3b09e31d2",
+          "2d193305c8666f080b22204e8ddc8eb2b0596d00761b9d4f271492bc0959b2e2",
+          "f282ec225c9dd7c6115d96423d46c7c8284b1a17ff6dc6541af6228307879a12"
+        ],
+        "lane_output_sha256": [
+          "f0c68482725efc210a6f970e047b3408ba0d84ce58703c554055bab208041217",
+          "2f7dfc0e131c9dd21773b53be70b9a95d84b247a0e35080513097588a314d4b7",
+          "1431f39e9d0a82e460029013596c717339d9b4c3a9aa2c95c81c2edc03b84b52"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.7.mlp.c_fc": {
+      "layer": 7,
+      "module": "mlp.c_fc",
+      "K": 768,
+      "N": 3072,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "0fcddb31f833082f61457fef95defc236c055d1108d6a022c26e91981bd6a328",
+        "packed_body_sha256": "54e4b92feb2b3fc42a3a9398d327d09637b6e6a5202e92f0af591855a2a3a21f",
+        "wscale_sha256": "9c73a6a03538aa35c3bc431c851d8e5afacbbd7ef45a6bea4a6e5eb1e82710cc",
+        "sumw_sha256": "91fe9175765160baff584dfaf67534d647a6cbee63218cf02c760270c9992bc9",
+        "bias_sha256": "6688980419ea053fccede5261b04f7d86ffefd57a457b10c15e8ecc7961ffe02"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 7,
+        "module": "mlp.c_fc",
+        "K": 768,
+        "N": 3072,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "da46ed82ecea52df6953e0ec6ce38c7990971abb8d85e0fcfe7f72704b6e42be",
+          "22be66f09f1dcaf82bd2a3feaacd142d5319ade66ed1b358051a9def5e8f732e",
+          "166422d9387c60f36b551f98665f8ca303cfb9bc4ee82a96c9d4361e84971164"
+        ],
+        "lane_output_sha256": [
+          "62abb4793431d14e919a229e47c8f4062c4c621afcea633bfccc17359e89a8cb",
+          "2d94a2e70bf07c871093f038cb466b27d4c6edc9d1e31deb96ac3f82a0968602",
+          "cebb03b5d20451ffcba76ee63c74543d9afe6908dfa1c837e03806247962b3eb"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.7.mlp.c_proj": {
+      "layer": 7,
+      "module": "mlp.c_proj",
+      "K": 3072,
+      "N": 768,
+      "D": 12,
+      "shared_static": {
+        "input_blob_sha256": "4a0557448d342d2c94eac2cfee91367dfac42811bcce7093ae787c3299ee6663",
+        "packed_body_sha256": "7e7968a5a6d5f515aff3aacfa195dc7d9f558ebeab619d10c03a2267f5150699",
+        "wscale_sha256": "af48d51643f11617ce3cf21b0665ff1a8fa384f24f90a8aa34f5512c7afe0079",
+        "sumw_sha256": "5e9853132ff4370e69b4eadd517929d857cfab55729102df86483118f9e794bd",
+        "bias_sha256": "5d64a5ba0130a1ac1894a47f027322881d8bff3b3b38ea7f4d74ec72463c6dae"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 7,
+        "module": "mlp.c_proj",
+        "K": 3072,
+        "N": 768,
+        "D": 12,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "6b630852cd75385b6682685e11ffa3d0a526ab102dbd1602c5cd9939b1b27b9a",
+          "b4543dd296e80f49d7044889fabd957cf6cc09323e0a3117b71e5d7d012e0081",
+          "9bd5c5e8072a47a5b0a028d12f19b193cb161d671953d9c35651c1d2cc3dda3d"
+        ],
+        "lane_output_sha256": [
+          "7d63e0eadc719b5d568cf5c8eb284e800f2efaf1eef20ba69a5a6ca8534965e9",
+          "8e6a2dc138e2bca579cb9cbaf7afe9d6f0efe1ae244eae198b3e7d58fe7f306b",
+          "3307a496aa42973e082f69ce8663b4be4ad5fab9f70c56d86d550b8308d9cdcd"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.8.attn.c_attn": {
+      "layer": 8,
+      "module": "attn.c_attn",
+      "K": 768,
+      "N": 2304,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "f6238b2a5923bd5c4e40fa448506bc2bfd8dbb5c6025f817cf617b3c03a09a42",
+        "packed_body_sha256": "85a0466225527880876754b26c9bac4a5892083f2cef65fa95e528327a66a7b4",
+        "wscale_sha256": "9abc24ee06e9ad6a35bad0b961ef67ba1211c080ee672a4f71ef9e795291d454",
+        "sumw_sha256": "750b8e32287da25407cf051994dd6dd008031042acec57dcecf55cce7148dbf6",
+        "bias_sha256": "026218fac39588b78bfa747e12b81ccf9b558fbb15205fb55c9cec29509ce79a"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 8,
+        "module": "attn.c_attn",
+        "K": 768,
+        "N": 2304,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "c66869d67b34f61a30338ea0eb4bf0e7df08098dc21fda068981b3e9e0fd24d8",
+          "6b0c1f9f66a8eb1f402260c4ee57919c24b07c0ad00c37f9e732f979ab2d5c43",
+          "f924dd90b10185934f8af0b600197bdb765e17512ba7a5fd770945f20940a83f"
+        ],
+        "lane_output_sha256": [
+          "5f773cd6f14a1244f8c5e23d07b612f7751e4622c09124eba544bf5bd037a6b9",
+          "b1c66af81a5f8496851a7dedabf07e6e6e5fe8a8fe47b946cf33dc7d60df8fec",
+          "f68da12c10c883792b112503f2055667b4565f4f75045eb6f2b098f059011336"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.8.attn.c_proj": {
+      "layer": 8,
+      "module": "attn.c_proj",
+      "K": 768,
+      "N": 768,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "9e0d9a8b42ec6cc10225f28340c0b47f9b35009cd04a62138ebf9774a9652615",
+        "packed_body_sha256": "c7863dc0349c7a40509f1726cfe32742d52061342242576773948b35490e14c9",
+        "wscale_sha256": "812a3f5ed98ba5ee0373190e71e9d827ee941e0b03d9f2a2026ac82e04be5827",
+        "sumw_sha256": "d5f324d0fe2a94e5ee2d4155871e161bd26677a489c8a5c1b194a3eca4ff75e7",
+        "bias_sha256": "207a1897b77a033bc3c883232c86151bf2646f811c3c1dbe0a4da4f1f1e98527"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 8,
+        "module": "attn.c_proj",
+        "K": 768,
+        "N": 768,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "ec6bc59771439707462edfc3819801462a8c25fe2ab65c5902e4b0847a996dba",
+          "a3ce06bc93d4bdb5811a92c23ecf445ef131aa2da388d9faff75a79bd29c7077",
+          "2779a185bfc4ee4651c4b62f9d4affd8495a7aec2c388bd7fb282eaa37b69c97"
+        ],
+        "lane_output_sha256": [
+          "2e4a9d34f9fe817983fac1008b04ee2fb019510a88fc81e7d253fe0c2f7b39d9",
+          "4ee149c60cab7247f391a102a593d65b802329c4b8d3982cc91eaa054f79891c",
+          "80ef4adea9a3970ef07d39de0c6b84df080b88e5abebb60a411c8cd24c39c198"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.8.mlp.c_fc": {
+      "layer": 8,
+      "module": "mlp.c_fc",
+      "K": 768,
+      "N": 3072,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "97880bcff2b6de2da623f4c2ab3b5352916fc0957866a635b9f5e22cb43358f7",
+        "packed_body_sha256": "725193612eaa7e9a39e90998f66c7da46b4874ad39a26b4ad13fe88fba91b010",
+        "wscale_sha256": "c901b0c56fb20c23fa29f375c1efd9f1f0c35c816f0bf2299633b6c364ff2fbf",
+        "sumw_sha256": "2b0a0e8b20c4673d1c4d05d06846fd9593c668e12a958e3b719666008f5ed274",
+        "bias_sha256": "dad4ea7c1036088c2c3bf3525048a5e413705159c03a480157bd316fbffc8aed"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 8,
+        "module": "mlp.c_fc",
+        "K": 768,
+        "N": 3072,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "4d12ed00c77143a56f6023940c6eea6cdcb269281df7d2ab8c99e8b1c3392e77",
+          "e38bed294df944e7e152701ed22e17af6255452f82c632ab5d7b88fc7a04980f",
+          "b11ba2a72f0792966b5ed5fd23886685dd5c45be38a9a27e89a52610b625031d"
+        ],
+        "lane_output_sha256": [
+          "ca355be156319278cba95ad4927aaa2ee03cedf9a97f2452e98805409595515a",
+          "833046a821e99fe17c5f28de7ca8afec227ce2b6c60c686eba33aca668c94ec7",
+          "5bbb494b889b13ca806291a8515a8193f3566c7e99d533200fe6f1cdfaf5279f"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.8.mlp.c_proj": {
+      "layer": 8,
+      "module": "mlp.c_proj",
+      "K": 3072,
+      "N": 768,
+      "D": 12,
+      "shared_static": {
+        "input_blob_sha256": "01f8b0c1f20dfc8862da4217f027c1a7ac484a34bad4f9a7d752334247f7aa5c",
+        "packed_body_sha256": "0b2a9b31f4a6a04fe32dbfbba2428e6b56c73656ebfc637b40baebf2527ee5fc",
+        "wscale_sha256": "7239c60e35ab463ef5a8ded6fa86536603383a49d0ff0dec44a423055980d4d9",
+        "sumw_sha256": "8af67e135e19811f1aedce8396d15ace14d8e54dc7677dd00a203b307c5d000e",
+        "bias_sha256": "8055c6f339e4a3c4628a35ef92a2f503d30481022fc378380851a6edf9e96dad"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 8,
+        "module": "mlp.c_proj",
+        "K": 3072,
+        "N": 768,
+        "D": 12,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "d99324950851444debac7320c52fac2e03d3a25dd8a8a49313b58f1329182160",
+          "9620ce79ea90c917e6a0f49d5828957ce4f5425a34425294a0c0a7985776167a",
+          "3ae05566d2740cb509a50fde97a6437214cad5e69a6b9a4626a5b102cb212127"
+        ],
+        "lane_output_sha256": [
+          "a821068866ec461aa020f8584273bcd2a4bb13a74a38f1d78e28fcaf85e47bf9",
+          "bffc67720fc9a20f44b2ce793f6caa3df99d79481fb2c274df52032500949ff7",
+          "f960a3670bb5d97be9173930162f1bd2e5a1f620ff71c7e077958f9cf5f57638"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.9.attn.c_attn": {
+      "layer": 9,
+      "module": "attn.c_attn",
+      "K": 768,
+      "N": 2304,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "9fe1ee5684745457eb671ee2c259f78c30104408ef0d693ed640c847dd73cc79",
+        "packed_body_sha256": "6342a81d7e71892b10840b6775b85d2348d0b0327800f5a82e8e77ffa9aaeae3",
+        "wscale_sha256": "0e4c9abd461ebf1933004d47e883180ea74e4234aa5497f308d31b6cdf3c58ee",
+        "sumw_sha256": "951491f377a291a72255d62f90e9e47da258e30d6fab04f49564d546292bc83f",
+        "bias_sha256": "45efa4ee6ac320f7eb5449955b7ac0154c814d9874c375abd47b9001e2855fd9"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 9,
+        "module": "attn.c_attn",
+        "K": 768,
+        "N": 2304,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "d04668f60f0e5072b1c0fac32325d2cbf6f1880c560f6e7853d94a4161509fc8",
+          "a25e48ceb11708ace9f0f0ca143012b177e605e6bc4e175291bb36c96b05d423",
+          "1a34559d63bd654a52c94639c6852311fd24649dde9c7e2cacad0421e788eba7"
+        ],
+        "lane_output_sha256": [
+          "3fd1edfb5a49905509729df479d42d884ae62d036f70c8f6373de97919a21faa",
+          "244ad22dbd425bcda8a9f8eca8263b2a69d0701daa846d042f537c890fe1e749",
+          "ca520234d9f42c5ff099b8b3c3e64f58bcea6dbfda8b1307b5eb4d749a6a434d"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.9.attn.c_proj": {
+      "layer": 9,
+      "module": "attn.c_proj",
+      "K": 768,
+      "N": 768,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "61361676977ab7f3ca8662b7e3cd765ddb27c6efcc059c55087982f7ead3f148",
+        "packed_body_sha256": "e13a5def0ee6b2ac1dfeab39d651e22416fd6a1859dabad2e56135da249cf708",
+        "wscale_sha256": "8b4a11b6f9544791ec1fdce1130b71fba9e85016e70f2870e37ed9b67a70e099",
+        "sumw_sha256": "926686c248047de9a585298679ff5d3755ad043443f49c706da4b74dee6419f0",
+        "bias_sha256": "f5251700af6d9a6b3885cf9c7815d70c6ff17a0dc939c005465e4756c2ed55dc"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 9,
+        "module": "attn.c_proj",
+        "K": 768,
+        "N": 768,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "ba0e4385d859985e91a08baa0bd89dbf08fc4b3edee06823d58b3a7534a91674",
+          "658bcbd54a34bdc55dde2d96b06ade7c62e206f35f136401c62c61466d5c790b",
+          "e6ff16babc72d95f67fedaacb51047ce780e0ac74bd720ebc067ff96e29c30c1"
+        ],
+        "lane_output_sha256": [
+          "c0feb4ff500d1704850e9b307a60237e41c9a64c42a0c6728729874f5a2b6f01",
+          "0d28167b8272524b8eebbc34e0eab6ee153ccc11d38569c6a8598e964f36b69d",
+          "3226f840c2c0f8725a270f05420320a13b069e8cd13c0427c1cf3dbe77f12d54"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.9.mlp.c_fc": {
+      "layer": 9,
+      "module": "mlp.c_fc",
+      "K": 768,
+      "N": 3072,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "0c1cf83ed9216efdd2517132be097783c3d79f6065a429cf6b0014835405a7c3",
+        "packed_body_sha256": "e2ad1d847d9d89103ab196821c52475938acc75cba5fd232b9fcc28fd002b0d5",
+        "wscale_sha256": "971c822a6eef14df0427e4e5522525cde8b69f20911f394788f5abf6b99cadca",
+        "sumw_sha256": "f247b354e4587d9d96ef449de7bd0238d55d920a0eb096274d9421fe2fb188a4",
+        "bias_sha256": "f325dd48d6535236fc82f15c296c0ba72305107373084e7d83a2af7b61a01945"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 9,
+        "module": "mlp.c_fc",
+        "K": 768,
+        "N": 3072,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "41da53fa99a222007d8d082bee5c20c7fafe6a42ca69b716b16e453eb4397ae4",
+          "4ee86557baa18df8070c057ed7bbd2aa710cb2667970a5cd484f5cd61023763c",
+          "6e3e82b494185d1a07134f8dde675795b14e45b45728bbe1ced3e9d5d7ebec07"
+        ],
+        "lane_output_sha256": [
+          "bb938c573ce5e928fe4e79e16b0f9f670f0a0ad093d83b1b57a55eab579d5803",
+          "caef02b09de0aa5d3c1d4f68d6671ccad69f3eb79c45020981ba6c419efc9a6e",
+          "710468d179b60a7e3f1f04c74863105299cc7f6f1f10bcf30df7ac0b6820696a"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.9.mlp.c_proj": {
+      "layer": 9,
+      "module": "mlp.c_proj",
+      "K": 3072,
+      "N": 768,
+      "D": 12,
+      "shared_static": {
+        "input_blob_sha256": "de8fdde2f5eb2a52052f9803c8d7c4a019652265403f3e86c7a8970c30d08574",
+        "packed_body_sha256": "5a7b6deb1cd4c47e0227c5f93b68e7e5c7656b1d6b1de0a2f3005c00e5acc9ad",
+        "wscale_sha256": "88c693d487564553c7b7619ed313553cf3b83dc07398e349762afba2b5513fe6",
+        "sumw_sha256": "82ab2850c965f99838bd723d83c1899ed35afc66c99faf513b3874e4cbb58cf8",
+        "bias_sha256": "ff91b8d9d462396042d5ec07c14c7be91b701bcbe7aab999597ed78b6c7b59aa"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 9,
+        "module": "mlp.c_proj",
+        "K": 3072,
+        "N": 768,
+        "D": 12,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "1367185257b16006eb7d3a464c960496953b1f3a1031bb16689dc8111528c899",
+          "7e6f56e87df2091f6bd1a7cea2c406877030f676f8efe6f633535216e875607f",
+          "cd25bdf1136935795d0bd4c6f7746f656246105ee8c7337afe52a97bb39d27d8"
+        ],
+        "lane_output_sha256": [
+          "b043b0ebd770abb989c2ab8fc3c637aef15c4e2ef0a1825734542ce7e8c4a8f6",
+          "bb0d6b3bcc0f4ce68ea87f0a0509d481af0c8fee9e7cbfcb4aa1470d54d183d3",
+          "018d8bd0528fca945db451164913bb56698e635d904ea295ba08645119526a5c"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.10.attn.c_attn": {
+      "layer": 10,
+      "module": "attn.c_attn",
+      "K": 768,
+      "N": 2304,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "03b20b15cab35cdb31be41a1243ecf0f02573a3796afa5a96ecd536c2892b928",
+        "packed_body_sha256": "1207a4907dc537c6b7c3c17795918f51e0e8a2e6df5ebe30e3087740b94c02ad",
+        "wscale_sha256": "5b094853e47484433a00a770442d2ad341f25be05ebc91ed6cb8e8a8d33854d4",
+        "sumw_sha256": "317e8e3d4880a6757a939b787f7f6babc4c3201cb553110ea7e4b25b8d120a68",
+        "bias_sha256": "f9377e6334fdc42c0cabba230f355daf07ce76f6af20edfdc8ae8e1dd5eaa074"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 10,
+        "module": "attn.c_attn",
+        "K": 768,
+        "N": 2304,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "a9329cbd6117c0b8a1a51e27881f8890b892019093240c22563a54fa2d88c7b9",
+          "c45c3f909459829d9c526d48c8cce6fd8a08c0462ae5eff29fd317bb1a7a43e8",
+          "1c9f62ff074613fb39e3accfcef0cd97f4998c1c9f6020cdfe0ed108a7b59cc9"
+        ],
+        "lane_output_sha256": [
+          "6674d426cd141d767b7218ddcdf234aba1e0b6d88d55dff35d2809d711a90a83",
+          "31dda92785aabd4490c527dab1fbf1b76d8ea35aa8c016df3b25bcac58373141",
+          "3bcfc9b2cbd7552eb620715294c484a0e4e8e159abcde0be2adab767729b3156"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.10.attn.c_proj": {
+      "layer": 10,
+      "module": "attn.c_proj",
+      "K": 768,
+      "N": 768,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "f7178a79ac6c51230769106621a839818e99140f1a86113634c325f63f727c0c",
+        "packed_body_sha256": "32e74a4fcb7b9e69f55f271cf57488c2bc8890cbdfac03548954ec937c46d98b",
+        "wscale_sha256": "0382000b579225648f3d15a1f5bb58ba8d267d0c5b0f9443e25d472da7156df6",
+        "sumw_sha256": "c55f76db4047a240a0d0454111089ce5cbb8bf3aea553fd849c3a80ad7d89f82",
+        "bias_sha256": "5488c5c27460f555fd4b983213d51e8f57a91b10e9ce63aecaf1713008ba5c1b"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 10,
+        "module": "attn.c_proj",
+        "K": 768,
+        "N": 768,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "0e57b885f1398ee1ddde353c8b48a692b43a6719d0285cbc29e8b7b6e8fa4eb6",
+          "2e87456ac34f5834b936e005dcd3dd5f09e2b019883a891c6b1b6db1826810fd",
+          "2bd0c310265a6d932f501e3dd240dcf711bc4ec37ada66559a7e39395a5fc756"
+        ],
+        "lane_output_sha256": [
+          "abe37004604d086c355290b09af5a62272435a1aa29181b47980576b2b499f5a",
+          "6d341a80c56b447f731169c0c7dacd725b092d1ff7deec2abc1a94d503ebfb84",
+          "3c722e0cd71242fd560bf64d36ce9d5bc6743cd1b87c0a817b21f2b4fca11165"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.10.mlp.c_fc": {
+      "layer": 10,
+      "module": "mlp.c_fc",
+      "K": 768,
+      "N": 3072,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "ae894460c0434bc24a2efb3519d3344b4c78b9e4cc51fd2148b28ce150418519",
+        "packed_body_sha256": "e0d35e7d4f1c46576ce23ff9dd95f21fa8b4cc332152d0ac792ea33d18d8ec17",
+        "wscale_sha256": "a3297d4d95a361f8f347546a303e6f9a884368d861d800277df3a9e0a0624db4",
+        "sumw_sha256": "623288c5b40e11ee60b04afeaf1b77ca716d011e92d8be86cd2232a81399bc7b",
+        "bias_sha256": "2f0c88abc4d0c1871371cf5ee6ab71617ba71e0d7d428fb00d7a8f40dd859041"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 10,
+        "module": "mlp.c_fc",
+        "K": 768,
+        "N": 3072,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "78ac87e98b00de32e2e920360300e4ceba10a1a91790f561168bf1bf07bf189e",
+          "a65d3ef619baf3273c32d9aed7aef04e17e049aa3b4fe29a224c1a91a9a92ca0",
+          "1bc5c1aaab769c510a2bd9ed60a34b6115dfd41e69c6cff4f30b5d1e5281e977"
+        ],
+        "lane_output_sha256": [
+          "9920026bad17385227e2d2da65d48060d2dca0bb16a0b4d9876cb557e4a1d959",
+          "fda9fc09d0847672568d1530c05f52c4cf5d83fbcbb2fba556ef0a99c0d6f6b2",
+          "7cbc4ca4edf85c98c1567f373a4a8b9637a4c3c6a0015417d0a8cba64b0e80cd"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.10.mlp.c_proj": {
+      "layer": 10,
+      "module": "mlp.c_proj",
+      "K": 3072,
+      "N": 768,
+      "D": 12,
+      "shared_static": {
+        "input_blob_sha256": "26023ee4c24da9e64e24b08d2d8c625628ff10c7bfc286b6c5b2f752f6ef89a2",
+        "packed_body_sha256": "20156c9404475ea60bc998071b1835f2038084729e984dad7489e416e53e7146",
+        "wscale_sha256": "8ae8bcacc9f490219c5b215dffb628e9d40b504876b6cea18a9723df2bac67bb",
+        "sumw_sha256": "75ed4cca7659349d2ec315dcab376489f77eb170196e19e2573e36279ebc367b",
+        "bias_sha256": "9f76592c0f287e9d07f754e437e5eb382b52fb0f8f9fc98d83421b319e32404b"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 10,
+        "module": "mlp.c_proj",
+        "K": 3072,
+        "N": 768,
+        "D": 12,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "d179e01bf4706de6db48f5affbc1b9604217dcb437cce5a5aa8f3ae18aabd932",
+          "44ea560bc86a73ca05afba5e8099a4920f64a3f09d952f93add194c20868d258",
+          "78409f741be07ba93406f882a4a0b8426bd25e63bbb085ce71207b8caa0f749b"
+        ],
+        "lane_output_sha256": [
+          "0061639153e74bc1ba78275b47e012cf99ac9c14413b830c6f230956a9d4499e",
+          "70877d1cb02fcb2075a4cc2e8fba9108c42068aebe1c15271aea7e8b80297440",
+          "62474187b3ed2f93396c2a0e2f244942397cb6905ee0e5edee80cdb2ce101a5c"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.11.attn.c_attn": {
+      "layer": 11,
+      "module": "attn.c_attn",
+      "K": 768,
+      "N": 2304,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "23e86d15f4f35bde76366d74e5a639de35188a8dd808424c79dc925906650f0c",
+        "packed_body_sha256": "557251915abfbd2804e8e753a58035e1649256deacd00c1e76260f0ac75c85e5",
+        "wscale_sha256": "522124ca12c459c387e2eeac03ea1977372827c619a5e22371be3b382b8326d0",
+        "sumw_sha256": "f2c86b18b328b81205f1bc850fc4a2a4f09a9b982c295cab598f3e35e10119df",
+        "bias_sha256": "c6986457b215979836e0c8c4def716590f8d1db9ba372fc99007715cd1adf4b6"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 11,
+        "module": "attn.c_attn",
+        "K": 768,
+        "N": 2304,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "6a0d715a3c87f828f9ae8517297f5f8925602bcb3b254c8f4483807e5e89ef49",
+          "2b13d4282cfa33e6e3995e06cc4ab8b365f1d5d49ec6ee20e485e2ead9221387",
+          "160c5c541752aea38d7c215c70d79ec3c4abd1db1d4bdfc795b2104474bfa0e5"
+        ],
+        "lane_output_sha256": [
+          "008e6c967141471c3d8f931b4395280c0eec1c6cf9a1dd346ff7752298d0dbb6",
+          "7d10d8ff435ae55ed1191631440fd0d4e6c6d53809a973d850c977c7de90163a",
+          "b08466e6ffd1e036ee93e82059d33c691027d77ee6c0f284867a1559eaba2dc6"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.11.attn.c_proj": {
+      "layer": 11,
+      "module": "attn.c_proj",
+      "K": 768,
+      "N": 768,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "525ca0ed723ecf6073a92762a4e310e76ac26e38f8c1f07afc67db11a8581b55",
+        "packed_body_sha256": "b797ccbcc00b18abbfd091f27675f9c2dd0f9536da7b0547663101c1aae841cf",
+        "wscale_sha256": "0a880782628122a3e68c0f46ba8e78ff7bd891e55388c44c8eb54d4c68dbd02f",
+        "sumw_sha256": "b3055a3832c6625f4fd4f977673477a67bd6f3a2377655633e57968a9f6e8d94",
+        "bias_sha256": "9ff98d1c914971eb382ec53ddbf885c75db8c0d970626512d565922845d30213"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 11,
+        "module": "attn.c_proj",
+        "K": 768,
+        "N": 768,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "9e1e736b3222cef7b573533394eea890fc83b17e90016a38bf164eefebb6f581",
+          "180b2cd0343d0021919f475540ffb40b67f1d78f2480bbaa441af3a451b7fdc3",
+          "a7a2dc73e4e5c5ee08ca9be8c7918fa84224649695185e92b31714bd5bd0228b"
+        ],
+        "lane_output_sha256": [
+          "cb1c6555bc6ca27bca6679633d67239d2b768402950ed5068982feffa4cb1176",
+          "89e20ae5adcb14b845a0a3f1c919e613dda4ab649984799ee3ebe479c68cd77d",
+          "03d576be2681ac7384ba5afe159dc2aaec9977b81a38e90364020adb0f9a07d1"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.11.mlp.c_fc": {
+      "layer": 11,
+      "module": "mlp.c_fc",
+      "K": 768,
+      "N": 3072,
+      "D": 3,
+      "shared_static": {
+        "input_blob_sha256": "9486b311c20cce74e639a3c031da482ff4d0aad5ff44b89a5def233f9eb29837",
+        "packed_body_sha256": "e27135d06a080c414a5960c5d481ec362f2b39b72e4d984a593979ec7a245064",
+        "wscale_sha256": "67551a7f1a37e0bef4e07253f6f0799f17a8ed0fafccd26ad281dc79c48e3628",
+        "sumw_sha256": "9e4a7f7862de62daf363ac58e4274c2700728e7f69d64557d0ac8845c499bb49",
+        "bias_sha256": "9af0c1f873cd929c9ddfd672368e0292a46df76103b93fb53d1d76cf890f82f5"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 11,
+        "module": "mlp.c_fc",
+        "K": 768,
+        "N": 3072,
+        "D": 3,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "3dc7134f412629b3f07ecac24bb4434424d2a576b127ae78730296508b66b719",
+          "a5b7bb2f76e89c28a393bb3a4b5cadc4d7931932d2daa7b6755a0ceec167707d",
+          "821792c67ee26162554c85f20f203364d4394b3e270bb6e89ced31bd6b73eb20"
+        ],
+        "lane_output_sha256": [
+          "ad4da06bd840140a9f7976ccbf38b7b5a47b49ce591053c760cef2fbdaa99d80",
+          "2919073606dcb6ca1c47ad4206274b6bda42b440fd793d505c3c84fb960a55ec",
+          "0442cff7549d259d46f48fb9e787ab4866c49987ec59d18c04496cab1076b1e0"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    "transformer.h.11.mlp.c_proj": {
+      "layer": 11,
+      "module": "mlp.c_proj",
+      "K": 3072,
+      "N": 768,
+      "D": 12,
+      "shared_static": {
+        "input_blob_sha256": "7022cdda0c3d439b99304ca86aa24d2b97d6da6f8f5eaf0a7e0802e1addce1a3",
+        "packed_body_sha256": "e1bab9203dede28204ffe1201999d362426dc936c19d4d19df4645939035fb36",
+        "wscale_sha256": "2122d605219a1d46f14b847f465a075b06a9a7d4e1caf3df2ea1f5dc6c0ffef9",
+        "sumw_sha256": "b315caea5281eca2a3a3e609e393f6c5a83dd322863be8b2d2db31fec24af61d",
+        "bias_sha256": "1d87ba328b87dd9de0de3e323d52b375d9e4b9296734462462c3a1c6b21ae2bc"
+      },
+      "batch_decode_evidence": {
+        "decode_step": 0,
+        "layer": 11,
+        "module": "mlp.c_proj",
+        "K": 3072,
+        "N": 768,
+        "D": 12,
+        "n_lanes": 3,
+        "logical_m_per_lane": 1,
+        "physical_m": 3,
+        "batch_axis": "session",
+        "selected_path": "fused_batch",
+        "host_transport_rpcs": 1,
+        "host_loop_detected": false,
+        "lanes_batched_in_transport": true,
+        "device_kernel_invokes": 1,
+        "batch_fallback_to_per_lane": false,
+        "lane_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_output_session_ids": [
+          "Q8_short",
+          "Q8_mid",
+          "Q8_long"
+        ],
+        "lane_fused_build_ids": [
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb",
+          "15483e9e6ba495ded1125eb5f95721fb"
+        ],
+        "lane_fused_symbols": [
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow",
+          "_hexkl_q8_fused_projection_slow"
+        ],
+        "lane_fused_modes": [
+          512,
+          512,
+          512
+        ],
+        "lane_M": [
+          1,
+          1,
+          1
+        ],
+        "algorithm_changed": false,
+        "materialized_mdn": false,
+        "correction_owner": "fused_kernel",
+        "used_fma": false,
+        "used_qf32": false,
+        "lane_input_act_sha256": [
+          "89098fa82bf31d91f7a447095822384321e9408c45d98776e7e847df5e7355be",
+          "577084d5dee5447172c062e94187c3b6425cec5530dcb13b1284eb9a8bf0e3ce",
+          "fc9895514a56aa3cdc951ed82b544f5926be4dec607379368ff264e59c358ec3"
+        ],
+        "lane_output_sha256": [
+          "3621e17d40ecb3670e09b49e69246ec98cf31cccc84014543a71323add91b297",
+          "27355e5462871f3ef487e304c481c06e28fe8b2d3673cd1f78dd0ef1981e4101",
+          "e0ed4b31de4befbfd8b80c5bcffe55372b9ea546eff6f0986d8e216f47f8b36f"
+        ],
+        "lane_output_matches_e_a2": [
+          true,
+          true,
+          true
+        ]
+      }
+    }
+  },
+  "session_set": {
+    "n_lanes": 3,
+    "session_ids": [
+      "Q8_short",
+      "Q8_mid",
+      "Q8_long"
+    ],
+    "prompt_lens": [
+      7,
+      28,
+      67
+    ],
+    "logical_m_per_lane": 1,
+    "physical_m": 3,
+    "batch_axis": "session",
+    "n_decode_steps": 15,
+    "n_modules_per_step": 48,
+    "prefill_per_session_staged": true,
+    "prefill_batched": false,
+    "rpc_prefill_total": 288,
+    "n_batched_decode_ops": 720,
+    "rpc_decode_transport_total": 720,
+    "invokes_decode_total": 720,
+    "host_transport_rpc_total": 1008,
+    "device_kernel_invoke_total": 1008,
+    "any_host_loop_batch": false,
+    "any_batch_fallback": false,
+    "lane_to_session_stable": true,
+    "output_rekeyed_by_session": true,
+    "per_lane_tokens_bit_exact": [
+      true,
+      true,
+      true
+    ],
+    "per_lane_stepwise_logits_bit_exact": [
+      true,
+      true,
+      true
+    ],
+    "per_lane_final_hidden_bit_exact": [
+      true,
+      true,
+      true
+    ],
+    "per_lane_kv_bit_exact": [
+      true,
+      true,
+      true
+    ],
+    "per_lane_all_projection_outputs_bit_exact": [
+      true,
+      true,
+      true
+    ],
+    "distinct_decode_build_ids": [
+      "15483e9e6ba495ded1125eb5f95721fb"
+    ],
+    "distinct_decode_symbols": [
+      "_hexkl_q8_fused_projection_slow"
+    ],
+    "distinct_prefill_partial_build_ids": [
+      "e654b0ccb69d8b9e303d31b69e49404c"
+    ],
+    "distinct_prefill_epilogue_build_ids": [
+      "1bad9fa393cb3975518b883bdeae6a6e"
+    ],
+    "algorithm_changed": false,
+    "fused_source_changed": false,
+    "any_handwritten": false,
+    "any_host_fallback": false,
+    "lane_swap_detected": false
+  },
+  "rpc_ledger": {
+    "rpc_prefill_total": 288,
+    "rpc_decode_transport_total": 720,
+    "invokes_decode_total": 720,
+    "host_transport_rpc_total": 1008,
+    "device_kernel_invoke_total": 1008,
+    "rpc_total": 1008,
+    "invokes_total": 1008,
+    "rpc_seq_e_a2_all": 2448,
+    "rpc_phase_d_all": 4608,
+    "prefill_batched": false,
+    "any_batch_fallback": false
+  }
+}
