@@ -1,7 +1,7 @@
 {
   "schema_consumed": "phase_e.gpt2_decode_fused.v1",
   "policy": "decode_fused_prefill_staged",
-  "compiler_commit": "c436e097559857f18660c4a4c4725bf023117370",
+  "compiler_commit": "13460a31e80a7b45f89d8f65c9b23e7feef95ab8",
   "silicon_numerics": "not_tested",
   "rpc_ledger": {
     "rpc_per_prompt": 816,
