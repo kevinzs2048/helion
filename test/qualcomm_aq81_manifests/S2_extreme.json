@@ -20,7 +20,7 @@
     "out0": "int32[M,D,N]"
   },
   "build_id": "72575b673d1b6eb6888b62ef4152e108",
-  "compiler_commit": "PENDING_A_Q81A_COMMIT",
+  "compiler_commit": "a08b016871527ce030f0042bb084f2f65574e143",
   "generated_symbol": "_hexkl_q8_partial_helion_matmul_u8_i8",
   "golden_case": "S2_extreme",
   "hashes": {
