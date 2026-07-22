@@ -112,6 +112,10 @@ class ModelForwardEvidence:
                 {p["partial_build_id"] for p in self.compiler_projections}),
             "distinct_epilogue_build_ids": sorted(
                 {p["epilogue_build_id"] for p in self.compiler_projections}),
+            "distinct_execution": sorted(
+                {p["execution"] for p in self.compiler_projections}),
+            "all_execution_device": bool(self.compiler_projections) and all(
+                p["execution"] == "device" for p in self.compiler_projections),
             "any_host_fallback": any(p["host_fallback"]
                                      for p in self.compiler_projections),
             "any_handwritten": any(p["handwritten_mode_16_17_18_used"]

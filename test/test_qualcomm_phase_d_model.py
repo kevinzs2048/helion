@@ -148,5 +148,81 @@ class TestBackendSelectionExplicit(unittest.TestCase):
                              np.zeros(50257, np.float32), 50257)
 
 
+class TestModelInterfaceContract(unittest.TestCase):
+    """D-A3.1 interface contract: the surface Worker-B's D-B3.0 schema consumes."""
+
+    def _blobs(self, dtype, M):
+        return {mod: _blob_and_inputs(dtype, K, N, M, i)
+                for i, (mod, (K, N)) in enumerate(pdm.PROJECTION_SHAPE.items())}
+
+    def _one_forward(self, backend, blobs):
+        """One model forward = 48 projections, in the fixed GPT-2 order."""
+        for layer in range(pdm.N_LAYERS):
+            for module in pdm.PROJECTIONS_PER_LAYER:
+                act, blob, ascale, azp, bias = blobs[module]
+                _K, N = pdm.PROJECTION_SHAPE[module]
+                backend.run_projection(layer, module, act, blob, ascale, azp,
+                                       bias, N)
+
+    def test_execution_field_present_and_propagated(self):
+        # Every projection surfaces execution provenance lifted from BOTH RPCs.
+        # Under HostRefRunner it reads "host-ref" (never "device", never "mixed");
+        # on silicon the same field reads "device" -- that is how B asserts it.
+        for dtype in ("q8", "q4"):
+            b = pdm.GPT2CompilerBackend(pdp.HostRefRunner(), dtype)
+            self._one_forward(b, self._blobs(dtype, 2))
+            s = b.ev.summary()
+            self.assertEqual(s["distinct_execution"], ["host-ref"])
+            self.assertFalse(s["all_execution_device"])   # host-ref, not board
+            for p in b.ev.compiler_projections:
+                self.assertEqual(p["execution"], "host-ref")
+                self.assertEqual(p["partial_execution"], "host-ref")
+                self.assertEqual(p["epilogue_execution"], "host-ref")
+
+    def test_single_shared_runner_across_a_generation_session(self):
+        # A generation session (many model forwards) drives ONE runner instance;
+        # the backend never swaps or reconstructs it.
+        runner = pdp.HostRefRunner()
+        b = pdm.GPT2CompilerBackend(runner, "q8")
+        blobs = self._blobs("q8", 2)
+        n_tokens = 4
+        for _ in range(n_tokens):
+            self._one_forward(b, blobs)
+        self.assertIs(b.runner, runner)
+        # 48 projections x 2 RPCs x n_tokens calls all landed on the same runner
+        self.assertEqual(len(runner.calls), pdm.N_PROJECTIONS * 2 * n_tokens)
+
+    def test_static_artifacts_and_weights_not_recompiled_per_token(self):
+        # Across a whole multi-token session the device build ids stay at ONE
+        # partial + ONE epilogue per dtype, and every RPC reports a resident
+        # cache hit -- i.e. no per-token recompile or re-upload.
+        b = pdm.GPT2CompilerBackend(pdp.HostRefRunner(), "q4")
+        blobs = self._blobs("q4", 2)
+        for _ in range(3):
+            self._one_forward(b, blobs)
+        s = b.ev.summary()
+        self.assertEqual(len(s["distinct_partial_build_ids"]), 1)
+        self.assertEqual(len(s["distinct_epilogue_build_ids"]), 1)
+        self.assertTrue(all(p["resident_hit"] for p in b.ev.compiler_projections))
+        self.assertTrue(all(p["canary_ok"] for p in b.ev.compiler_projections))
+
+    def test_unsupported_shape_fails_loud_not_downgraded(self):
+        # A (K,N) the compiler artifact does not cover must raise, never silently
+        # fall through to a handwritten kernel or the host.
+        b = pdm.GPT2CompilerBackend(pdp.HostRefRunner(), "q8")
+        bad_act = np.zeros((1, 100), np.uint8)   # K=100 not a multiple of 256
+        with self.assertRaises(pdp.ProjectionUnsupported):
+            b.run_projection(0, "mlp.c_fc", bad_act, b"",
+                             np.ones(1, np.float32), np.zeros(1, np.int32),
+                             np.zeros(3072, np.float32), 3072)
+
+    def test_unsupported_module_fails_loud(self):
+        b = pdm.GPT2CompilerBackend(pdp.HostRefRunner(), "q8")
+        with self.assertRaises(ValueError):
+            b.run_projection(0, "attn.rotary", np.zeros((1, 768), np.uint8), b"",
+                             np.ones(1, np.float32), np.zeros(1, np.int32),
+                             np.zeros(768, np.float32), 768)
+
+
 if __name__ == "__main__":
     unittest.main()

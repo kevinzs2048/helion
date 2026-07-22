@@ -212,11 +212,25 @@ def run_projection_helion_codegen(
     # intermediate partial hash continuity: RPC-1 output == RPC-2 in0
     geo = pf.blob_geometry(layout_id, k, n)
     sumw_bytes = weight_blob[geo.sumw_off:geo.sumw_off + geo.sumw_bytes]
+    # Execution provenance, propagated verbatim from each RPC's runner evidence.
+    # The real device runner reports ``execution="device"``; HostRefRunner reports
+    # ``"host-ref"``. A projection ran on the device iff BOTH its RPCs did; any
+    # disagreement surfaces as ``"mixed"`` so a hidden host substitution of one
+    # stage can never read as device.
+    partial_execution = ev_p.get("execution")
+    epilogue_execution = ev_e.get("execution")
+    projection_execution = (
+        partial_execution
+        if partial_execution == epilogue_execution
+        else "mixed")
     evidence = {
         "module": name,
         "backend": "helion_codegen",
         "source_origin": "helion_codegen",
         "quant": quant,
+        "execution": projection_execution,
+        "partial_execution": partial_execution,
+        "epilogue_execution": epilogue_execution,
         "layout_id": layout_id,
         "M": m, "N": n, "K": k, "D": d,
         "partial_path": ev_p.get("executed_path", "slow"),
