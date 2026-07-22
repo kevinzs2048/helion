@@ -43,7 +43,23 @@ from . import q4_partial_device as qpd
 from .device_jit import HelionDeviceJitRunner
 
 SCHEMA_ID_Q4_V1 = "gapb.q4_partial_artifact.v1"
+SCHEMA_ID_Q4_V2 = "gapb.q4_partial_artifact.v2"
 ABI_TAG = "helion_hexagon_v4"
+
+# The frozen int4 correction contract (Worker-B ``14624d22`` CORRECTION_CONTRACT),
+# declared VERBATIM in a v2 manifest -- exactly these seven keys, no aliases, no
+# extras (B's validator rejects any drift or unknown key). The block only pins the
+# declaration; the object actually applying the correction is proven by the
+# source / disassembly + B's bit-exact silicon judge, never by this label.
+Q4_CORRECTION_CONTRACT = {
+    "logical_range": [-8, 7],
+    "stored_nibble": "logical+8",
+    "body_length": "K*N/2",
+    "correction_owner": "partial_kernel",
+    "correction": "-8*sum_act_per_m_d",
+    "partial_is_logical_int32": True,
+    "blob_sumw_consumed": False,
+}
 # The accepted q8 partial ids + the accepted epilogue id -- a Q4 build must
 # differ from all three (asserted in build_descriptor and the tests).
 Q8_PARTIAL_SLOW_BUILD_ID = "72575b673d1b6eb6888b62ef4152e108"
@@ -213,15 +229,20 @@ def build_descriptor(m: int, n: int, k: int, path: str = "slow") -> dict:
 def emit_manifest(golden_case: str, m: int, n: int, k: int, *,
                   compiler_commit: str, blob_identity: dict,
                   path: str = "slow") -> dict:
-    """Assemble a ``gapb.q4_partial_artifact.v1`` manifest for one case.
+    """Assemble a ``gapb.q4_partial_artifact.v2`` manifest for one case.
 
-    ``blob_identity`` is Worker-B's canonical Q4 blob hash-set for this case
-    (full/body/scale/sumw sha256 + body offset/length), copied verbatim -- A never
-    builds its own blob; the identity here is B's authority."""
+    v2 = the v1 fields + the REQUIRED frozen ``correction`` block (Worker-B
+    ``14624d22``). The correction block is exactly ``Q4_CORRECTION_CONTRACT`` --
+    seven keys, no aliases, no extras -- so B's ``validate_q4_manifest_v2`` /
+    ``validate_for_q4_t4`` accept it. ``blob_identity`` is Worker-B's canonical Q4
+    blob hash-set for this case, copied verbatim -- A never builds its own blob;
+    the identity here is B's authority. The build id / hashes / source / API are
+    unchanged from the historical v1 handoff (they are build-derived, not
+    manifest-derived); only the manifest declaration is versioned to v2."""
     d = build_descriptor(m, n, k, path)
     dd = k // qpd.K_BLOCK
     return {
-        "schema": SCHEMA_ID_Q4_V1,
+        "schema": SCHEMA_ID_Q4_V2,
         "path": path,
         "compiler_commit": compiler_commit,
         "build_id": d["build_id"],
@@ -243,19 +264,11 @@ def emit_manifest(golden_case: str, m: int, n: int, k: int, *,
             "scale_meta_sha256": blob_identity["scale_meta_sha256"],
             "sumw_meta_sha256": blob_identity["sumw_meta_sha256"],
         },
-        # extra provenance (not required by B's schema; B ignores unknown keys):
-        # the frozen correction contract, stated so it is auditable from the
-        # manifest and mirrored by the source/disassembly.
-        "abi": ABI_TAG,
-        "buffer_spec": {"in0": "uint8[M,K]", "in1": "full_q4_hpk1_blob",
-                        "in2": "empty_0_bytes", "out0": "int32[M,D,N]"},
-        "correction": {"owner": "partial_kernel",
-                       "formula": "minus_8_times_actsum_per_m_d",
-                       "partial_is_logical_int32": True,
-                       "blob_sumw_consumed": False,
-                       "stored_nibble": "logical_plus_8",
-                       "logical_range": [-8, 7]},
-        "silicon_numerics": "not_tested",
+        # the frozen correction block, VERBATIM (exactly these seven keys): the
+        # midpoint correction is in the partial kernel, out0 is the logical int32
+        # partial, HPK1 sumw is not consumed. Proven by source/disassembly, not
+        # this label; declared here because B's v2 gate requires it.
+        "correction": dict(Q4_CORRECTION_CONTRACT),
     }
 
 
