@@ -1,0 +1,56 @@
+{
+  "cases": {
+    "S3_coord": {
+      "blob": {
+        "body_length": 524288,
+        "body_offset": 128,
+        "body_sha256": "649235d40e744872a9cd2c32588bbcdd565e6eaafbce17fd4f366f138d281731",
+        "full_sha256": "cf0136425cc07b53038860afaf721fe9142d7b9c5bae7d254a19ea3dc87d9b17",
+        "scale_meta_sha256": "3035aac5fb87474c303702f9030301b4e6bb7aee93be3710b8ab8dcea201db70",
+        "sumw_meta_sha256": "4fe6ce0905b2d7b972f2d85845207a62f08465c0fa28cebfb9e3beac095f3e59"
+      },
+      "coverage": {
+        "7_7_511_hex": "0xffffbb91",
+        "d_all": true,
+        "last_col": true,
+        "last_kblock": true,
+        "last_row": true,
+        "rows": true,
+        "tiles": true
+      }
+    },
+    "S3_extreme": {
+      "blob": {
+        "body_length": 524288,
+        "body_offset": 128,
+        "body_sha256": "b31777961affba2276eeb7f83f14a8084141970bbf0f74e1c6245b7f32994d29",
+        "full_sha256": "d1ae8d2ff30b463e6a146ebf4bed3fe07bc0ba897569fc0922b8a2d9a5bc1bae",
+        "scale_meta_sha256": "3035aac5fb87474c303702f9030301b4e6bb7aee93be3710b8ab8dcea201db70",
+        "sumw_meta_sha256": "29a1b742092b725145510accced3d42dca1eca3d2bfdaab4c2001b52b88eda85"
+      },
+      "coverage": {
+        "7_7_511_hex": "0xffff7657",
+        "act_extremes": true,
+        "d_all": true,
+        "last_col": true,
+        "last_kblock": true,
+        "last_row": true,
+        "rows": true,
+        "tiles": true,
+        "wt_extremes": true
+      }
+    }
+  },
+  "runtime_bytes": {
+    "act": 16384,
+    "out_int32": 131072,
+    "packed_body": 524288
+  },
+  "schema": "gapb.q4_stress_inputs.v1",
+  "shape": {
+    "D": 8,
+    "K": 2048,
+    "M": 8,
+    "N": 512
+  }
+}
