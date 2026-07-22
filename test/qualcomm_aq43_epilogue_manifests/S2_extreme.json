@@ -45,7 +45,7 @@
     ]
   },
   "layout_id": 2,
-  "manifest_commit": "0000000000000000000000000000000000000000",
+  "manifest_commit": "a716f808fb6a0116350ff56e3f53debd233f9d1c",
   "mode": 256,
   "output_sha256": "976127f2af1deeac89e2a088641cfbb6e10a03e77a8c7cd201c6d38db4237684",
   "output_shape": [
