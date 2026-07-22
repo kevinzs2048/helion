@@ -4,7 +4,8 @@
 
 **Branch**: `phase-e-q8-fused-projection`  
 **E-A0 source commit**: `d7f052f1acae0be31fa29c72f1feb04b5cd80f4e`  
-**E-A0.1 runtime/effective tip**: `3a560e20` (this commit)  
+**E-A0.1 runtime closeout**: `1cad42a1021835516d9429c0a630ba79e5d5b4ee`  
+**E-A1 manifest commit**: `015f2de522aaf2895076abf098400c4113d2e903`  
 **Date**: 2026-07-23
 
 ## 构件身份
