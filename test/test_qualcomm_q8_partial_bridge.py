@@ -191,6 +191,70 @@ class TestBuildIdentity(unittest.TestCase):
         self.assertEqual(a, b)
 
 
+class TestBuildIdIdentityContract(unittest.TestCase):
+    """A-Q8.1a.1: the lowering PATH is in the build id; shape and inputs are not.
+
+    ERRATUM: the A-Q8.1a report called the build id "path-independent". That meant
+    the TOOLCHAIN absolute path (dropped from the key in favour of the toolchain
+    VERSION), NOT the lowering path. The lowering path IS in the id -- proven here
+    so slow / fast_fake / fast can never reuse each other's artifact.
+    """
+
+    BASE = dict(abi_version=2, mode=256, arch="hexagonv73",
+                kernel_sha="a" * 64, adapter_sha="b" * 64,
+                spec_build_sha="c" * 64, tool_sha="d" * 64, deps_sha="e" * 64)
+
+    def test_the_lowering_path_is_in_the_spec_build_hash(self):
+        s = qpd.q8_partial_spec("_hexkl_q8_partial_x", 1, 128, 512, "slow")
+        f = qpd.q8_partial_spec("_hexkl_q8_partial_x", 1, 128, 512, "fast_fake")
+        self.assertIn("lowering_path", json.loads(s.build_canonical()))
+        self.assertNotEqual(s.build_sha256(), f.build_sha256(),
+                            "slow and fast_fake must be distinct artifacts")
+
+    def test_build_id_changes_when_only_the_path_changes(self):
+        slow = jit.compute_build_id(**{**self.BASE, "spec_build_sha":
+            qpd.q8_partial_spec("s", 1, 128, 512, "slow").build_sha256()})
+        fake = jit.compute_build_id(**{**self.BASE, "spec_build_sha":
+            qpd.q8_partial_spec("s", 1, 128, 512, "fast_fake").build_sha256()})
+        self.assertNotEqual(slow, fake)
+
+    def test_build_id_is_invariant_to_runtime_shape(self):
+        s0 = qpd.q8_partial_spec("s", 1, 64, 256, "slow").build_sha256()
+        s1 = qpd.q8_partial_spec("s", 1, 128, 512, "slow").build_sha256()
+        s2 = qpd.q8_partial_spec("s", 4, 128, 512, "slow").build_sha256()
+        self.assertEqual(s0, s1)
+        self.assertEqual(s1, s2)
+
+    def test_shape_and_case_and_inputs_are_absent_from_the_key(self):
+        bc = json.loads(qpd.q8_partial_spec("s", 4, 128, 512, "slow"
+                                            ).build_canonical())
+        for forbidden in ("m", "n", "k", "d", "M", "N", "K", "D",
+                          "golden_case", "act", "blob", "input"):
+            self.assertNotIn(forbidden, bc)
+
+    def test_every_identity_component_changes_the_build_id(self):
+        base_id = jit.compute_build_id(**self.BASE)
+        self.assertEqual(base_id, jit.compute_build_id(**self.BASE))
+        for key in self.BASE:
+            mutated = dict(self.BASE)
+            mutated[key] = ("f" * 64 if isinstance(self.BASE[key], str)
+                            else self.BASE[key] + 1)
+            self.assertNotEqual(jit.compute_build_id(**mutated), base_id,
+                                f"build id ignores {key}")
+
+    def test_source_adapter_spec_are_each_in_the_key(self):
+        # each maps to a distinct compute_build_id argument
+        self.assertNotEqual(
+            jit.compute_build_id(**{**self.BASE, "kernel_sha": "9" * 64}),
+            jit.compute_build_id(**self.BASE))
+        self.assertNotEqual(
+            jit.compute_build_id(**{**self.BASE, "adapter_sha": "9" * 64}),
+            jit.compute_build_id(**self.BASE))
+        self.assertNotEqual(
+            jit.compute_build_id(**{**self.BASE, "spec_build_sha": "9" * 64}),
+            jit.compute_build_id(**self.BASE))
+
+
 class TestManifestsConformToV2(unittest.TestCase):
     """The six committed manifests match the v2 contract and B's canonical blob."""
 

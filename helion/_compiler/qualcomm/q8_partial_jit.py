@@ -124,12 +124,42 @@ def _ir_canonical(symbol: str) -> str:
     }, sort_keys=True)
 
 
+def compute_build_id(*, abi_version: int, mode: int, arch: str,
+                     kernel_sha: str, adapter_sha: str, spec_build_sha: str,
+                     tool_sha: str, deps_sha: str) -> str:
+    """The artifact build id: a content hash over EVERY field that must change
+    the artifact's identity.
+
+    The lowering PATH is inside ``spec_build_sha`` (the LaunchSpec's build
+    canonical carries ``lowering_path``), so slow / fast_fake / fast are distinct
+    artifacts and can never be reused for each other. The runtime shape (M/N/K),
+    the golden case, and the input bytes are deliberately ABSENT -- they are
+    per-call / per-case, not build identity.
+    """
+    return _sha("|".join([
+        str(abi_version), str(mode), arch, kernel_sha, adapter_sha,
+        spec_build_sha, tool_sha, deps_sha]))[:32]
+
+
+def _toolchain_and_deps_sha(spec) -> tuple[str, str, str]:
+    """(arch, tool_sha, deps_sha) -- toolchain identity by VERSION (not path)."""
+    from .device import hexagon_cross as hx
+
+    tc = hx.CrossToolchain.from_env()
+    dev = hx.device_dir()
+    deps = [dev / "helion_hexagon_abi.h", dev / "helion_pack_format.h",
+            dev / "helion_q8_partial.h"]
+    deps_sha = _sha("|".join(f"{p.name}:{_sha(p.read_bytes())}" for p in deps))
+    tool_sha = _sha("|".join([tc.version, tc.dsp_arch, spec.source_language,
+                              str(hx.CODEGEN_FLAGS)]))
+    return tc.dsp_arch, tool_sha, deps_sha
+
+
 def build_descriptor(m: int, n: int, k: int, path: str = "slow") -> dict:
     """The reproducible artifact identity for one shape: six hashes, the symbol,
     and the content build_id. Requires the cross toolchain (version/arch/flags)
     for the build_id, but compiles nothing and touches no board."""
     from .device import abi
-    from .device import hexagon_cross as hx
 
     compute = capture_partial_source(m, k, n)
     symbol = _symbol(compute)
@@ -138,18 +168,12 @@ def build_descriptor(m: int, n: int, k: int, path: str = "slow") -> dict:
     adapter = qpd.adapter_cpp(spec)
     ir = _ir_canonical(symbol)
 
-    tc = hx.CrossToolchain.from_env()
-    dev = hx.device_dir()
-    deps = [dev / "helion_hexagon_abi.h", dev / "helion_pack_format.h",
-            dev / "helion_q8_partial.h"]
-    deps_sha = _sha("|".join(
-        f"{p.name}:{_sha(p.read_bytes())}" for p in deps))
-    tool_sha = _sha("|".join([tc.version, tc.dsp_arch, spec.source_language,
-                              str(hx.CODEGEN_FLAGS)]))
-    build_id = _sha("|".join([
-        str(abi.ABI_VERSION), str(qpd.MODE_Q8_PARTIAL_DEVICE), tc.dsp_arch,
-        _sha(kernel_cpp), _sha(adapter), spec.build_sha256(), tool_sha,
-        deps_sha]))[:32]
+    arch, tool_sha, deps_sha = _toolchain_and_deps_sha(spec)
+    build_id = compute_build_id(
+        abi_version=abi.ABI_VERSION, mode=qpd.MODE_Q8_PARTIAL_DEVICE, arch=arch,
+        kernel_sha=_sha(kernel_cpp), adapter_sha=_sha(adapter),
+        spec_build_sha=spec.build_sha256(), tool_sha=tool_sha,
+        deps_sha=deps_sha)
 
     hashes = {
         "generated_source": _sha(compute),
