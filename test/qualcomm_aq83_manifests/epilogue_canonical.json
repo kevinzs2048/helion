@@ -1,0 +1,78 @@
+{
+  "_provenance": "Worker-B epilogue canonical input/output hashes, transcribed verbatim from gap-b-verify 6b4714fb (epilogue_canonical_evidence.json). A binds these; A builds no input.",
+  "cases": {
+    "S0_coord": {
+      "D": 1,
+      "M": 1,
+      "N": 64,
+      "ascale_sha256": "2b25a30c4e66bc0d3039328d0b9949fcb505398d619f11038d972b4a795a258e",
+      "output_sha256": "764dfcccccbf08db60a34ce0157d919be053c67dfb7d80243501f818d23a6894",
+      "partial_sha256": "1e0937095ffabd380d9414488c22d5aee2e28a77433ed083b1b510941d0f70de",
+      "wscale_sha256": "1e3b1545b71dfa2c55c7ce865cea13406919495f29ae63d80396aa72b9e5b06b"
+    },
+    "S0_extreme": {
+      "D": 1,
+      "M": 1,
+      "N": 64,
+      "ascale_sha256": "2b25a30c4e66bc0d3039328d0b9949fcb505398d619f11038d972b4a795a258e",
+      "output_sha256": "8e6973966e26ad3a986b2895ca981a04ee40e5d2a31526f9f585bf1b803ff79d",
+      "partial_sha256": "8a68c1f8cbbea2c44345f1abb2af6429e5586cfa52b9e7db371dab672781ba1a",
+      "wscale_sha256": "1e3b1545b71dfa2c55c7ce865cea13406919495f29ae63d80396aa72b9e5b06b"
+    },
+    "S1_coord": {
+      "D": 2,
+      "M": 1,
+      "N": 128,
+      "ascale_sha256": "2b25a30c4e66bc0d3039328d0b9949fcb505398d619f11038d972b4a795a258e",
+      "output_sha256": "83bd29212602347c5a374eac1d145b629844caba42c421a94f105a97c0c0f6ae",
+      "partial_sha256": "10d9ea7c70f9bce7f4e41ed7c0aaeaa5bdab56a01bbb6f7e9a7499261e810cd0",
+      "wscale_sha256": "10fcca26964c4c65e54be22574f4a7844007a6af6a73a9b776cfaadf6800e4eb"
+    },
+    "S1_extreme": {
+      "D": 2,
+      "M": 1,
+      "N": 128,
+      "ascale_sha256": "2b25a30c4e66bc0d3039328d0b9949fcb505398d619f11038d972b4a795a258e",
+      "output_sha256": "12f7853564f195f5bc76d24701a46eed12981be19b70629378d57a334c684be2",
+      "partial_sha256": "31211628d4d4287d358d0590b7f13b3861d28b01ce4465fd928489fd2128bedd",
+      "wscale_sha256": "10fcca26964c4c65e54be22574f4a7844007a6af6a73a9b776cfaadf6800e4eb"
+    },
+    "S2_coord": {
+      "D": 2,
+      "M": 4,
+      "N": 128,
+      "ascale_sha256": "c866df6ebb85b11254f95215396bb4869cd61a2416455e0e4b71315f91c37662",
+      "output_sha256": "8094c6a6c1c040cb1978e99d260335dfba1a2eb41f6eb99eacf170ffaafc1784",
+      "partial_sha256": "b7a29579a6d1f6cc07c7df05467168bcae7cf6c7dfde8f863f3ff74c7ffc9d30",
+      "wscale_sha256": "10fcca26964c4c65e54be22574f4a7844007a6af6a73a9b776cfaadf6800e4eb"
+    },
+    "S2_extreme": {
+      "D": 2,
+      "M": 4,
+      "N": 128,
+      "ascale_sha256": "c866df6ebb85b11254f95215396bb4869cd61a2416455e0e4b71315f91c37662",
+      "output_sha256": "8c5d195829ce588d96c648e7efa488e8f26fb38503f121f5cedb5ef3ff3e0c4e",
+      "partial_sha256": "2d2003e6d10ee21aac7f12c6f597ef86c0c10176eb2a77afb6e9344ae85b2a13",
+      "wscale_sha256": "10fcca26964c4c65e54be22574f4a7844007a6af6a73a9b776cfaadf6800e4eb"
+    },
+    "S3_coord": {
+      "D": 8,
+      "M": 8,
+      "N": 512,
+      "ascale_sha256": "19c17df06a9e2d6ed8f1f46137054e768447b913fe5afe989c488f9fc2db2cb0",
+      "output_sha256": "bc227d6288945c1dd0d744ca9a80644a1c99438f143de506c9de8bdb2a067da0",
+      "partial_sha256": "6edae66cb5816d7319e4170bc0867d32ef27b43bd7f6c60323e43430f5937275",
+      "wscale_sha256": "7e785544c09192966f455fed95dd2e14a2978fcd86667a2952cb4a82de601bea"
+    },
+    "S3_extreme": {
+      "D": 8,
+      "M": 8,
+      "N": 512,
+      "ascale_sha256": "19c17df06a9e2d6ed8f1f46137054e768447b913fe5afe989c488f9fc2db2cb0",
+      "output_sha256": "f0e8a7c33699abfeadf483e5aea2881b9b3fb02fd67aab99ce83c07bc69ca5c6",
+      "partial_sha256": "80f323585695e04df58978efb01ae064cdd86b0e0af9c7376e02f4062b174a81",
+      "wscale_sha256": "7e785544c09192966f455fed95dd2e14a2978fcd86667a2952cb4a82de601bea"
+    }
+  },
+  "source_commit": "6b4714fb"
+}

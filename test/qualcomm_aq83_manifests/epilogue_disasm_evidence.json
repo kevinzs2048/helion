@@ -1,0 +1,16 @@
+{
+  "note": "fresh SDK-6.5 build disassembly of the epilogue target; A self-check, NOT silicon authority",
+  "symbol": "_hexkl_q8_epilogue_helion_q8_scalar_epilogue",
+  "build_id": "1bad9fa393cb3975518b883bdeae6a6e",
+  "sdk": "6.5.0.0",
+  "counts": {
+    "convert_w2sf": 4,
+    "sfmpy": 5,
+    "sfadd": 4,
+    "qf32": 0,
+    "fma": 0,
+    "vrmpy": 0,
+    "call": 0
+  },
+  "disasm_sha256": "4dd2f89248fb98a82fb4e9c7bab393b84f1239cd510f014c43c0768c5d96d7ce"
+}

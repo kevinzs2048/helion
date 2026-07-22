@@ -1643,6 +1643,17 @@ def emit_for_path(
     """Emit a kernel for the given lowering path (slow / fake-fast / fast)."""
     if path not in (PATH_SLOW, PATH_FAST_FAKE, PATH_FAST):
         raise exc.BackendUnsupported("qualcomm", f"unknown lowering path {path!r}")
+    # Internal q8 scalar fp32 epilogue target: a recognized reduction region
+    # lowers to the dedicated whole-region epilogue emitter, NOT the generic
+    # RMSNorm reduction path. Recognition is strict and fails loud on any
+    # mismatch (no approximate match); nothing else routes here.
+    from .matmul_target import TARGET_Q8_SCALAR_EPILOGUE_F32
+    from .matmul_target import matmul_target
+    if matmul_target() == TARGET_Q8_SCALAR_EPILOGUE_F32:
+        from .q8_epilogue_emit import emit_q8_scalar_epilogue_c
+        from .q8_epilogue_emit import recognize_scalar_epilogue
+        recognize_scalar_epilogue(params, stmts)
+        return emit_q8_scalar_epilogue_c(f"_hexkl_q8_epilogue_{name.lstrip('_')}")
     region_call = _region_call_of(stmts)
     if region_call is not None:
         return _emit_matmul_region_c(name, params, region_call, path)

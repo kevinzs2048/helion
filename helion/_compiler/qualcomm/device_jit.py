@@ -319,6 +319,19 @@ def _q8_symbol(compute_source: str) -> str:
     return m.group(1)
 
 
+_Q8_EPI_SYMBOL_RE = re.compile(r"\bvoid\s+(_hexkl_q8_epilogue_\w+)\s*\(")
+
+
+def _q8_epilogue_symbol(compute_source: str) -> str:
+    """The compute entry symbol emitted by the epilogue reduction lowering."""
+    m = _Q8_EPI_SYMBOL_RE.search(compute_source)
+    if m is None:
+        raise DeviceJitError(
+            "q8 epilogue compute source has no _hexkl_q8_epilogue_* entry; it did "
+            "not come from the reduction lowering")
+    return m.group(1)
+
+
 def build_key(c_source: str, adapter: str, spec: LaunchSpec,
               tc: hx.CrossToolchain, arch: str) -> JitBuildKey:
     from .device import abi
@@ -725,6 +738,162 @@ class HelionDeviceJitRunner:
                 blob[po:po + pb]).hexdigest(),
             "packed_body_off": po,
             "packed_body_len": pb,
+            "invoke_us": hr.invoke_us(r.status),
+            "canary_ok": hr.canary_ok(r.status),
+            "fd_count": r.status.get("fd_count"),
+        }
+        self.last_evidence = evidence
+        return out, evidence
+
+    # -- int8 scalar fp32 epilogue (mode 256, structured epilogue ABI) -------
+    def build_q8_epilogue(self, compute_source: str, m: int, n: int,
+                          k: int) -> _JitBuild:
+        """Cross-compile the region-lowered epilogue compute kernel + the
+        mode-256 scale-validating adapter. Shape-agnostic: M/N/K are runtime, so
+        all accepted shapes share one build id."""
+        import time
+
+        from . import q8_epilogue_device as qed
+        from .device import abi
+
+        tc = hx.CrossToolchain.from_env()
+        sym = _q8_epilogue_symbol(compute_source)
+        spec = qed.epilogue_spec(sym, m, n, k)
+        kernel_src = qed.kernel_cpp(compute_source)
+        adapter_src = qed.adapter_cpp(spec)
+        dev = hx.device_dir()
+        deps = [dev / "helion_hexagon_abi.h", dev / "helion_f32_epilogue.h",
+                dev / "helion_pack_format.h"]
+        deps_sha = _sha_text("|".join(
+            f"{p.name}:{hashlib.sha256(p.read_bytes()).hexdigest()}"
+            for p in deps))
+        tool_sha = _sha_text("|".join([
+            tc.version, tc.dsp_arch, spec.source_language,
+            str(hx.CODEGEN_FLAGS)]))
+        key = JitBuildKey(
+            abi_version=abi.ABI_VERSION, mode=qed.MODE_Q8_EPILOGUE_DEVICE,
+            arch=tc.dsp_arch, source_sha256=_sha_text(kernel_src),
+            adapter_sha256=_sha_text(adapter_src),
+            launch_spec_sha256=spec.build_sha256(), toolchain_sha256=tool_sha,
+            deps_sha256=deps_sha)
+        cid = key.cache_id
+        hit = self._builds.get(cid)
+        if hit is not None:
+            self.stats["build_cache_hits"] += 1
+            self.last["build"] = "hit"
+            return hit
+        self.last["build"] = "miss"
+        t0 = time.time()
+        res = hx.cross_compile_skel(
+            "", adapter_src, self.root / f"q8e_{cid[:12]}", toolchain=tc,
+            dependencies=deps,
+            cpp_sources_text={"helion_q8_epilogue_kernel.cpp": kernel_src,
+                              "helion_q8_epilogue_adapter.cpp": adapter_src},
+            omit_kernel_c=True, omit_adapter_c=True)
+        b = _JitBuild(so_path=res.so_path, build_id=cid, cache_id=cid, spec=spec,
+                      source_sha256=key.source_sha256,
+                      adapter_sha256=key.adapter_sha256,
+                      fingerprint=dict(res.fingerprint), compile_s=time.time() - t0)
+        b.fingerprint["generated_source_sha256"] = _sha_text(compute_source)
+        b.fingerprint["kernel_cpp_sha256"] = key.source_sha256
+        b.fingerprint["artifact_build_id"] = res.build_id
+        self._builds[cid] = b
+        self.stats["builds"] += 1
+        return b
+
+    def run_q8_epilogue(self, compute_source: str, partial: "np.ndarray",
+                        wscale: "np.ndarray", ascale: "np.ndarray"
+                        ) -> tuple["np.ndarray", dict]:
+        """One RPC: int32[M,D,N] partial + fp32 wscale[D,N] + fp32 ascale[M] ->
+        fp32[M,N]. path is fixed 'slow' (scalar IEEE); no fast qf32 path."""
+        from . import q8_epilogue_device as qed
+
+        if partial.dtype != np.int32:
+            raise DeviceJitError(f"partial must be int32, got {partial.dtype}")
+        if wscale.dtype != np.float32 or ascale.dtype != np.float32:
+            raise DeviceJitError("wscale/ascale must be float32")
+        partial = np.ascontiguousarray(partial)
+        wscale = np.ascontiguousarray(wscale)
+        ascale = np.ascontiguousarray(ascale)
+        m, d, n = partial.shape
+        if wscale.shape != (d, n):
+            raise DeviceJitError(f"wscale shape {wscale.shape} != (D,N)=({d},{n})")
+        if ascale.shape != (m,):
+            raise DeviceJitError(f"ascale shape {ascale.shape} != (M,)=({m},)")
+        k = d * qed.K_BLOCK
+        b = self.build_q8_epilogue(compute_source, m, n, k)
+        spec = b.spec
+
+        acq = self.pool.acquire(self._pool_key(b), b.build_id,
+                                lambda: self._open_session(b))
+        sess = acq.session
+        if acq.hit:
+            self.stats["session_reuses"] += 1
+            self.last["session"] = "hit"
+        else:
+            self.stats["sessions_opened"] += 1
+            self.last["session"] = "miss"
+
+        rid = "q8e" + uuid.uuid4().hex[:10]
+        lo = self.io / f"{rid}.bin"
+        pb = partial.tobytes()
+        wb = wscale.tobytes()
+        ab = ascale.tobytes()
+        out_bytes = m * n * 4
+        try:
+            r = sess.invoke(rid, [(pb, len(pb)), (wb, len(wb)), (ab, len(ab))],
+                            out_bytes, lo,
+                            mode=qed.MODE_Q8_EPILOGUE_DEVICE, M=m, N=n, K=k)
+        except SessionInvalidatedError:
+            self.pool.invalidate(acq.entry)
+            self.pool.release(acq.entry)
+            raise
+        except BaseException:
+            self.pool.release(acq.entry)
+            raise
+        self.pool.release(acq.entry)
+
+        self.stats["invocations"] += 1
+        if r.rpc_rc != 0:
+            raise DeviceJitError(
+                f"q8 epilogue kernel returned status {r.rpc_rc} "
+                f"(build {b.build_id}, M={m} N={n} D={d})")
+        out = np.frombuffer(lo.read_bytes(), dtype=np.float32).reshape(m, n).copy()
+        lo.unlink(missing_ok=True)
+        evidence = {
+            "source_origin": "helion_codegen",
+            "execution": "device",
+            "path": "slow", "requested_path": "slow",
+            "compiled_path": "slow", "executed_path": "slow",
+            "mode": qed.MODE_Q8_EPILOGUE_DEVICE,
+            "executed_mode": int(r.status.get("mode",
+                                              qed.MODE_Q8_EPILOGUE_DEVICE)),
+            "symbol": spec.symbol,
+            "compiled_symbol": spec.symbol,
+            "generated_source_sha256": b.fingerprint["generated_source_sha256"],
+            "kernel_cpp_sha256": b.fingerprint["kernel_cpp_sha256"],
+            "adapter_sha256": b.adapter_sha256,
+            "launch_spec_sha256": spec.build_sha256(),
+            "arithmetic_order": spec.arithmetic_order,
+            "ffp_contract": spec.ffp_contract,
+            "M": m, "N": n, "D": d,
+            "output_shape": [m, n],
+            "build_id": b.build_id, "build_cache_id": b.cache_id,
+            "artifact_build_id": b.fingerprint["artifact_build_id"],
+            "build_cache": self.last["build"],
+            "session_cache": self.last["session"],
+            "session_cache_hit": acq.hit,
+            "session_pool": "b2.3-bounded",
+            "session_pool_id": self.pool.pool_id,
+            "session_id": sess.session_id,
+            "request_id": r.status.get("request_id"),
+            "rpc": 1, "rpc_count": 1, "rpc_rc": r.rpc_rc,
+            "partial_sha256": hashlib.sha256(pb).hexdigest(),
+            "wscale_sha256": hashlib.sha256(wb).hexdigest(),
+            "ascale_sha256": hashlib.sha256(ab).hexdigest(),
+            "output_sha256": hashlib.sha256(out.tobytes()).hexdigest(),
+            "partial_bytes": len(pb), "wscale_bytes": len(wb),
+            "ascale_bytes": len(ab), "output_bytes": out_bytes,
             "invoke_us": hr.invoke_us(r.status),
             "canary_ok": hr.canary_ok(r.status),
             "fd_count": r.status.get("fd_count"),

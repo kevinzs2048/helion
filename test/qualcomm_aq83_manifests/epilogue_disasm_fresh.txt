@@ -1,0 +1,79 @@
+     ae0:	00 40 44 75	75444000 { 	p0 = cmp.gt(r4,#0x0)
+     ae4:	08 60 00 7e	7e006008   	if (p0.new) r8 = #0x0
+     ae8:	40 1c f4 eb	ebf41c40   	memd(r29+#-0x10) = r17:16; 	allocframe(#0x20) } 
+     aec:	0e 0a 15 ea	ea150a0e { 	memd(r29+#0x10) = r19:18; 	memd(r29+#0x8) = r21:20 } 
+     af0:	8e 40 20 5c	5c20408e { 	if (!p0) jump:nt 0xc0c <_hexkl_q8_epilogue_helion_q8_scalar_epilogue+0x12c>
+     af4:	46 41 9d 41	419d4146   	if (p0) r6 = memw(r29+#0x28)
+     af8:	00 d6 dd a1	a1ddd600   	memd(r29+#0x0) = r23:22 } 
+     afc:	47 42 05 8c	8c054247 { 	r7 = asl(r5,#0x2)
+     b00:	00 40 45 75	75454000   	p0 = cmp.gt(r5,#0x0)
+     b04:	01 40 46 75	75464001   	p1 = cmp.gt(r6,#0x0)
+     b08:	b6 ff e6 bf	bfe6ffb6   	r22 = add(r6,#-0x3) } 
+     b0c:	09 c5 06 ed	ed06c509 { 	r9 = mpyi(r6,r5) } 
+     b10:	49 c2 09 8c	8c09c249 { 	r9 = asl(r9,#0x2) } 
+     b14:	0e 40 01 fd	fd01400e { 	if (p0) r15:14 = combine(r1,r0)
+     b18:	0d 40 00 7e	7e00400d   	if (p0) r13 = #0x0
+     b1c:	76 c0 20 5c	5c20c076   	if (!p0) jump:nt 0xc00 <_hexkl_q8_epilogue_helion_q8_scalar_epilogue+0x120> } 
+     b20:	1c 45 08 ed	ed08451c { 	r28 = mpyi(r8,r5)
+     b24:	4c c2 08 c4	c408c24c   	r12 = addasl(r2,r8,#0x2) } 
+     b28:	10 40 25 60	60254010 { 	loop1(0xb30,r5)
+     b2c:	5c c3 1c c4	c41cc35c   	r28 = addasl(r3,r28,#0x2) } 
+     b30:	10 47 0d f3	f30d4710 { 	r16 = add(r13,r7)
+     b34:	0a 40 00 78	7800400a   	r10 = #0x0
+     b38:	5c c1 20 5c	5c20c15c   	if (!p1) jump:nt 0xbe8 <_hexkl_q8_epilogue_helion_q8_scalar_epilogue+0x108> } 
+     b3c:	13 47 10 f3	f3104713 { 	r19 = add(r16,r7)
+     b40:	22 40 86 75	75864022   	p2 = cmp.gtu(r6,#0x1)
+     b44:	46 5a 20 5c	5c205a46   	if (!p2.new) jump:t 0xbc8 <_hexkl_q8_epilogue_helion_q8_scalar_epilogue+0xe8>
+     b48:	0a cd 8e 3a	3a8ecd0a   	r10 = memw(r14+r13<<#0x0) } 
+     b4c:	11 40 4a 8b	8b4a4011 { 	r17 = convert_w2sf(r10)
+     b50:	12 40 00 78	78004012   	r18 = #0x0
+     b54:	42 40 86 75	75864042   	p2 = cmp.gtu(r6,#0x2)
+     b58:	0b cd 8f 3a	3a8fcd0b   	r11 = memw(r15+r13<<#0x0) } 
+     b5c:	55 47 13 fb	fb134755 { 	if (p2) r21 = add(r19,r7)
+     b60:	3a 42 20 5c	5c20423a   	if (!p2) jump:nt 0xbd0 <_hexkl_q8_epilogue_helion_q8_scalar_epilogue+0xf0>
+     b64:	0a d0 8e 3a	3a8ed00a   	r10 = memw(r14+r16<<#0x0) } 
+     b68:	12 51 4b eb	eb4b5112 { 	r18 = sfmpy(r11,r17)
+     b6c:	11 40 4a 8b	8b4a4011   	r17 = convert_w2sf(r10)
+     b70:	62 40 86 75	75864062   	p2 = cmp.gtu(r6,#0x3)
+     b74:	0b d0 8f 3a	3a8fd00b   	r11 = memw(r15+r16<<#0x0) } 
+     b78:	14 40 00 78	78004014 { 	r20 = #0x0
+     b7c:	10 40 73 70	70734010   	r16 = r19
+     b80:	0a d3 8e 3a	3a8ed30a   	r10 = memw(r14+r19<<#0x0) } 
+     b84:	18 41 16 60	60164118 { 	loop0(0xba0,r22)
+     b88:	1e c2 20 5c	5c20c21e   	if (!p2) jump:nt 0xbc0 <_hexkl_q8_epilogue_helion_q8_scalar_epilogue+0xe0> } 
+     b8c:	00 c0 00 7f	7f00c000 { 	nop } 
+     b90:	00 40 00 7f	7f004000 { 	nop
+     b94:	00 40 00 7f	7f004000   	nop
+     b98:	00 40 00 7f	7f004000   	nop
+     b9c:	00 c0 00 7f	7f00c000   	nop } 
+     ba0:	14 52 14 eb	eb145214 { 	r20 = sfadd(r20,r18)
+     ba4:	12 51 4b eb	eb4b5112   	r18 = sfmpy(r11,r17)
+     ba8:	10 40 75 70	70754010   	r16 = r21
+     bac:	0b d3 8f 3a	3a8fd30b   	r11 = memw(r15+r19<<#0x0) } 
+     bb0:	11 80 4a 8b	8b4a8011 { 	r17 = convert_w2sf(r10)
+     bb4:	15 47 15 f3	f3154715   	r21 = add(r21,r7)
+     bb8:	13 40 70 70	70704013   	r19 = r16
+     bbc:	0a d5 8e 3a	3a8ed50a   	r10 = memw(r14+r21<<#0x0) }  :endloop0
+     bc0:	12 52 14 eb	eb145212 { 	r18 = sfadd(r20,r18)
+     bc4:	08 c0 00 58	5800c008   	jump 0xbd0 <_hexkl_q8_epilogue_helion_q8_scalar_epilogue+0xf0> } 
+     bc8:	08 40 08 16	16084008 { 	r16 = #0x0 ; jump 0xbd8 <_hexkl_q8_epilogue_helion_q8_scalar_epilogue+0xf8>
+     bcc:	0b c0 00 78	7800c00b   	r11 = #0x0 } 
+     bd0:	0b d1 4b eb	eb4bd10b { 	r11 = sfmpy(r11,r17) } 
+     bd4:	0b cb 12 eb	eb12cb0b { 	r11 = sfadd(r18,r11) } 
+     bd8:	0a 40 4a 8b	8b4a400a { 	r10 = convert_w2sf(r10)
+     bdc:	10 d0 8f 3a	3a8fd010   	r16 = memw(r15+r16<<#0x0) } 
+     be0:	0a ca 50 eb	eb50ca0a { 	r10 = sfmpy(r16,r10) } 
+     be4:	0a ca 0b eb	eb0bca0a { 	r10 = sfadd(r11,r10) } 
+     be8:	8f 40 0f b0	b00f408f { 	r15 = add(r15,#0x4)
+     bec:	8e 40 0e b0	b00e408e   	r14 = add(r14,#0x4)
+     bf0:	0b c0 8c 91	918cc00b   	r11 = memw(r12+#0x0) } 
+     bf4:	0a 4b 4a eb	eb4a4b0a { 	r10 = sfmpy(r10,r11)
+     bf8:	00 80 00 7f	7f008000   	nop
+     bfc:	08 d4 bc ab	abbcd408   	memw(r28++#0x4) = r10.new }  :endloop1
+     c00:	00 49 00 f3	f3004900 { 	r0 = add(r0,r9)
+     c04:	28 40 08 b0	b0084028   	r8 = add(r8,#0x1)
+     c08:	8a e4 72 20	2072e48a   	if (!cmp.eq(r8.new,r4)) jump:t 0xb14 <_hexkl_q8_epilogue_helion_q8_scalar_epilogue+0x34> } 
+     c0c:	15 1e 1c 3e	3e1c1e15 { 	r17:16 = memd(r29+#0x18); 	r19:18 = memd(r29+#0x10) } 
+     c10:	07 1e 0e 3e	3e0e1e07 { 	r21:20 = memd(r29+#0x8); 	r23:22 = memd(r29+#0x0) } 
+     c14:	1e c0 1e 96	961ec01e { 	dealloc_return } 
+		...

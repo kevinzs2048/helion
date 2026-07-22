@@ -1,0 +1,50 @@
+{
+  "D": 2,
+  "K": 512,
+  "M": 1,
+  "N": 128,
+  "arithmetic_order": "ascale_m * sum_d_ascending(fp32(partial)*wscale)_sep_mul_add",
+  "ascale_sha256": "2b25a30c4e66bc0d3039328d0b9949fcb505398d619f11038d972b4a795a258e",
+  "build_id": "1bad9fa393cb3975518b883bdeae6a6e",
+  "compiler_commit": "PENDING_EPI_SRC",
+  "ffp_contract": "off",
+  "forbidden": {
+    "fma": 0,
+    "qf32": 0
+  },
+  "golden_case": "S1_coord",
+  "hashes": {
+    "adapter": "a942e6e3319d5ddcc45a91966c3b4daafe740c8156c629fe1bbc87777e55025d",
+    "artifact": "fc7e3d3a4c395da6e122e7251468b420325e05121ac8ac0b76a394a2a5bf5212",
+    "generated_source": "99235a5320377fc9f01f00ce52c441b3e0c2c62c08d9de330e8cec4969d7187f",
+    "ir": "f6e414ee39345460f8dc357c99c5ef7a196b61180972c38de484cccfd3bd9936",
+    "kernel": "7714e618064aca9196eab5d37d27d9d07ac0d45196eb71e5e63c4dcff6d1e555",
+    "spec": "16de7c6a5ede3d6164be219048069b410bdef138d2a76a2291d5b4ebd6890a8b"
+  },
+  "input_shapes": {
+    "ascale": [
+      1
+    ],
+    "partial": [
+      1,
+      2,
+      128
+    ],
+    "wscale": [
+      2,
+      128
+    ]
+  },
+  "manifest_commit": "PENDING_EPI_TIP",
+  "mode": 256,
+  "output_sha256": "83bd29212602347c5a374eac1d145b629844caba42c421a94f105a97c0c0f6ae",
+  "output_shape": [
+    1,
+    128
+  ],
+  "partial_sha256": "10d9ea7c70f9bce7f4e41ed7c0aaeaa5bdab56a01bbb6f7e9a7499261e810cd0",
+  "path": "slow",
+  "schema": "gapb.q8_scalar_epilogue_artifact.v1",
+  "silicon_numerics": "not_tested",
+  "wscale_sha256": "10fcca26964c4c65e54be22574f4a7844007a6af6a73a9b776cfaadf6800e4eb"
+}

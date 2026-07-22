@@ -33,7 +33,12 @@ if TYPE_CHECKING:
 
 TARGET_MERGED_MN = "merged_mn"
 TARGET_Q8_PARTIAL_I32 = "q8_partial_i32"
-VALID_TARGETS = (TARGET_MERGED_MN, TARGET_Q8_PARTIAL_I32)
+# The int8 scalar fp32 epilogue: a recognized reduction region lowers to the
+# dedicated whole-region epilogue emitter (A-Q8.3a) instead of the generic
+# RMSNorm reduction path. It does not change any default reduction behaviour.
+TARGET_Q8_SCALAR_EPILOGUE_F32 = "q8_scalar_epilogue_f32"
+VALID_TARGETS = (TARGET_MERGED_MN, TARGET_Q8_PARTIAL_I32,
+                 TARGET_Q8_SCALAR_EPILOGUE_F32)
 
 _TARGET: ContextVar[str] = ContextVar(
     "helion_qualcomm_matmul_target", default=TARGET_MERGED_MN)
