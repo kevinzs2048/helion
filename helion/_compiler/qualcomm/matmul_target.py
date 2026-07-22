@@ -18,6 +18,11 @@ Targets:
 * ``merged_mn``       -- the default, the ordinary merged [M,N] matmul region;
 * ``q8_partial_i32``  -- the int8 integer partial [M,D,N] stage-1 out-gate. No
                          D-merge, no scale, no zero-point, no float. Bit-exact.
+* ``q4_partial_i32``  -- the int4 sibling: the SAME int32 [M,D,N] out-gate, one
+                         extra internal term (the nibble midpoint fold), from a
+                         nibble-packed weight. Same output shape/order; the
+                         nibble decode and ``-8*actsum`` correction stay inside
+                         the compute kernel and are never exposed at the gate.
 """
 
 from __future__ import annotations
@@ -33,11 +38,15 @@ if TYPE_CHECKING:
 
 TARGET_MERGED_MN = "merged_mn"
 TARGET_Q8_PARTIAL_I32 = "q8_partial_i32"
+# The int4 nibble partial: the int8-partial sibling, same int32 [M,D,N] out-gate
+# from a nibble-packed weight. Selected only under an explicit compilation scope;
+# it does not change the matmul's user-visible merged [M,N] meaning.
+TARGET_Q4_PARTIAL_I32 = "q4_partial_i32"
 # The int8 scalar fp32 epilogue: a recognized reduction region lowers to the
 # dedicated whole-region epilogue emitter (A-Q8.3a) instead of the generic
 # RMSNorm reduction path. It does not change any default reduction behaviour.
 TARGET_Q8_SCALAR_EPILOGUE_F32 = "q8_scalar_epilogue_f32"
-VALID_TARGETS = (TARGET_MERGED_MN, TARGET_Q8_PARTIAL_I32,
+VALID_TARGETS = (TARGET_MERGED_MN, TARGET_Q8_PARTIAL_I32, TARGET_Q4_PARTIAL_I32,
                  TARGET_Q8_SCALAR_EPILOGUE_F32)
 
 _TARGET: ContextVar[str] = ContextVar(

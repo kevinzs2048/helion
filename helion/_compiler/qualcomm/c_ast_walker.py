@@ -1562,6 +1562,7 @@ def _emit_matmul_region_c(
     from .matmul_graph_transform import HEXKL_Q8X4X2_V1
     from .matmul_region_codegen import emit_microkernel_matmul_region_c
     from .matmul_region_codegen import emit_slow_matmul_region_c
+    from .matmul_target import TARGET_Q4_PARTIAL_I32
     from .matmul_target import TARGET_Q8_PARTIAL_I32
     from .matmul_target import matmul_target
 
@@ -1578,6 +1579,11 @@ def _emit_matmul_region_c(
     # after the region so the manifest's generated_symbol traces back here.
     if matmul_target() == TARGET_Q8_PARTIAL_I32:
         return _emit_q8_partial_region_c(name, m, n, k, path)
+    # The int4 sibling: the SAME recognized region lowers to the int32 [M,D,N]
+    # nibble-partial out-gate. Selected only under an explicit compilation scope;
+    # the merged [M,N] semantics are unchanged.
+    if matmul_target() == TARGET_Q4_PARTIAL_I32:
+        return _emit_q4_partial_region_c(name, m, n, k, path)
 
     region_fn = f"_hexkl_region_{name}"
     sig = ", ".join(f"{t} {nm}" for t, nm in params)
@@ -1631,6 +1637,45 @@ def _emit_q8_partial_region_c(name: str, m: int, n: int, k: int, path: str) -> s
         "qualcomm",
         f"q8_partial target: path {path!r} is not wired (slow and fast are; "
         f"fast_fake is not a q8_partial target)")
+
+
+# K-block / N-tile of the int4 nibble partial -- same geometry as int8 (K-block
+# 256, N-tile 64); the packed body is half the bytes (2 nibbles/byte).
+_Q4_PARTIAL_K_BLOCK = 256
+_Q4_PARTIAL_N_TILE = 64
+
+
+def _emit_q4_partial_region_c(name: str, m: int, n: int, k: int, path: str) -> str:
+    """Emit the int4 nibble-partial compute kernel for a recognized region.
+
+    The int4 sibling of ``_emit_q8_partial_region_c``: driven by the region's own
+    (m, n, k) metadata, shape validated fail-loud, and the compute body comes from
+    the shared generator so it cannot drift from the mode-11 golden. Returns the
+    compute kernel ONLY -- no [M,N] merge, no scale, no float, no adapter; the
+    nibble decode and ``-8*actsum`` midpoint fold stay inside the body and are
+    never exposed at the int32 [M,D,N] gate. The device-JIT layer wraps this with
+    the hpk_check-validating adapter.
+    """
+    from .q4_partial_emit import partial_hvx_compute_c
+    from .q4_partial_emit import partial_slow_compute_c
+
+    if k % _Q4_PARTIAL_K_BLOCK != 0:
+        raise exc.BackendUnsupported(
+            "qualcomm",
+            f"q4_partial region K={k} not a multiple of {_Q4_PARTIAL_K_BLOCK}")
+    if n % _Q4_PARTIAL_N_TILE != 0:
+        raise exc.BackendUnsupported(
+            "qualcomm",
+            f"q4_partial region N={n} not a multiple of {_Q4_PARTIAL_N_TILE}")
+    symbol = f"_hexkl_q4_partial_{name.lstrip('_')}"
+    if path == PATH_SLOW:
+        return partial_slow_compute_c(symbol)
+    if path == PATH_FAST:
+        return partial_hvx_compute_c(symbol)
+    raise exc.BackendUnsupported(
+        "qualcomm",
+        f"q4_partial target: path {path!r} is not wired (slow and fast are; "
+        f"fast_fake is not a q4_partial target)")
 
 
 def emit_for_path(
