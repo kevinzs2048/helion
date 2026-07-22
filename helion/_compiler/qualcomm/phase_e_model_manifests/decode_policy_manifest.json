@@ -1,6 +1,17 @@
 {
   "schema_consumed": "phase_e.gpt2_decode_fused.v1",
   "policy": "decode_fused_prefill_staged",
+  "compiler_commit": "c436e097559857f18660c4a4c4725bf023117370",
+  "silicon_numerics": "not_tested",
+  "rpc_ledger": {
+    "rpc_per_prompt": 816,
+    "per_prompt_rpc": [
+      816,
+      816,
+      816
+    ],
+    "rpc_baseline_all": 4608
+  },
   "modules": {
     "transformer.h.0.attn.c_attn": {
       "layer": 0,
@@ -4178,14 +4189,5 @@
         "canary_ok": true
       }
     }
-  },
-  "rpc_ledger": {
-    "rpc_per_prompt": 816,
-    "per_prompt_rpc": [
-      816,
-      816,
-      816
-    ],
-    "rpc_baseline_all": 4608
   }
 }
