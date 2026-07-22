@@ -35,7 +35,7 @@
   },
   "layout_id": 1,
   "layout_version": 1,
-  "manifest_commit": "PENDING_FAST_TIP",
+  "manifest_commit": "79ec12f399a07b4ce51460f59ca1545c5dcdf128",
   "mode": 256,
   "output_order": "[m][d][n]",
   "output_shape": [
