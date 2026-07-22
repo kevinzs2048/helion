@@ -1105,6 +1105,90 @@ class HelionDeviceJitRunner:
         self.stats["builds"] += 1
         return b
 
+    def run_q4_corrected_partial(self, compute_source: str, act: "np.ndarray",
+                                 blob: bytes, azp: "np.ndarray", m: int, n: int,
+                                 k: int, path: str = "slow"
+                                 ) -> tuple["np.ndarray", dict]:
+        """One RPC: Q4 doubly-corrected int32[M,D,N] on the DEVICE. Symmetric to
+        ``run_q8_corrected_partial``. ``azp`` is int32[M] (u8-domain zero point);
+        both corrections (-8*sum_act, -zp_u8*logical_sumw) run inside the kernel.
+        No host fallback, no transparent retry. SLOW only."""
+        from . import pack_format as pf
+        from . import q4_corrected_partial_device as cpd
+
+        if path != "slow":
+            raise DeviceJitError(
+                f"q4 corrected partial: only path='slow' (got {path!r}); the FAST "
+                "HVX corrected kernel is deferred")
+        if act.dtype != np.uint8:
+            raise DeviceJitError(f"activation must be uint8, got {act.dtype}")
+        act = np.ascontiguousarray(act)
+        if act.shape != (m, k):
+            raise DeviceJitError(f"act shape {act.shape} != (M,K)=({m},{k})")
+        azp = np.ascontiguousarray(azp, dtype=np.int32)
+        if azp.shape != (m,):
+            raise DeviceJitError(f"azp shape {azp.shape} != (M,)=({m},)")
+        d = k // cpd.K_BLOCK
+        geo = pf.blob_geometry(cpd.LAYOUT_ID, k, n)
+        if len(blob) < geo.total_bytes:
+            raise DeviceJitError(
+                f"Q4 blob too short: {len(blob)} < {geo.total_bytes}")
+        b = self.build_q4_corrected_partial(compute_source, m, n, k, path)
+        acq = self.pool.acquire(self._pool_key(b), b.build_id,
+                                lambda: self._open_session(b))
+        sess = acq.session
+        rid = "q4cp" + uuid.uuid4().hex[:10]
+        lo = self.io / f"{rid}.bin"
+        act_b = act.tobytes()
+        azp_b = azp.tobytes()
+        out_bytes = m * d * n * 4
+        try:
+            r = sess.invoke(rid, [(act_b, len(act_b)), (blob, len(blob)),
+                                  (azp_b, len(azp_b))], out_bytes, lo,
+                            mode=cpd.MODE_Q4_CORRECTED_PARTIAL_DEVICE, M=m, N=n, K=k)
+        except SessionInvalidatedError:
+            self.pool.invalidate(acq.entry)
+            self.pool.release(acq.entry)
+            raise
+        except BaseException:
+            self.pool.release(acq.entry)
+            raise
+        self.pool.release(acq.entry)
+        if r.rpc_rc != 0:
+            raise DeviceJitError(
+                f"q4 corrected partial returned status {r.rpc_rc}")
+        out = np.frombuffer(lo.read_bytes(), dtype=np.int32).reshape(m, d, n).copy()
+        lo.unlink(missing_ok=True)
+        body = blob[geo.packed_off:geo.packed_off + geo.packed_bytes]
+        sumw = blob[geo.sumw_off:geo.sumw_off + geo.sumw_bytes]
+        evidence = {
+            "source_origin": "helion_codegen", "execution": "device",
+            "path": path, "executed_path": path,
+            "mode": cpd.MODE_Q4_CORRECTED_PARTIAL_DEVICE, "symbol": b.spec.symbol,
+            "layout_id": cpd.LAYOUT_ID,
+            "M": m, "N": n, "K": k, "D": d, "rpc": 1, "build_id": b.build_id,
+            "weight_midpoint_correction": True,
+            "activation_zero_point_correction": True,
+            "correction_owner": "partial_kernel", "sumw_semantics": "logical_int4",
+            "act_bytes": len(act_b), "blob_bytes": len(blob),
+            "body_bytes": len(body), "azp_bytes": len(azp_b),
+            "output_bytes": out_bytes,
+            "input_act_sha256": hashlib.sha256(act_b).hexdigest(),
+            "input_blob_sha256": hashlib.sha256(blob).hexdigest(),
+            "input_body_sha256": hashlib.sha256(body).hexdigest(),
+            "input_sumw_sha256": hashlib.sha256(sumw).hexdigest(),
+            "input_azp_sha256": hashlib.sha256(azp_b).hexdigest(),
+            "output_sha256": hashlib.sha256(out.tobytes()).hexdigest(),
+            "request_id": r.status.get("request_id"),
+            "session_id": sess.session_id,
+            "session_cache_hit": acq.hit, "session_pool": "b2.3-bounded",
+            "session_pool_id": self.pool.pool_id,
+            "canary_ok": hr.canary_ok(r.status),
+            "host_fallback": False,
+        }
+        self.last_evidence = evidence
+        return out, evidence
+
     # -- int8 scalar fp32 epilogue (mode 256, structured epilogue ABI) -------
     def build_q8_epilogue(self, compute_source: str, m: int, n: int,
                           k: int) -> _JitBuild:
