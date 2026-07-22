@@ -1,8 +1,26 @@
 {
-  "note": "COMPILER-GENERATED PATH_FAST partial (region lowering of the real @helion.kernel matmul_u8_i8 under q8_partial_i32 target, requested path=fast). Shape-agnostic artifact; one build serves S0/S1/S2. NOT judged on silicon here -- that is Worker-B's T4.",
-  "symbol": "_hexkl_q8_partial_helion_matmul_u8_i8",
-  "build_id": "8c440af7518f8956b9afe19b1e16c7dd",
-  "generated_source_sha256": "edc336ae21c5239316e68137fbffdddc72a24b65f812264cee64e07a470d0f44",
+  "artifact": "compiler-generated PATH_FAST int8 partial (region-lowered)",
+  "silicon_numerics": "not_tested",
+  "compiler_commit_fast": "861f0966d395939a31b29a861ecf555838f49b66",
+  "effective_fast_tip": "set at the A-Q8.1b.1 identity-closeout commit (child of 861f0966d395)",
+  "slow_compiler_commit": "a08b016871527ce030f0042bb084f2f65574e143",
+  "sdk_frozen_for_t4": "6.5.0.0",
+  "toolchain_version": "QuIC LLVM Hexagon Clang version 19.0.07",
+  "compiler_binary_sha256": "11aab2e99f71918e7782356462b519d9e6d62da6d789c4c04389fb9d46b33a0c",
+  "target_symbol": "_hexkl_q8_partial_helion_matmul_u8_i8",
+  "hashes": {
+    "generated_source": "edc336ae21c5239316e68137fbffdddc72a24b65f812264cee64e07a470d0f44",
+    "kernel": "ac14c6ac5a8b8ffb900af9b4970668c9ad748b31ae267ec1a018542d203b528a",
+    "adapter": "0502dcfa500d39d5bb29c552a9ae1abac6c5ad3fe82c17238afc520c722670e2",
+    "spec": "4ba54822ecea986e0f1857e0bedd921aaa71b929f1abb5a72671f907b043e7e0",
+    "ir": "5b6dddaf294f52a03cd81a3b51f6195f652e6c582099ba1b7695268568e72c73",
+    "artifact": "01f77aba25f80f2d8a7adf56117aa276fb090777d252f96dad543e988150957f"
+  },
+  "fast_build_id": "8c440af7518f8956b9afe19b1e16c7dd",
+  "slow_build_id": "72575b673d1b6eb6888b62ef4152e108",
+  "fast_ne_slow_build_id": true,
+  "elf_sha256_this_build": "04fde8b2450f7d2db77c908c52c18a74b1521b8297ff377875f34e92aede2589",
+  "elf_note": "the ELF is NOT byte-reproducible (compiler nondeterminism, present even intra-SDK); build_id is the reproducible identity. Do not gate on ELF sha.",
   "disasm_counts": {
     "vrmpy": 4,
     "vmemu": 6,
@@ -11,23 +29,18 @@
     "sfadd": 0,
     "sfmpy": 0,
     "call": 0,
-    "mpyi": 4
+    "mpyi": 4,
+    "jumpr": 0,
+    "memw": 0
   },
   "hard_gate": {
     "vrmpy_gt_0": true,
     "vmem_gt_0": true,
     "qf32_fp32_zero": true,
     "no_call": true,
-    "no_scalar_kdot": true
-  },
-  "proposed_manifest_disassembly": {
-    "vrmpy": 4,
-    "vmem": 6,
-    "qf32": 0,
-    "sfadd": 0,
-    "sfmpy": 0,
-    "call": 0,
-    "scalar_kdot_loops": 0
+    "no_scalar_kdot": true,
+    "output_int32_MDN": true,
+    "layout_q8x4x2_kblock_v1": true
   },
   "disassembly": "     eb0:\t00 40 43 75\t75434000 { \tp0 = cmp.gt(r3,#0x0)\n     eb4:\t07 60 04 74\t74046007   \tif (p0.new) r7 = add(r4,#0x0)\n     eb8:\t20 1c f4 eb\tebf41c20   \tmemd(r29+#-0x10) = r17:16; \tallocframe(#0x10) } \n     ebc:\t08 40 05 74\t74054008 { \tif (p0) r8 = add(r5,#0x0)\n     ec0:\t96 40 20 5c\t5c204096   \tif (!p0) jump:nt 0xfe8 <_hexkl_q8_partial_helion_matmul_u8_i8+0x138>\n     ec4:\t00 d2 dd a1\ta1ddd200   \tmemd(r29+#0x0) = r19:18 } \n     ec8:\t06 5f 04 8c\t8c045f06 { \tr6 = asr(r4,#0x1f)\n     ecc:\te0 47 45 75\t754547e0   \tp0 = cmp.gt(r5,#0x3f)\n     ed0:\te1 5f 44 75\t75445fe1   \tp1 = cmp.gt(r4,#0xff)\n     ed4:\te0 c0 20 1c\t1c20c0e0   \tv0 = vxor(v0,v0) } \n     ed8:\ta7 58 06 8e\t8e0658a7 { \tr7 += lsr(r6,#0x18)\n     edc:\t09 5f 05 8c\t8c055f09   \tr9 = asr(r5,#0x1f)\n     ee0:\t06 c0 00 78\t7800c006   \tr6 = #0x0 } \n     ee4:\ta8 5a 09 8e\t8e095aa8 { \tr8 += lsr(r9,#0x1a)\n     ee8:\t07 c8 07 8c\t8c07c807   \tr7 = asr(r7,#0x8) } \n     eec:\t08 c6 08 8c\t8c08c608 { \tr8 = asr(r8,#0x6) } \n     ef0:\t0c 40 00 7e\t7e00400c { \tif (p0) r12 = #0x0\n     ef4:\t78 c0 20 5c\t5c20c078   \tif (!p0) jump:nt 0xfe0 <_hexkl_q8_partial_helion_matmul_u8_i8+0x130> } \n     ef8:\t0d 44 06 ed\ted06440d { \tr13 = mpyi(r6,r4)\n     efc:\t09 c7 06 ed\ted06c709   \tr9 = mpyi(r6,r7) } \n     f00:\t0d cd 00 f3\tf300cd0d { \tr13 = add(r0,r13) } \n     f04:\t1c 40 20 7e\t7e20401c { \tif (p1) r28 = #0x0\n     f08:\t0e 40 22 74\t7422400e   \tif (p1) r14 = add(r2,#0x0)\n     f0c:\t6a c1 20 5c\t5c20c16a   \tif (!p1) jump:nt 0xfd8 <_hexkl_q8_partial_helion_matmul_u8_i8+0x128> } \n     f10:\t00 41 27 60\t60274100 { \tloop1(0xf20,r7)\n     f14:\t0f c7 0c ed\ted0cc70f   \tr15 = mpyi(r12,r7) } \n     f18:\tce 48 0c 8e\t8e0c48ce { \tr14 += asl(r12,#0x8)\n     f1c:\t00 c0 00 7f\t7f00c000   \tnop } \n     f20:\t11 40 6d 70\t706d4011 { \tr17 = r13\n     f24:\t0a 40 61 70\t7061400a   \tr10 = r1\n     f28:\te1 60 03 1e\t1e0360e1   \tv1 = v0\n     f2c:\te2 e0 03 1e\t1e03e0e2   \tv2 = v0 } \n     f30:\te3 43 01 69\t690143e3 { \tloop0(0xf60,#0x3f)\n     f34:\td1 48 1c 8e\t8e1c48d1   \tr17 += asl(r28,#0x8)\n     f38:\t0b cf 1c f3\tf31ccf0b   \tr11 = add(r28,r15) } \n     f3c:\tca 4e 0b 8e\t8e0b4eca { \tr10 += asl(r11,#0xe)\n     f40:\t8b c0 11 b0\tb011c08b   \tr11 = add(r17,#0x4) } \n     f44:\t9b 11 98 13\t1398119b { \tr16 = memub(r17+#0x3); \tr19 = memub(r17+#0x1) } \n     f48:\t50 58 10 8c\t8c105850 { \tr16 = asl(r16,#0x18)\n     f4c:\t52 c0 31 91\t9131c052   \tr18 = memub(r17+#0x2) } \n     f50:\td0 50 52 8e\t8e5250d0 { \tr16 |= asl(r18,#0x10)\n     f54:\t51 48 13 8c\t8c134851   \tr17 = asl(r19,#0x8)\n     f58:\t12 c0 31 91\t9131c012   \tr18 = memub(r17+#0x0) } \n     f5c:\t00 c0 00 7f\t7f00c000 { \tnop } \n     f60:\t10 52 d1 ef\tefd15210 { \tr16 |= or(r17,r18)\n     f64:\t11 40 0a b2\tb20a4011   \tr17 = add(r10,#0x2000)\n     f68:\t72 40 2b 91\t912b4072   \tr18 = memub(r11+#0x3)\n     f6c:\t33 c0 2b 91\t912bc033   \tr19 = memub(r11+#0x1) } \n     f70:\t50 58 12 8c\t8c125850 { \tr16 = asl(r18,#0x18)\n     f74:\t24 40 b0 19\t19b04024   \tv4 = vsplat(r16)\n     f78:\te3 c1 0a 29\t290ac1e3   \tv3 = vmemu(r10++#0x1) } \n     f7c:\te5 c0 11 28\t2811c0e5 { \tv5 = vmemu(r17+#0x0) } \n     f80:\t42 e4 03 1c\t1c03e442 { \tv2.w += vrmpy(v4.ub,v3.b) } \n     f84:\t51 48 13 8c\t8c134851 { \tr17 = asl(r19,#0x8)\n     f88:\t41 64 05 1c\t1c056441   \tv1.w += vrmpy(v4.ub,v5.b)\n     f8c:\t53 40 2b 91\t912b4053   \tr19 = memub(r11+#0x2)\n     f90:\t12 c0 2b 91\t912bc012   \tr18 = memub(r11+#0x0) } \n     f94:\td0 90 53 8e\t8e5390d0 { \tr16 |= asl(r19,#0x10)\n     f98:\t8b c0 0b b0\tb00bc08b   \tr11 = add(r11,#0x4) }  :endloop0\n     f9c:\t10 52 d1 ef\tefd15210 { \tr16 |= or(r17,r18)\n     fa0:\t0b 40 0a b2\tb20a400b   \tr11 = add(r10,#0x2000)\n     fa4:\te6 c1 0a 29\t290ac1e6   \tv6 = vmemu(r10++#0x1) } \n     fa8:\t27 40 b0 19\t19b04027 { \tv7 = vsplat(r16)\n     fac:\t0a 49 1c f3\tf31c490a   \tr10 = add(r28,r9)\n     fb0:\te8 c0 0b 28\t280bc0e8   \tv8 = vmemu(r11+#0x0) } \n     fb4:\t0a 45 0a ed\ted0a450a { \tr10 = mpyi(r10,r5)\n     fb8:\t3c c0 1c b0\tb01cc03c   \tr28 = add(r28,#0x1) } \n     fbc:\t4a 4e 0a c4\tc40a4e4a { \tr10 = addasl(r14,r10,#0x2)\n     fc0:\t42 e7 06 1c\t1c06e742   \tv2.w += vrmpy(v7.ub,v6.b) } \n     fc4:\t41 e7 08 1c\t1c08e741 { \tv1.w += vrmpy(v7.ub,v8.b) } \n     fc8:\te2 c0 2a 28\t282ac0e2 { \tvmemu(r10+#0x0) = v2 } \n     fcc:\t00 40 00 7f\t7f004000 { \tnop\n     fd0:\t00 80 00 7f\t7f008000   \tnop\n     fd4:\te1 c1 2a 28\t282ac1e1   \tvmemu(r10+#0x1) = v1 }  :endloop1\n     fd8:\t2c 40 0c b0\tb00c402c { \tr12 = add(r12,#0x1)\n     fdc:\t96 e8 72 20\t2072e896   \tif (!cmp.eq(r12.new,r8)) jump:t 0xf04 <_hexkl_q8_partial_helion_matmul_u8_i8+0x54> } \n     fe0:\t26 40 06 b0\tb0064026 { \tr6 = add(r6,#0x1)\n     fe4:\t88 e3 72 20\t2072e388   \tif (!cmp.eq(r6.new,r3)) jump:t 0xef0 <_hexkl_q8_partial_helion_matmul_u8_i8+0x40> } \n     fe8:\t00 40 00 78\t78004000 { \tr0 = #0x0\n     fec:\t05 1e 0c 3e\t3e0c1e05   \tr17:16 = memd(r29+#0x8); \tr19:18 = memd(r29+#0x0) } \n     ff0:\t1e c0 1e 96\t961ec01e { \tdealloc_return } \n\t\t...\n"
 }

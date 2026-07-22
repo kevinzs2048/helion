@@ -1,0 +1,26 @@
+{
+  "note": "Toolchain identity for Gap-B int8 T4. Two SDK dirs (6.5.0.0, 6.4.0.2) ship the BYTE-IDENTICAL compiler binary, so the artifact is cross-SDK equivalent by dependency content; build_id reproduces. The final ELF is nondeterministic and is NOT an equivalence criterion.",
+  "t4_frozen_sdk": "6.5.0.0",
+  "t4_frozen_clang": "19.0.07",
+  "compiler_binary_sha256": {
+    "6.5.0.0": "11aab2e99f71918e7782356462b519d9e6d62da6d789c4c04389fb9d46b33a0c",
+    "6.4.0.2": "11aab2e99f71918e7782356462b519d9e6d62da6d789c4c04389fb9d46b33a0c"
+  },
+  "compiler_binary_identical_across_sdk": true,
+  "slow_build_id": {
+    "6.5.0.0": "72575b673d1b6eb6888b62ef4152e108",
+    "6.4.0.2": "72575b673d1b6eb6888b62ef4152e108"
+  },
+  "slow_build_id_identical_across_sdk": true,
+  "slow_elf_sha256_per_build": {
+    "6.5.0.0": "89ec827db15a1f2bd8806550ba78e896a3b74eb6e0539e2d696f163703c1f15d",
+    "6.4.0.2": "a49f0ebb36dffa67080d43df87965b36b3319783c9f51ad56e2e2e33103e549d"
+  },
+  "fast_elf_sha256_per_build": {
+    "6.5.0.0": "582ee590910174a176570de18b30d15177206833ed9f2ad66e357b4839a0cdd0",
+    "6.4.0.2": "ff0a2295bae1768d2a727f2a4e19304539657a640b87961ab683496a1d0bcf61"
+  },
+  "elf_reproducible": false,
+  "build_id_key_uses": "toolchain VERSION string (not compiler binary sha); for this T4 the binary is pinned above. A future same-version different-binary toolchain would not be distinguished by the key -- flagged, not changed (changing the key would move the delivered slow build_id).",
+  "slow_build_id_unchanged": true
+}

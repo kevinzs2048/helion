@@ -182,5 +182,37 @@ class TestFrozenPrecompileEvidence(unittest.TestCase):
             "reference -- regenerate the precompile")
 
 
+class TestCompilerGeneratedFastEvidenceIdentity(unittest.TestCase):
+    """A-Q8.1b.1: the augmented fast evidence carries the full identity."""
+
+    def _ev(self):
+        return json.loads(
+            (AUDIT / "fast_compiler_generated.json").read_text())
+
+    def test_evidence_has_identity_fields_and_marks_untested(self):
+        ev = self._ev()
+        for k in ("compiler_commit_fast", "sdk_frozen_for_t4",
+                  "toolchain_version", "compiler_binary_sha256",
+                  "target_symbol", "hashes", "fast_build_id", "slow_build_id",
+                  "elf_sha256_this_build", "disasm_counts"):
+            self.assertIn(k, ev, f"fast evidence missing {k}")
+        self.assertEqual(ev["silicon_numerics"], "not_tested")
+        self.assertEqual(ev["slow_build_id"],
+                         "72575b673d1b6eb6888b62ef4152e108")
+        self.assertTrue(ev["fast_ne_slow_build_id"])
+        self.assertNotEqual(ev["fast_build_id"], ev["slow_build_id"])
+        for h in ("kernel", "ir", "generated_source", "adapter", "spec",
+                  "artifact"):
+            self.assertRegex(ev["hashes"][h], r"^[0-9a-f]{64}$")
+
+    def test_toolchain_identity_record(self):
+        tid = json.loads((AUDIT / "toolchain_identity.json").read_text())
+        self.assertEqual(tid["t4_frozen_sdk"], "6.5.0.0")
+        self.assertTrue(tid["compiler_binary_identical_across_sdk"])
+        self.assertTrue(tid["slow_build_id_identical_across_sdk"])
+        self.assertFalse(tid["elf_reproducible"])
+        self.assertTrue(tid["slow_build_id_unchanged"])
+
+
 if __name__ == "__main__":
     unittest.main()
