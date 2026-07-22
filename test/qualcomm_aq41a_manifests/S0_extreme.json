@@ -1,0 +1,57 @@
+{
+  "D": 1,
+  "K": 256,
+  "M": 1,
+  "N": 64,
+  "abi": "helion_hexagon_v4",
+  "arch": "v73",
+  "blob": {
+    "body_length": 8192,
+    "body_offset": 128,
+    "body_sha256": "3891aba62dffbec9331876f499054c822dbcf47b8fade7914d5e09689a3b0dbb",
+    "full_sha256": "64484ddb82022c0e256e8cd587a80c6495802d6bcfa3ed5ee1d348012cd895e3",
+    "scale_meta_sha256": "2f20cd03c9cd392a406c56232b0ff93a15f6d6d7da79086bfa14f55d4a4031b0",
+    "sumw_meta_sha256": "d3c53bcfd9fc046e6013cf6790232ba1bc479295bcd3d96c68e6b83ee22fe118"
+  },
+  "buffer_spec": {
+    "in0": "uint8[M,K]",
+    "in1": "full_q4_hpk1_blob",
+    "in2": "empty_0_bytes",
+    "out0": "int32[M,D,N]"
+  },
+  "build_id": "d2e31b54a5176705df3e07bc3043a144",
+  "compiler_commit": "0296e7b223513641075fcd788c56edbc63057222",
+  "correction": {
+    "blob_sumw_consumed": false,
+    "formula": "minus_8_times_actsum_per_m_d",
+    "logical_range": [
+      -8,
+      7
+    ],
+    "owner": "partial_kernel",
+    "partial_is_logical_int32": true,
+    "stored_nibble": "logical_plus_8"
+  },
+  "generated_symbol": "_hexkl_q4_partial_helion_matmul_u8_i4",
+  "golden_case": "S0_extreme",
+  "hashes": {
+    "adapter": "efbfb9e17e223a6998b690c5f185fbf4a1f559701a77f7a44808e59a8cc34a31",
+    "artifact": "af73a337f90bacb0fc549fca04f67b5694f7c816b9b57d5f34d69afb5d3274cb",
+    "generated_source": "4c2187d7cb020f2c9bc03cab42f704b373eb07af458f0bf3f18f1c7b46570054",
+    "ir": "b1b9328ed848642fccee63cd08c428d82fbf1b358390abe9c906b284bc4b40ff",
+    "kernel": "b85f0d16d87925cc2bec652998fc9db1ea3385a1c7bdfa50037734840c2fbd09",
+    "spec": "a5a7f5a7410f3723f82a95169cc61e03b8067914ea2db9a3f729b80fd6ecd539"
+  },
+  "layout_id": 2,
+  "layout_version": 1,
+  "mode": 256,
+  "output_order": "[m][d][n]",
+  "output_shape": [
+    1,
+    1,
+    64
+  ],
+  "path": "slow",
+  "schema": "gapb.q4_partial_artifact.v1",
+  "silicon_numerics": "not_tested"
+}
