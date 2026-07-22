@@ -1,0 +1,88 @@
+{
+  "schema": "phase_d.q4_numeric_audit.v1",
+  "package": "D-A3.3",
+  "layout": "Q4",
+  "verdict": "infeasible_no_portable_contract",
+  "q4_long_acceptance": "blocked",
+  "compiler_commit_base": "360379f2",
+  "handoff_ref": "9627841e",
+  "host_replay_only": true,
+  "board_used": false,
+  "summary": "No portable deterministic arithmetic contract reproduces torchao's Q4 tokens across the 3-prompt x 16-token gate. torchao's projection is algebraically identical to the device epilogue but its fp32 result is fixed by x86 BLAS sgemm reduction order on torchao's native operand memory layout -- the only op sequence that reproduces it bit-exactly (diff 0.0). That contract is non-portable, is not implementable by the device integer kernel, and would break B's corrected-integer-partial host bridge. Device-exact-int arithmetic matches short+mid but flips long at step 5 (a 0.0143-logit near-tie); the closest portable full-K dequant matches mid+long but flips short at step 6. Each natural portable structure fails a DIFFERENT prompt. Per the work order this is the stop-and-audit branch; Q4_long stays blocked. No constants were hand-tuned and no prompt was overfit.",
+
+  "probe_reproduction": {
+    "source_packet": "q4_long_divergence_packet.json",
+    "projection": "transformer.h.0.attn.c_attn",
+    "K": 768, "N": 2304, "D": 3,
+    "prompt": "long", "prompt_len": 67,
+    "weight_hashes_bit_identical_to_packet": {
+      "w_logical": "98ec0e41e4808cee",
+      "wscale": "5120ae6e4edb3f94",
+      "bias": "ef36c6f4fcc7f15f"
+    },
+    "qparams_reproduced": {"azp_u8_109_present": true, "ascale_0005302_present": true},
+    "note": "packet input_act_u8 hash cecb2c74.. differs from the full-prefill hash 03857b99.. because the packet probes a reduced row-domain; the bit-identical weight/scale/bias hashes and reproduced qparams confirm the same quantized projection is under audit."
+  },
+
+  "torchao_arithmetic": {
+    "subclass": "torchao.quantization.IntxUnpackedToInt8Tensor",
+    "op_sequence": "fake-quant activation (int8 asym per-token, quant->dequant to fp32) -> dequant weight ((qdata - 0) * per-group-scale, scale folded into weight) -> single full-K(768) fp32 F.linear (aten addmm / x86 BLAS sgemm), bias added inside addmm after the reduction",
+    "k_reduction": "single full-K (768) in one fp32 reduction; per-group(256) scale folded into the weight beforehand, NOT blocked-then-combined",
+    "accumulation_dtype": "fp32 (BLAS sgemm)",
+    "algebraically_equal_to_device_epilogue": true,
+    "algebra_note": "x_deq @ w_deq with x_deq[m,k]=(q-zp)*ascale and w_deq[k,n]=w_logical*wscale[k//256] expands exactly to ascale * Sum_d wscale[d] * Sum_{k in d}(q-zp)*w_logical = ascale * Sum_d wscale[d] * corr[m,d] -- identical math; only fp32 rounding/reduction order differs (torchao rounds all 768 products; device forms exact int partials + 3 fp32 adds)",
+    "citations": [
+      "intx_unpacked_to_int8_tensor.py:315-338 (F.linear handler)",
+      "intx_unpacked_to_int8_tensor.py:331 (activation fake-quant)",
+      "intx_unpacked_to_int8_tensor.py:337-338 (weight.dequantize + fp32 F.linear)",
+      "quant_primitives.py:859-862 (weight dequant (q-zp)*scale, scale folded per block)",
+      "quant_primitives.py:485-486 (activation quantize round(x*(1/scale))+zp)"
+    ]
+  },
+
+  "variant_sweep_layer0_c_attn": {
+    "oracle": "torchao IntxUnpackedToInt8Tensor projection output + bias",
+    "M": 67, "N": 2304,
+    "bit_exact_variant_count": 0,
+    "variants": [
+      {"name": "ascending(B/device)", "structure": "blocked int32 partial + ascending fp32 epilogue", "max_abs_err": 2.384185791015625e-06, "bit_exact": false},
+      {"name": "descending", "structure": "blocked, descending d", "max_abs_err": 2.384185791015625e-06, "bit_exact": false},
+      {"name": "pairwise_numpy", "structure": "blocked, numpy pairwise sum", "max_abs_err": 2.384185791015625e-06, "bit_exact": false},
+      {"name": "fp64_accum", "structure": "blocked, fp64 accumulate -> fp32", "max_abs_err": 1.9073486328125e-06, "bit_exact": false},
+      {"name": "ascale_per_term", "structure": "blocked, ascale folded per term", "max_abs_err": 1.9073486328125e-06, "bit_exact": false},
+      {"name": "weight_dequant_matmul", "structure": "full-K dequant, numpy fp32 matmul", "max_abs_err": 2.384185791015625e-06, "bit_exact": false},
+      {"name": "weight_dequant_matmul_fp64", "structure": "full-K dequant, numpy fp64 matmul -> fp32", "max_abs_err": 1.9073486328125e-06, "bit_exact": false},
+      {"name": "bf16_terms", "structure": "blocked, bf16-rounded terms", "max_abs_err": 0.016426563262939453, "bit_exact": false},
+      {"name": "torch_flinear_faithful", "structure": "torchao's EXACT math in torch but transposed weight buffer", "max_abs_err": 9.5367431640625e-07, "bit_exact": false, "note": "same math, different operand memory layout -> different BLAS reduction order -> still 9.5e-7 off; proves bit-exactness needs torchao's native layout, not just fp32 BLAS"},
+      {"name": "portable_fullK_ascending", "structure": "full-K dequant, explicit ascending-k fp32 loop", "max_abs_err": 5.7220458984375e-06, "bit_exact": false}
+    ]
+  },
+
+  "token_gate": {
+    "prompts": 3, "tokens_per_prompt": 16, "dtype": "Q4",
+    "reference": "torchao IntxUnpackedToInt8Tensor full model (48 projections)",
+    "candidates": {
+      "device_exact_int": {"structure": "exact int32 corrected partial + ascending fp32 epilogue (what A's compiler/device computes)", "short": "match", "mid": "match", "long": "FLIP@step5", "passes_gate": false},
+      "portable_fullK_dequant": {"structure": "dequant both operands, numpy fp32 matmul", "short": "FLIP@step6", "mid": "match", "long": "match", "passes_gate": false}
+    },
+    "long_divergence": {
+      "step": 5, "torchao_token": 318, "device_token": 287,
+      "device_logit_at_torchao_token": -92.52456665039062,
+      "device_logit_at_device_token": -92.51033782958984,
+      "device_ordering_margin": 0.01422882080078125,
+      "note": "reproduces q4_long_divergence_packet token_fork exactly (b_token 287, torchao_token 318, margin 0.0142). Device's more-accurate arithmetic orders 287>318 by 0.0143; torchao's BLAS-rounded fp32 orders 318>287. Genuine near-tie."
+    },
+    "key_finding": "no single portable arithmetic reproduces torchao across all 3 prompts; device-exact fails long, portable-fullK fails short -- on DIFFERENT prompts. torchao's exact tokens require its native x86 BLAS fp32 reduction."
+  },
+
+  "decision": {
+    "portable_contract_found": false,
+    "new_q4_target_or_build_id": null,
+    "q4_long_remains": "blocked",
+    "did_not_hand_tune_constants": true,
+    "did_not_overfit_single_prompt": true,
+    "did_not_modify_existing_artifacts": true,
+    "b_host_bridge_intact": true,
+    "rationale": "Bit-exact torchao reproduction = x86 fp32 BLAS sgemm on torchao's native operand layout. This is non-portable (BLAS/threading/layout dependent), cannot be produced by the device integer kernel (which is algebraically exact and MORE precise), and adopting it would replace B's corrected-integer-partial ruler with a host-BLAS-order dependency. The Q4_long divergence is a genuine 0.0142-logit fp32 near-tie, not a reorderable kernel bug. Per work order: stop and submit audit; Q4_long acceptance=blocked is correct and principled."
+  }
+}
