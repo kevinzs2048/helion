@@ -1050,6 +1050,61 @@ class HelionDeviceJitRunner:
         self.last_evidence = evidence
         return out, evidence
 
+    # -- D-A2 Q4 double-corrected partial (mode 256, one RPC) ----------------
+    def build_q4_corrected_partial(self, compute_source: str, m: int, n: int,
+                                   k: int, path: str = "slow") -> _JitBuild:
+        """Cross-compile the Q4 double-corrected compute kernel + the mode-256
+        adapter (full Q4 blob body+logical_sumw + azp -> corrected int32[M,D,N])."""
+        import time
+
+        from . import q4_corrected_partial_device as cpd
+
+        _re = re.compile(r"\b(?:int|void)\s+(_hexkl_q4_corrected_partial_\w+)\s*\(")
+        msym = _re.search(compute_source)
+        if msym is None:
+            raise DeviceJitError("no _hexkl_q4_corrected_partial_* entry")
+        tc = hx.CrossToolchain.from_env()
+        spec = cpd.q4_corrected_partial_spec(msym.group(1), m, n, k, path)
+        kernel_src = cpd.kernel_cpp(compute_source)
+        adapter_src = cpd.adapter_cpp(spec)
+        dev = hx.device_dir()
+        deps = [dev / "helion_hexagon_abi.h", dev / "helion_pack_format.h",
+                dev / "helion_q4_partial.h"]
+        deps_sha = _sha_text("|".join(
+            f"{p.name}:{hashlib.sha256(p.read_bytes()).hexdigest()}" for p in deps))
+        tool_sha = _sha_text("|".join([
+            tc.version, tc.dsp_arch, spec.source_language, str(hx.CODEGEN_FLAGS)]))
+        from .device import abi
+        key = JitBuildKey(
+            abi_version=abi.ABI_VERSION,
+            mode=cpd.MODE_Q4_CORRECTED_PARTIAL_DEVICE, arch=tc.dsp_arch,
+            source_sha256=_sha_text(kernel_src),
+            adapter_sha256=_sha_text(adapter_src),
+            launch_spec_sha256=spec.build_sha256(),
+            toolchain_sha256=tool_sha, deps_sha256=deps_sha)
+        cid = key.cache_id
+        hit = self._builds.get(cid)
+        if hit is not None:
+            self.stats["build_cache_hits"] += 1
+            self.last["build"] = "hit"
+            return hit
+        self.last["build"] = "miss"
+        t0 = time.time()
+        res = hx.cross_compile_skel(
+            "", adapter_src, self.root / f"q4cp_{cid[:12]}", toolchain=tc,
+            dependencies=deps,
+            cpp_sources_text={"helion_q4_corrected_kernel.cpp": kernel_src,
+                              "helion_q4_corrected_adapter.cpp": adapter_src},
+            omit_kernel_c=True, omit_adapter_c=True)
+        b = _JitBuild(so_path=res.so_path, build_id=cid, cache_id=cid, spec=spec,
+                      source_sha256=key.source_sha256,
+                      adapter_sha256=key.adapter_sha256,
+                      fingerprint=dict(res.fingerprint), compile_s=time.time() - t0)
+        b.fingerprint["generated_source_sha256"] = _sha_text(compute_source)
+        self._builds[cid] = b
+        self.stats["builds"] += 1
+        return b
+
     # -- int8 scalar fp32 epilogue (mode 256, structured epilogue ABI) -------
     def build_q8_epilogue(self, compute_source: str, m: int, n: int,
                           k: int) -> _JitBuild:

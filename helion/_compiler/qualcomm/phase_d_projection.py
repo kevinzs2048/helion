@@ -164,10 +164,6 @@ def run_projection_helion_codegen(
     """
     if quant not in VALID_QUANT:
         raise ValueError(f"quant must be one of {VALID_QUANT}, got {quant!r}")
-    if quant != "q8":
-        raise ProjectionUnsupported(
-            f"{name}: D-A1 zero-point-corrected projection is Q8 only; the Q4 "
-            "double-correction target is deferred")
     if act_u8.dtype != np.uint8:
         raise ValueError(f"activation must be uint8, got {act_u8.dtype}")
     azp = np.ascontiguousarray(azp, dtype=np.int32)
@@ -182,11 +178,19 @@ def run_projection_helion_codegen(
     layout_id = _LAYOUT_OF[quant]
     d = k // K_BLOCK
 
-    # --- RPC 1: CORRECTED integer partial [M,D,N] (azp*sumw in kernel) ---------
-    from . import q8_corrected_partial_emit as ce
-    compute = ce.emit_q8_corrected_partial_slow_c("_hexkl_q8_corrected_partial_slow")
-    partial, ev_p = runner.run_q8_corrected_partial(
-        compute, act_u8, weight_blob, azp, m, n, k, "slow")
+    # --- RPC 1: CORRECTED integer partial [M,D,N] (corrections in kernel) ------
+    if quant == "q8":
+        from . import q8_corrected_partial_emit as q8ce
+        compute = q8ce.emit_q8_corrected_partial_slow_c(
+            "_hexkl_q8_corrected_partial_slow")
+        partial, ev_p = runner.run_q8_corrected_partial(
+            compute, act_u8, weight_blob, azp, m, n, k, "slow")
+    else:  # q4 double correction: -8*sum_act (weight midpoint) + -azp*logical_sumw
+        from . import q4_corrected_partial_emit as q4ce
+        compute = q4ce.emit_q4_corrected_partial_slow_c(
+            "_hexkl_q4_corrected_partial_slow")
+        partial, ev_p = runner.run_q4_corrected_partial(
+            compute, act_u8, weight_blob, azp, m, n, k, "slow")
     if partial.shape != (m, d, n):
         raise ProjectionUnsupported(
             f"{name}: partial shape {partial.shape} != {(m, d, n)}")
@@ -225,7 +229,9 @@ def run_projection_helion_codegen(
         "intermediate_partial_continuous": partial_in_sha
         == ev_e.get("input_partial_sha256", partial_in_sha),
         "activation_zero_point_correction": True,
+        "weight_midpoint_correction": quant == "q4",   # -8*sum_act (nibble midpoint)
         "correction_owner": "partial_kernel",
+        "sumw_semantics": "logical_int4" if quant == "q4" else "logical_int8",
         "torchao_compatible": True,
         "input_act_sha256": ev_p.get("input_act_sha256"),
         "input_blob_sha256": ev_p.get("input_blob_sha256"),
@@ -380,6 +386,42 @@ class HostRefRunner:
               "symbol": "_hexkl_q8_corrected_partial_slow", "rpc": 1,
               "activation_zero_point_correction": True,
               "correction_owner": "partial_kernel",
+              "session_cache_hit": True, "session_pool": self.session_pool,
+              "canary_ok": True,
+              "input_act_sha256": _sha(act.tobytes()),
+              "input_blob_sha256": _sha(blob),
+              "input_azp_sha256": _sha(azp.tobytes()),
+              "output_sha256": _sha(np.ascontiguousarray(corrected).tobytes())}
+        return np.ascontiguousarray(corrected), ev
+
+    def run_q4_corrected_partial(self, compute_source, act, blob, azp, m, n, k,
+                                 path="slow"):
+        """The EXACT device reference for the Q4 double correction: the Gap B
+        corrected logical partial (Sum a_u8*logical_int4) minus the per-(m,d,n)
+        ``azp[m]*logical_sumw[d,n]`` term."""
+        import torch
+
+        from . import q4_partial as q4
+        from .weight_pack import unpack_q4x4x2
+        d = k // K_BLOCK
+        geo = pf.blob_geometry(_LAYOUT_OF["q4"], k, n)
+        body = np.frombuffer(blob[geo.packed_off:geo.packed_off + geo.packed_bytes],
+                             dtype=np.uint8)
+        wlog = unpack_q4x4x2(torch.from_numpy(body), k, n).numpy().astype(np.int8)
+        act = np.ascontiguousarray(act)
+        azp = np.ascontiguousarray(azp, dtype=np.int32)
+        gapb = q4.reference_partial(act, wlog)                # Sum a_u8*logical_int4
+        logical_sumw = wlog.astype(np.int64).reshape(d, 256, n).sum(1)  # [D,N]
+        corrected = (gapb.astype(np.int64)
+                     - azp[:, None, None].astype(np.int64) * logical_sumw[None]
+                     ).astype(np.int32)
+        self.calls.append(("q4_corrected_partial", path))
+        ev = {"execution": "host-ref", "executed_path": path,
+              "build_id": "q4_corrected_slow",
+              "symbol": "_hexkl_q4_corrected_partial_slow", "rpc": 1,
+              "activation_zero_point_correction": True,
+              "weight_midpoint_correction": True,
+              "correction_owner": "partial_kernel", "sumw_semantics": "logical_int4",
               "session_cache_hit": True, "session_pool": self.session_pool,
               "canary_ok": True,
               "input_act_sha256": _sha(act.tobytes()),

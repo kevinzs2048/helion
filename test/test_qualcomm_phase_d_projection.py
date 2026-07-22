@@ -159,12 +159,9 @@ class TestBackendSelection(unittest.TestCase):
         with self.assertRaises(pd.BackendSelectionError):
             pd.resolve_backend("cuda")
 
-    def test_q4_deferred_fails_loud(self):
-        c = _make_case(1, seed=1)
-        with self.assertRaises(pd.ProjectionUnsupported):
-            pd.run_projection_helion_codegen(
-                "x", "q4", c["act"], c["blob"], c["ascale"], c["azp"], c["bias"],
-                CFC_N, runner=pd.HostRefRunner())
+    def test_q4_now_supported(self):
+        # D-A2 enabled the Q4 double-correction path (see test_qualcomm_phase_d_q4)
+        self.assertIn("q4", pd.VALID_QUANT)
 
 
 class TestFailLoud(unittest.TestCase):
