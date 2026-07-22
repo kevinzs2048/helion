@@ -1,0 +1,350 @@
+{
+  "stage": "Gap-B2.3: bounded LRU session pool on Hexagon v73",
+  "target": "QCS8550 Hexagon v73 DSP/HVX",
+  "capacity": 4,
+  "claim_scope": "a capacity-4 LRU session pool serves >=12 distinct compiler artifacts with <= 4 live FastRPC runners on the device at any time, deterministic eviction, build cache surviving eviction, no manual session close, and every output still meeting its contract.",
+  "checks": [
+    {
+      "case": "baseline: zero helion_runner processes on the device",
+      "ok": true,
+      "detail": "0 runners"
+    },
+    {
+      "case": "[ 0 slow      n=31 ] live<= 4, dev<= 4, evict=-, contract ok",
+      "ok": true,
+      "detail": "live=1 dev=1 evicted=None"
+    },
+    {
+      "case": "[ 1 slow      n=33 ] live<= 4, dev<= 4, evict=-, contract ok",
+      "ok": true,
+      "detail": "live=2 dev=2 evicted=None"
+    },
+    {
+      "case": "[ 2 slow      n=127] live<= 4, dev<= 4, evict=-, contract ok",
+      "ok": true,
+      "detail": "live=3 dev=3 evicted=None"
+    },
+    {
+      "case": "[ 3 slow      n=129] live<= 4, dev<= 4, evict=-, contract ok",
+      "ok": true,
+      "detail": "live=4 dev=4 evicted=None"
+    },
+    {
+      "case": "[ 4 slow      n=32 ] live<= 4, dev<= 4, evict=fd846801, contract ok",
+      "ok": true,
+      "detail": "live=4 dev=4 evicted=fd846801c4db5080"
+    },
+    {
+      "case": "[ 5 fast_fake n=31 ] live<= 4, dev<= 4, evict=346c2efa, contract ok",
+      "ok": true,
+      "detail": "live=4 dev=4 evicted=346c2efa371d1714"
+    },
+    {
+      "case": "[ 6 fast_fake n=33 ] live<= 4, dev<= 4, evict=c95eaeea, contract ok",
+      "ok": true,
+      "detail": "live=4 dev=4 evicted=c95eaeeafa695c22"
+    },
+    {
+      "case": "[ 7 fast_fake n=127] live<= 4, dev<= 4, evict=ab12e49a, contract ok",
+      "ok": true,
+      "detail": "live=4 dev=4 evicted=ab12e49a153313ac"
+    },
+    {
+      "case": "[ 8 fast_fake n=129] live<= 4, dev<= 4, evict=c53282e9, contract ok",
+      "ok": true,
+      "detail": "live=4 dev=4 evicted=c53282e931cae762"
+    },
+    {
+      "case": "[ 9 fast_fake n=32 ] live<= 4, dev<= 4, evict=8301f42e, contract ok",
+      "ok": true,
+      "detail": "live=4 dev=4 evicted=8301f42ecb8286f5"
+    },
+    {
+      "case": "[10 fast      n=32 ] live<= 4, dev<= 4, evict=0e92e4c6, contract ok",
+      "ok": true,
+      "detail": "live=4 dev=4 evicted=0e92e4c6fdee074e"
+    },
+    {
+      "case": "[11 fast_fake n=63 ] live<= 4, dev<= 4, evict=0d4f292e, contract ok",
+      "ok": true,
+      "detail": "live=4 dev=4 evicted=0d4f292e444b34ad"
+    },
+    {
+      "case": "the device never held more than the capacity in live runners",
+      "ok": true,
+      "detail": "peak 4"
+    },
+    {
+      "case": "no 11th-session EOF: all 12 artifacts ran to completion",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "every output met its own numerical contract",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "revisit: build cache HIT (no recompile), session cache MISS",
+      "ok": true,
+      "detail": "bcache=True scache_miss=True"
+    },
+    {
+      "case": "revisit: a NEW session, request id restarts at 1",
+      "ok": true,
+      "detail": "rid=1"
+    },
+    {
+      "case": "revisit did NOT cross-compile (build count unchanged)",
+      "ok": true,
+      "detail": "12 vs 12"
+    },
+    {
+      "case": "revisit still met the slow contract bit for bit",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "a different session is unaffected by the kill",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "the killed session fails loud (SessionInvalidatedError)",
+      "ok": true,
+      "detail": "raised SessionInvalidatedError"
+    },
+    {
+      "case": "the dead entry was removed from the pool by the failure",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "the killed build reopens: build hit, new session, still in envelope",
+      "ok": true,
+      "detail": "rid=1 ulp=32"
+    },
+    {
+      "case": "the runner owns exactly one bounded pool at the declared cap",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "request ids strictly increase within each session",
+      "ok": true,
+      "detail": "{}"
+    },
+    {
+      "case": "close_all() drained every device runner back to zero",
+      "ok": true,
+      "detail": "0 runners after close"
+    },
+    {
+      "case": "the pool is empty after close_all",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "close_all() is idempotent (second call opens no handle)",
+      "ok": true,
+      "detail": ""
+    }
+  ],
+  "trace": [
+    {
+      "step": 0,
+      "path": "slow",
+      "n": 31,
+      "build_id": "fd846801c4db5080",
+      "session_id": "s26fff3a08b0f",
+      "session_hit": false,
+      "build_cache_hit": false,
+      "evicted": null,
+      "live_sessions": 1,
+      "device_runners": 1,
+      "contract_ok": true,
+      "request_id": 1
+    },
+    {
+      "step": 1,
+      "path": "slow",
+      "n": 33,
+      "build_id": "346c2efa371d1714",
+      "session_id": "s9d64c5a28052",
+      "session_hit": false,
+      "build_cache_hit": false,
+      "evicted": null,
+      "live_sessions": 2,
+      "device_runners": 2,
+      "contract_ok": true,
+      "request_id": 1
+    },
+    {
+      "step": 2,
+      "path": "slow",
+      "n": 127,
+      "build_id": "c95eaeeafa695c22",
+      "session_id": "s20e4fc1ad317",
+      "session_hit": false,
+      "build_cache_hit": false,
+      "evicted": null,
+      "live_sessions": 3,
+      "device_runners": 3,
+      "contract_ok": true,
+      "request_id": 1
+    },
+    {
+      "step": 3,
+      "path": "slow",
+      "n": 129,
+      "build_id": "ab12e49a153313ac",
+      "session_id": "s8aee65463e13",
+      "session_hit": false,
+      "build_cache_hit": false,
+      "evicted": null,
+      "live_sessions": 4,
+      "device_runners": 4,
+      "contract_ok": true,
+      "request_id": 1
+    },
+    {
+      "step": 4,
+      "path": "slow",
+      "n": 32,
+      "build_id": "c53282e931cae762",
+      "session_id": "s1db637b2768f",
+      "session_hit": false,
+      "build_cache_hit": false,
+      "evicted": "fd846801c4db5080",
+      "live_sessions": 4,
+      "device_runners": 4,
+      "contract_ok": true,
+      "request_id": 1
+    },
+    {
+      "step": 5,
+      "path": "fast_fake",
+      "n": 31,
+      "build_id": "8301f42ecb8286f5",
+      "session_id": "secfabcd916de",
+      "session_hit": false,
+      "build_cache_hit": false,
+      "evicted": "346c2efa371d1714",
+      "live_sessions": 4,
+      "device_runners": 4,
+      "contract_ok": true,
+      "request_id": 1
+    },
+    {
+      "step": 6,
+      "path": "fast_fake",
+      "n": 33,
+      "build_id": "0e92e4c6fdee074e",
+      "session_id": "s900e5e5dad4f",
+      "session_hit": false,
+      "build_cache_hit": false,
+      "evicted": "c95eaeeafa695c22",
+      "live_sessions": 4,
+      "device_runners": 4,
+      "contract_ok": true,
+      "request_id": 1
+    },
+    {
+      "step": 7,
+      "path": "fast_fake",
+      "n": 127,
+      "build_id": "0d4f292e444b34ad",
+      "session_id": "s08e69a6249e8",
+      "session_hit": false,
+      "build_cache_hit": false,
+      "evicted": "ab12e49a153313ac",
+      "live_sessions": 4,
+      "device_runners": 4,
+      "contract_ok": true,
+      "request_id": 1
+    },
+    {
+      "step": 8,
+      "path": "fast_fake",
+      "n": 129,
+      "build_id": "c658e932f6bec27d",
+      "session_id": "sf807326feb55",
+      "session_hit": false,
+      "build_cache_hit": false,
+      "evicted": "c53282e931cae762",
+      "live_sessions": 4,
+      "device_runners": 4,
+      "contract_ok": true,
+      "request_id": 1
+    },
+    {
+      "step": 9,
+      "path": "fast_fake",
+      "n": 32,
+      "build_id": "8d708339d0077129",
+      "session_id": "s06d6b94c59e4",
+      "session_hit": false,
+      "build_cache_hit": false,
+      "evicted": "8301f42ecb8286f5",
+      "live_sessions": 4,
+      "device_runners": 4,
+      "contract_ok": true,
+      "request_id": 1
+    },
+    {
+      "step": 10,
+      "path": "fast",
+      "n": 32,
+      "build_id": "7352b979c0d6b7e0",
+      "session_id": "s486992d78a14",
+      "session_hit": false,
+      "build_cache_hit": false,
+      "evicted": "0e92e4c6fdee074e",
+      "live_sessions": 4,
+      "device_runners": 4,
+      "contract_ok": true,
+      "request_id": 1
+    },
+    {
+      "step": 11,
+      "path": "fast_fake",
+      "n": 63,
+      "build_id": "645bfe56471fa438",
+      "session_id": "s7bbcdd6594b6",
+      "session_hit": false,
+      "build_cache_hit": false,
+      "evicted": "0d4f292e444b34ad",
+      "live_sessions": 4,
+      "device_runners": 4,
+      "contract_ok": true,
+      "request_id": 1
+    }
+  ],
+  "negative": [],
+  "perf": {
+    "pool_stats": {
+      "hits": 4,
+      "misses": 14,
+      "evictions": 9,
+      "capacity_errors": 0,
+      "opened": 14,
+      "closed": 13
+    },
+    "runner_stats": {
+      "builds": 12,
+      "build_cache_hits": 6,
+      "sessions_opened": 14,
+      "session_reuses": 4,
+      "invocations": 17
+    },
+    "note": "hit = warm reuse (no open); miss = open (+ maybe an eviction close); build_cache_hit with session miss = reopen without cross-compile. No speed gate; the point is bounded live sessions, not latency."
+  },
+  "head": "d505f91eadbcb8c7111cec978d2e26d2d2e0df39",
+  "live_after_revisit": [
+    "8d708339d0077129",
+    "7352b979c0d6b7e0",
+    "645bfe56471fa438",
+    "fd846801c4db5080"
+  ],
+  "all_green": true
+}

@@ -45,9 +45,11 @@ import numpy as np
 import torch
 
 from ... import exc
+from . import session_pool as sp
 from .device import hexagon_cross as hx
 from .device import hexagon_runner as hr
 from .hexagon_device import DeviceConfig
+from .hexagon_device import SessionInvalidatedError
 
 MODE_HELION_JIT_SINGLE_KERNEL_V1 = 256
 
@@ -349,13 +351,19 @@ class HelionDeviceJitRunner:
     """
 
     def __init__(self, cfg: DeviceConfig | None = None, *,
-                 workdir: Path | None = None) -> None:
+                 workdir: Path | None = None,
+                 session_capacity: int = sp.DEFAULT_SESSION_CAPACITY) -> None:
         self.cfg = cfg or DeviceConfig.from_env()
         self.root = Path(workdir or tempfile.mkdtemp(prefix="helion_jit_"))
         self.io = self.root / "io"
         self.io.mkdir(parents=True, exist_ok=True)
+        # The build cache is unbounded and cheap (it holds .so paths, not live
+        # device state) and is DELIBERATELY separate from the session pool: a
+        # session evicted for capacity must not force a recompile.
         self._builds: dict[str, _JitBuild] = {}
-        self._sessions: dict[str, hr.ResidentSession] = {}
+        # The one bounded, LRU session pool shared by every shape-specialized
+        # kernel. Capacity is explicit, not inferred from any driver.
+        self.pool = sp.SessionPool(session_capacity)
         self._runner_bin: Path | None = None
         self.stats = {"builds": 0, "build_cache_hits": 0, "sessions_opened": 0,
                       "session_reuses": 0, "invocations": 0}
@@ -411,18 +419,18 @@ class HelionDeviceJitRunner:
         self.stats["builds"] += 1
         return b
 
-    def _session(self, b: _JitBuild) -> hr.ResidentSession:
-        s = self._sessions.get(b.cache_id)
-        if s is not None and s.state is hr.SessionState.OPEN:
-            self.stats["session_reuses"] += 1
-            self.last["session"] = "hit"
-            return s
-        self.last["session"] = "miss"
-        self._sessions.pop(b.cache_id, None)
+    def _pool_key(self, b: _JitBuild) -> str:
+        from .device import abi
+
+        return sp.pool_key(self.cfg.device, self.cfg.remote_dir,
+                           abi.ABI_VERSION, b.build_id, b.spec.lowering_path,
+                           str(b.fingerprint.get("dsp_arch", "hexagon")))
+
+    def _open_session(self, b: _JitBuild) -> hr.ResidentSession:
+        """Open one resident session for a build. Slow (adb push + spawn); the
+        pool calls this OUTSIDE its lock."""
         s = hr.ResidentSession(self.cfg, b.so_path, self._runner(), b.build_id)
         s.open()
-        self._sessions[b.cache_id] = s
-        self.stats["sessions_opened"] += 1
         return s
 
     def run(self, c_source: str, x: torch.Tensor, y: torch.Tensor,
@@ -444,16 +452,41 @@ class HelionDeviceJitRunner:
                 f"{'' if spec.exact_numel is None else f' {spec.exact_numel}'}"
                 f"; numel {numel} is not accepted")
 
-        sess = self._session(b)
+        # Lease a session from the bounded pool. The lease protects THIS session
+        # from eviction for the duration of the invoke; the invoke itself runs
+        # with no pool lock held, so other kernels can acquire concurrently.
+        acq = self.pool.acquire(self._pool_key(b), b.build_id,
+                                lambda: self._open_session(b))
+        sess = acq.session
+        if acq.hit:
+            self.stats["session_reuses"] += 1
+            self.last["session"] = "hit"
+        else:
+            self.stats["sessions_opened"] += 1
+            self.last["session"] = "miss"
+
         rid = "jit" + uuid.uuid4().hex[:10]
         lo = self.io / f"{rid}.bin"
         xb = x.detach().cpu().numpy().astype(np.float32).tobytes()
         yb = y.detach().cpu().numpy().astype(np.float32).tobytes()
         out_bytes = numel * spec.elem_bytes
-        r = sess.invoke(rid, [(xb, len(xb)), (yb, len(yb)), (None, 0)],
-                        out_bytes, lo,
-                        mode=MODE_HELION_JIT_SINGLE_KERNEL_V1,
-                        M=numel, N=0, K=0)
+        try:
+            r = sess.invoke(rid, [(xb, len(xb)), (yb, len(yb)), (None, 0)],
+                            out_bytes, lo,
+                            mode=MODE_HELION_JIT_SINGLE_KERNEL_V1,
+                            M=numel, N=0, K=0)
+        except SessionInvalidatedError:
+            # a session that died mid-invoke leaves the pool AT ONCE; this call
+            # still fails loud (no transparent retry), and the next independent
+            # call rebuilds a session while the build stays cached.
+            self.pool.invalidate(acq.entry)
+            self.pool.release(acq.entry)
+            raise
+        except BaseException:
+            self.pool.release(acq.entry)
+            raise
+        self.pool.release(acq.entry)
+
         self.stats["invocations"] += 1
         if r.rpc_rc != 0:
             raise DeviceJitError(
@@ -480,7 +513,15 @@ class HelionDeviceJitRunner:
             "build_id": b.build_id,
             "build_cache_id": b.cache_id,
             "build_cache": self.last["build"],
+            "build_cache_hit": self.last["build"] == "hit",
             "session_cache": self.last["session"],
+            "session_cache_hit": acq.hit,
+            "session_cache_miss": not acq.hit,
+            "session_evicted_build_id": acq.evicted_build_id,
+            "session_pool_id": self.pool.pool_id,
+            "session_capacity": self.pool.capacity,
+            "live_sessions": acq.live_sessions,
+            "active_sessions": acq.active_sessions,
             "session_id": sess.session_id,
             "request_id": r.status.get("request_id"),
             "rpc_count": 1,
@@ -498,12 +539,7 @@ class HelionDeviceJitRunner:
         return out, evidence
 
     def close(self) -> None:
-        for s in list(self._sessions.values()):
-            try:
-                s.close()
-            except Exception:                            # pragma: no cover
-                pass
-        self._sessions.clear()
+        self.pool.close_all()
 
 
 def host_ctypes_argtypes() -> list:
