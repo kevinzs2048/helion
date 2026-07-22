@@ -471,7 +471,7 @@ class HostRefRunner:
                      ).astype(np.int32)
         self.calls.append(("q4_corrected_partial", path))
         ev = {"execution": "host-ref", "executed_path": path,
-              "build_id": "q4_corrected_slow",
+              "build_id": "807eb63ccc5d9c3c2d25fa0a04bab0ad",
               "symbol": "_hexkl_q4_corrected_partial_slow", "rpc": 1,
               "activation_zero_point_correction": True,
               "weight_midpoint_correction": True,
