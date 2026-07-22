@@ -1,0 +1,44 @@
+{
+ "schema": "phase_d.q4_pairwise_pruning_audit.v1",
+ "method": "bitwise uint32 compare of epilogue(pairwise) vs epilogue(ascending) at every projection over 3 formal + 5 held-out prompts, greedy 16 tokens",
+ "shapes_D": {
+  "K768": 3,
+  "K3072": 12
+ },
+ "numpy_pairwise_threshold": 128,
+ "note": "numpy sums a length-D axis sequentially when D<=128; both our D values (3, 12) are <=128, so stack().sum(0) reduces in the same order as the ascending loop",
+ "stats": {
+  "calls": 6144,
+  "elements": 24302592,
+  "mismatched_elements": 0,
+  "max_abs_diff": 0.0,
+  "max_ulp": 0,
+  "by_shape": {
+   "K768_N2304_D3": {
+    "calls": 1536,
+    "elements": 8100864,
+    "mismatched": 0,
+    "max_abs_diff": 0.0
+   },
+   "K768_N768_D3": {
+    "calls": 1536,
+    "elements": 2700288,
+    "mismatched": 0,
+    "max_abs_diff": 0.0
+   },
+   "K768_N3072_D3": {
+    "calls": 1536,
+    "elements": 10801152,
+    "mismatched": 0,
+    "max_abs_diff": 0.0
+   },
+   "K3072_N768_D12": {
+    "calls": 1536,
+    "elements": 2700288,
+    "mismatched": 0,
+    "max_abs_diff": 0.0
+   }
+  }
+ },
+ "verdict": "redundant_bit_identical"
+}
