@@ -939,6 +939,117 @@ class HelionDeviceJitRunner:
         self.last_evidence = evidence
         return out, evidence
 
+    # -- D-A1 Q8 zero-point-corrected partial (mode 256, one RPC) ------------
+    def build_q8_corrected_partial(self, compute_source: str, m: int, n: int,
+                                   k: int, path: str = "slow") -> _JitBuild:
+        """Cross-compile the corrected partial compute kernel + the mode-256
+        adapter (full Q8 blob body+sumw + azp -> corrected int32[M,D,N])."""
+        import time
+
+        from . import q8_corrected_partial_device as cpd
+
+        _re = re.compile(r"\b(?:int|void)\s+(_hexkl_q8_corrected_partial_\w+)\s*\(")
+        msym = _re.search(compute_source)
+        if msym is None:
+            raise DeviceJitError("no _hexkl_q8_corrected_partial_* entry")
+        tc = hx.CrossToolchain.from_env()
+        spec = cpd.q8_corrected_partial_spec(msym.group(1), m, n, k, path)
+        kernel_src = cpd.kernel_cpp(compute_source)
+        adapter_src = cpd.adapter_cpp(spec)
+        dev = hx.device_dir()
+        deps = [dev / "helion_hexagon_abi.h", dev / "helion_pack_format.h",
+                dev / "helion_q8_partial.h"]
+        deps_sha = _sha_text("|".join(
+            f"{p.name}:{hashlib.sha256(p.read_bytes()).hexdigest()}" for p in deps))
+        tool_sha = _sha_text("|".join([
+            tc.version, tc.dsp_arch, spec.source_language, str(hx.CODEGEN_FLAGS)]))
+        from .device import abi
+        key = JitBuildKey(
+            abi_version=abi.ABI_VERSION,
+            mode=cpd.MODE_Q8_CORRECTED_PARTIAL_DEVICE, arch=tc.dsp_arch,
+            source_sha256=_sha_text(kernel_src),
+            adapter_sha256=_sha_text(adapter_src),
+            launch_spec_sha256=spec.build_sha256(),
+            toolchain_sha256=tool_sha, deps_sha256=deps_sha)
+        cid = key.cache_id
+        hit = self._builds.get(cid)
+        if hit is not None:
+            self.stats["build_cache_hits"] += 1
+            self.last["build"] = "hit"
+            return hit
+        self.last["build"] = "miss"
+        t0 = time.time()
+        res = hx.cross_compile_skel(
+            "", adapter_src, self.root / f"q8cp_{cid[:12]}", toolchain=tc,
+            dependencies=deps,
+            cpp_sources_text={"helion_q8_corrected_kernel.cpp": kernel_src,
+                              "helion_q8_corrected_adapter.cpp": adapter_src},
+            omit_kernel_c=True, omit_adapter_c=True)
+        b = _JitBuild(so_path=res.so_path, build_id=cid, cache_id=cid, spec=spec,
+                      source_sha256=key.source_sha256,
+                      adapter_sha256=key.adapter_sha256,
+                      fingerprint=dict(res.fingerprint), compile_s=time.time() - t0)
+        b.fingerprint["generated_source_sha256"] = _sha_text(compute_source)
+        self._builds[cid] = b
+        self.stats["builds"] += 1
+        return b
+
+    def run_q8_corrected_partial(self, compute_source: str, act: "np.ndarray",
+                                 blob: bytes, azp: "np.ndarray", m: int, n: int,
+                                 k: int, path: str = "slow"
+                                 ) -> tuple["np.ndarray", dict]:
+        """One RPC: corrected int32[M,D,N]. ``azp`` is int32[M] (u8-domain zero
+        point); the azp*sumw correction runs inside the kernel."""
+        from . import q8_corrected_partial_device as cpd
+
+        if act.dtype != np.uint8:
+            raise DeviceJitError(f"activation must be uint8, got {act.dtype}")
+        azp = np.ascontiguousarray(azp, dtype=np.int32)
+        if azp.shape != (m,):
+            raise DeviceJitError(f"azp shape {azp.shape} != (M,)=({m},)")
+        d = k // cpd.K_BLOCK
+        b = self.build_q8_corrected_partial(compute_source, m, n, k, path)
+        acq = self.pool.acquire(self._pool_key(b), b.build_id,
+                                lambda: self._open_session(b))
+        sess = acq.session
+        rid = "q8cp" + uuid.uuid4().hex[:10]
+        lo = self.io / f"{rid}.bin"
+        act_b = np.ascontiguousarray(act).tobytes()
+        azp_b = azp.tobytes()
+        try:
+            r = sess.invoke(rid, [(act_b, len(act_b)), (blob, len(blob)),
+                                  (azp_b, len(azp_b))], m * d * n * 4, lo,
+                            mode=cpd.MODE_Q8_CORRECTED_PARTIAL_DEVICE, M=m, N=n, K=k)
+        except SessionInvalidatedError:
+            self.pool.invalidate(acq.entry)
+            self.pool.release(acq.entry)
+            raise
+        except BaseException:
+            self.pool.release(acq.entry)
+            raise
+        self.pool.release(acq.entry)
+        if r.rpc_rc != 0:
+            raise DeviceJitError(
+                f"q8 corrected partial returned status {r.rpc_rc}")
+        out = np.frombuffer(lo.read_bytes(), dtype=np.int32).reshape(m, d, n).copy()
+        lo.unlink(missing_ok=True)
+        evidence = {
+            "source_origin": "helion_codegen", "execution": "device",
+            "path": path, "executed_path": path,
+            "mode": cpd.MODE_Q8_CORRECTED_PARTIAL_DEVICE, "symbol": b.spec.symbol,
+            "M": m, "N": n, "K": k, "D": d, "rpc": 1, "build_id": b.build_id,
+            "activation_zero_point_correction": True,
+            "correction_owner": "partial_kernel",
+            "input_act_sha256": hashlib.sha256(act_b).hexdigest(),
+            "input_blob_sha256": hashlib.sha256(blob).hexdigest(),
+            "input_azp_sha256": hashlib.sha256(azp_b).hexdigest(),
+            "output_sha256": hashlib.sha256(out.tobytes()).hexdigest(),
+            "session_cache_hit": acq.hit, "session_pool": "b2.3-bounded",
+            "canary_ok": hr.canary_ok(r.status),
+        }
+        self.last_evidence = evidence
+        return out, evidence
+
     # -- int8 scalar fp32 epilogue (mode 256, structured epilogue ABI) -------
     def build_q8_epilogue(self, compute_source: str, m: int, n: int,
                           k: int) -> _JitBuild:

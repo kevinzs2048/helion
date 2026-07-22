@@ -74,7 +74,7 @@ def resolve_backend(backend: str) -> str:
     return backend
 
 
-def run_projection(name: str, quant: str, act_u8, weight_blob, ascale, bias,
+def run_projection(name: str, quant: str, act_u8, weight_blob, ascale, azp, bias,
                    n: int, *, backend: str = PROJECTION_BACKEND_DEFAULT,
                    runner=None, handwritten_fn=None):
     """Explicit-backend projection dispatch.
@@ -82,8 +82,9 @@ def run_projection(name: str, quant: str, act_u8, weight_blob, ascale, bias,
     ``backend="handwritten"`` (the default) routes to the UNCHANGED accepted
     handwritten path, supplied verbatim by the caller as ``handwritten_fn`` -- this
     module never reimplements or alters it. ``backend="helion_codegen"`` routes to
-    the Gap B staged compiler chain. An unsupported shape under helion_codegen
-    fails loud; it is NEVER downgraded to handwritten or host.
+    the compiler chain with the in-kernel activation zero-point correction. An
+    unsupported shape/quant under helion_codegen fails loud; it is NEVER downgraded
+    to handwritten or host.
     """
     backend = resolve_backend(backend)
     if backend == "handwritten":
@@ -92,9 +93,9 @@ def run_projection(name: str, quant: str, act_u8, weight_blob, ascale, bias,
                 "backend='handwritten' selected but no handwritten_fn given; this "
                 "module does not reimplement the accepted handwritten path -- pass "
                 "the existing torch_op route explicitly")
-        return handwritten_fn(name, quant, act_u8, weight_blob, ascale, bias, n)
+        return handwritten_fn(name, quant, act_u8, weight_blob, ascale, azp, bias, n)
     return run_projection_helion_codegen(
-        name, quant, act_u8, weight_blob, ascale, bias, n, runner=runner)
+        name, quant, act_u8, weight_blob, ascale, azp, bias, n, runner=runner)
 
 
 def supportability(k: int, n: int) -> dict:
@@ -147,19 +148,32 @@ class ProjectionResult:
 
 def run_projection_helion_codegen(
         name: str, quant: str, act_u8: np.ndarray, weight_blob: bytes,
-        ascale: np.ndarray, bias: np.ndarray, n: int, *, runner) -> ProjectionResult:
-    """Route ONE projection through the compiler-generated staged chain.
+        ascale: np.ndarray, azp: np.ndarray, bias: np.ndarray, n: int, *,
+        runner) -> ProjectionResult:
+    """Route ONE projection through the compiler-generated staged chain (D-A1).
 
-    ``act_u8`` uint8 ``[M,K]``; ``weight_blob`` the COMPLETE HPK1 blob (Q8 layout
-    1 or Q4 layout 2); ``ascale`` fp32 ``[M]`` activation row scale; ``bias`` fp32
-    ``[N]``. Returns the fp32 ``[M,N]`` output plus evidence. Exactly two RPCs;
-    bias is added on the host after the epilogue.
+    ``act_u8`` uint8 ``[M,K]`` (torchao ``q_s8 + 128``); ``weight_blob`` the
+    COMPLETE HPK1 blob; ``ascale`` fp32 ``[M]`` activation row scale; ``azp`` int32
+    ``[M]`` the u8-domain activation zero point (torchao ``z_s8 + 128``); ``bias``
+    fp32 ``[N]``. Returns fp32 ``[M,N]`` plus evidence. Exactly two RPCs; the
+    ``azp*sumw`` correction is IN the compiler partial kernel; bias on the host
+    after the epilogue.
+
+    D-A1 implements Q8 only; the Q4 double correction
+    (``-8*sum_act - zp*logical_sumw``) is a separate rung.
     """
     if quant not in VALID_QUANT:
         raise ValueError(f"quant must be one of {VALID_QUANT}, got {quant!r}")
+    if quant != "q8":
+        raise ProjectionUnsupported(
+            f"{name}: D-A1 zero-point-corrected projection is Q8 only; the Q4 "
+            "double-correction target is deferred")
     if act_u8.dtype != np.uint8:
         raise ValueError(f"activation must be uint8, got {act_u8.dtype}")
+    azp = np.ascontiguousarray(azp, dtype=np.int32)
     m, k = act_u8.shape
+    if azp.shape != (m,):
+        raise ValueError(f"azp shape {azp.shape} != (M,)=({m},)")
     sup = supportability(k, n)
     if not sup["supported"]:
         raise ProjectionUnsupported(
@@ -168,12 +182,11 @@ def run_projection_helion_codegen(
     layout_id = _LAYOUT_OF[quant]
     d = k // K_BLOCK
 
-    # --- RPC 1: integer partial [M,D,N], lowering_path=fast (HVX) --------------
-    from .q4_partial_jit import run_q4_partial
-    from .q8_partial_jit import run_q8_partial
-    partial_fn = run_q8_partial if quant == "q8" else run_q4_partial
-    partial, ev_p = partial_fn(act_u8, weight_blob, n, runner=runner,
-                               lowering_path="fast")
+    # --- RPC 1: CORRECTED integer partial [M,D,N] (azp*sumw in kernel) ---------
+    from . import q8_corrected_partial_emit as ce
+    compute = ce.emit_q8_corrected_partial_slow_c("_hexkl_q8_corrected_partial_slow")
+    partial, ev_p = runner.run_q8_corrected_partial(
+        compute, act_u8, weight_blob, azp, m, n, k, "slow")
     if partial.shape != (m, d, n):
         raise ProjectionUnsupported(
             f"{name}: partial shape {partial.shape} != {(m, d, n)}")
@@ -193,7 +206,8 @@ def run_projection_helion_codegen(
     output = (pre_bias + bias.astype(np.float32)).astype(np.float32)
 
     # intermediate partial hash continuity: RPC-1 output == RPC-2 in0
-    partial_out_sha = ev_p.get("output_sha256") or _sha(partial_c.tobytes())
+    geo = pf.blob_geometry(layout_id, k, n)
+    sumw_bytes = weight_blob[geo.sumw_off:geo.sumw_off + geo.sumw_bytes]
     evidence = {
         "module": name,
         "backend": "helion_codegen",
@@ -201,7 +215,7 @@ def run_projection_helion_codegen(
         "quant": quant,
         "layout_id": layout_id,
         "M": m, "N": n, "K": k, "D": d,
-        "partial_path": ev_p.get("executed_path", "fast"),
+        "partial_path": ev_p.get("executed_path", "slow"),
         "partial_build_id": ev_p.get("build_id"),
         "epilogue_build_id": ev_e.get("build_id"),
         "partial_symbol": ev_p.get("symbol"),
@@ -210,16 +224,22 @@ def run_projection_helion_codegen(
         "intermediate_partial_sha256": partial_in_sha,
         "intermediate_partial_continuous": partial_in_sha
         == ev_e.get("input_partial_sha256", partial_in_sha),
+        "activation_zero_point_correction": True,
+        "correction_owner": "partial_kernel",
+        "torchao_compatible": True,
         "input_act_sha256": ev_p.get("input_act_sha256"),
         "input_blob_sha256": ev_p.get("input_blob_sha256"),
         "packed_body_sha256": ev_p.get("packed_body_sha256"),
+        "sumw_sha256": _sha(sumw_bytes),
         "wscale_sha256": _sha(np.ascontiguousarray(wscale).tobytes()),
         "ascale_sha256": _sha(np.ascontiguousarray(ascale).tobytes()),
+        "azp_sha256": _sha(np.ascontiguousarray(azp).tobytes()),
         "output_sha256": _sha(output.tobytes()),
         "pre_bias_sha256": _sha(np.ascontiguousarray(pre_bias).tobytes()),
         "bias_executed_on": "host",
         "bias_after_epilogue": True,
-        "sumw_consumed": False,
+        "sumw_consumed_by_partial": True,     # the correction reads sumw
+        "sumw_consumed_by_epilogue": False,
         "resident_hit": ev_p.get("session_cache_hit"),
         "session_pool": ev_p.get("session_pool"),
         "canary_ok": ev_p.get("canary_ok"),
@@ -280,6 +300,40 @@ class HostRefRunner:
               "packed_body_sha256": _sha(bytes(body)),
               "output_sha256": _sha(np.ascontiguousarray(partial).tobytes())}
         return np.ascontiguousarray(partial), ev
+
+    def run_q8_corrected_partial(self, compute_source, act, blob, azp, m, n, k,
+                                 path="slow"):
+        """The EXACT device reference: raw uint8 dot minus the per-(m,d,n)
+        ``azp[m]*sumw[d,n]`` correction (the contract from activation_bridge)."""
+        import torch
+
+        from . import q8_partial as q8
+        from .weight_pack import unpack_q8x4x2
+        d = k // K_BLOCK
+        geo = pf.blob_geometry(_LAYOUT_OF["q8"], k, n)
+        body = np.frombuffer(blob[geo.packed_off:geo.packed_off + geo.packed_bytes],
+                             dtype=np.uint8).astype(np.int8)
+        wlog = unpack_q8x4x2(torch.from_numpy(body), k, n).numpy().astype(np.int8)
+        act = np.ascontiguousarray(act)
+        azp = np.ascontiguousarray(azp, dtype=np.int32)
+        raw = q8.reference_partial(act, wlog)                 # Sum u8 * w_i8
+        sumw = wlog.astype(np.int64).reshape(d, 256, n).sum(1)  # [D,N]
+        corrected = (raw.astype(np.int64)
+                     - azp[:, None, None].astype(np.int64) * sumw[None, :, :]
+                     ).astype(np.int32)
+        self.calls.append(("corrected_partial", path))
+        ev = {"execution": "host-ref", "executed_path": path,
+              "build_id": "e654b0ccb69d8b9e303d31b69e49404c",
+              "symbol": "_hexkl_q8_corrected_partial_slow", "rpc": 1,
+              "activation_zero_point_correction": True,
+              "correction_owner": "partial_kernel",
+              "session_cache_hit": True, "session_pool": self.session_pool,
+              "canary_ok": True,
+              "input_act_sha256": _sha(act.tobytes()),
+              "input_blob_sha256": _sha(blob),
+              "input_azp_sha256": _sha(azp.tobytes()),
+              "output_sha256": _sha(np.ascontiguousarray(corrected).tobytes())}
+        return np.ascontiguousarray(corrected), ev
 
     def run_q8_epilogue(self, compute_source, partial, wscale, ascale):
         from . import f32_epilogue as fe
