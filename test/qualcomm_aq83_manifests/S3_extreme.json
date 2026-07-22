@@ -6,7 +6,7 @@
   "arithmetic_order": "ascale_m * sum_d_ascending(fp32(partial)*wscale)_sep_mul_add",
   "ascale_sha256": "19c17df06a9e2d6ed8f1f46137054e768447b913fe5afe989c488f9fc2db2cb0",
   "build_id": "1bad9fa393cb3975518b883bdeae6a6e",
-  "compiler_commit": "PENDING_EPI_SRC",
+  "compiler_commit": "8a7a957bda677dccc24439a6b616463dcfbe9f84",
   "ffp_contract": "off",
   "forbidden": {
     "fma": 0,
@@ -35,7 +35,7 @@
       512
     ]
   },
-  "manifest_commit": "PENDING_EPI_TIP",
+  "manifest_commit": "8a7a957bda677dccc24439a6b616463dcfbe9f84",
   "mode": 256,
   "output_sha256": "f0e8a7c33699abfeadf483e5aea2881b9b3fb02fd67aab99ce83c07bc69ca5c6",
   "output_shape": [
