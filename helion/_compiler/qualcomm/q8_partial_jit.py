@@ -1,0 +1,235 @@
+"""The public compiler-device JIT surface for the int8 integer partial.
+
+This is the one surface Worker-B fresh-builds against. It carries a real
+``@helion.kernel`` u8xi8 matmul (``matmul_u8_i8`` below, in this file so its
+source is readable by the compiler), compiles it under the internal
+``q8_partial_i32`` target so the recognized matmul-region lowers to the partial
+compute kernel, and:
+
+* ``build_descriptor(M, N, K, path)`` -- the reproducible identity of the
+  artifact: the six manifest hashes, the generated symbol, and the content
+  ``build_id``. No board, no toolchain state leaks in beyond version+arch+flags.
+* ``run_q8_partial(act, full_blob, N)`` -- run it on the device through the
+  bounded-pool runner. The caller passes the COMPLETE HPK1 blob; this layer never
+  wraps a bare body or normalises the caller's bytes.
+
+Nothing hand-written substitutes for the compiler output: the compute source is
+captured from ``c_ast_walker._emit_matmul_region_c`` during the real compile, and
+its ``_hexkl_q8_partial_*`` symbol is what the manifest records. The user-visible
+meaning of ``matmul_u8_i8`` is unchanged -- the merged ``[M, N]`` matmul; the
+partial is only what it lowers to under the explicit internal scope.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+
+import numpy as np
+import torch
+
+import helion
+import helion.language as hl
+
+from . import c_ast_walker as walker
+from . import matmul_target as mt
+from . import q8_partial_device as qpd
+from .device_jit import HelionDeviceJitRunner
+
+SCHEMA_ID_V2 = "gapb.q8_partial_artifact.v2"
+ABI_TAG = "helion_hexagon_v4"
+
+
+@helion.kernel(backend="qualcomm",
+               configs=[helion.Config(block_sizes=[32, 32, 256])])
+def matmul_u8_i8(a: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
+    """The carrier u8xi8 matmul. Its user-visible result is the merged [M, N]
+    int32 matmul; under the q8_partial_i32 target its recognized K-loop region
+    lowers to the int32 [M, D, N] partial out-gate."""
+    M, K = a.shape
+    K2, N = w.shape
+    out = torch.empty([M, N], dtype=torch.int32, device=a.device)
+    for tm, tn in hl.tile([M, N]):
+        acc = hl.zeros([tm, tn], dtype=torch.int32)
+        for tk in hl.tile(K):
+            acc = torch.addmm(acc, a[tm, tk], w[tk, tn])
+        out[tm, tn] = acc
+    return out
+
+
+class Q8PartialSourceError(RuntimeError):
+    """The compile did not produce a region-lowered partial compute kernel."""
+
+
+def capture_partial_source(m: int, k: int, n: int, kernel=matmul_u8_i8) -> str:
+    """Compile ``kernel`` under q8_partial_i32 and return the region-lowered C.
+
+    The trigger inputs are throwaway torch tensors of the given shape (only the
+    SHAPE drives region recognition; the values never reach the device). The
+    compile is expected to stop once the region has emitted its device kernel;
+    a later exception from the unfinished merged-[M,N] host wrapper is swallowed.
+    """
+    act = torch.zeros((m, k), dtype=torch.uint8)
+    weight = torch.zeros((k, n), dtype=torch.int8)
+    captured: dict[str, str] = {}
+    original = walker._emit_matmul_region_c
+
+    def hook(name, params, call, path):
+        c = original(name, params, call, path)
+        captured["source"] = c
+        return c
+
+    walker._emit_matmul_region_c = hook
+    try:
+        with mt.matmul_target_scope(mt.TARGET_Q8_PARTIAL_I32):
+            try:
+                kernel(act, weight)
+            except Exception:
+                pass
+    finally:
+        walker._emit_matmul_region_c = original
+
+    src = captured.get("source")
+    if not src or "_hexkl_q8_partial_" not in src:
+        raise Q8PartialSourceError(
+            "no q8_partial region compute kernel was emitted -- the matmul "
+            "region was not recognized under the q8_partial_i32 target")
+    return src
+
+
+def _sha(s: str | bytes) -> str:
+    return hashlib.sha256(s.encode() if isinstance(s, str) else s).hexdigest()
+
+
+def _symbol(compute_source: str) -> str:
+    import re
+
+    m = re.search(r"\bint\s+(_hexkl_q8_partial_\w+)\s*\(", compute_source)
+    if m is None:
+        raise Q8PartialSourceError("compute source has no _hexkl_q8_partial_* entry")
+    return m.group(1)
+
+
+def _ir_canonical(symbol: str) -> str:
+    """A stable digest of the region-lowering DECISION, distinct from the device
+    ABI spec: what internal target ran, what out-gate it produced, how it
+    accumulates. Shape-agnostic (the artifact is), so all cases share it."""
+    return json.dumps({
+        "matmul_target": mt.TARGET_Q8_PARTIAL_I32,
+        "region_symbol": symbol,
+        "out_gate": "int32[M,D,N]",
+        "output_order": "[m][d][n]",
+        "accumulate": "per-256-K-block",
+        "merge_d": False, "scale": False, "zero_point": False, "float": False,
+    }, sort_keys=True)
+
+
+def build_descriptor(m: int, n: int, k: int, path: str = "slow") -> dict:
+    """The reproducible artifact identity for one shape: six hashes, the symbol,
+    and the content build_id. Requires the cross toolchain (version/arch/flags)
+    for the build_id, but compiles nothing and touches no board."""
+    from .device import abi
+    from .device import hexagon_cross as hx
+
+    compute = capture_partial_source(m, k, n)
+    symbol = _symbol(compute)
+    spec = qpd.q8_partial_spec(symbol, m, n, k, path)
+    kernel_cpp = qpd.kernel_cpp(compute)
+    adapter = qpd.adapter_cpp(spec)
+    ir = _ir_canonical(symbol)
+
+    tc = hx.CrossToolchain.from_env()
+    dev = hx.device_dir()
+    deps = [dev / "helion_hexagon_abi.h", dev / "helion_pack_format.h",
+            dev / "helion_q8_partial.h"]
+    deps_sha = _sha("|".join(
+        f"{p.name}:{_sha(p.read_bytes())}" for p in deps))
+    tool_sha = _sha("|".join([tc.version, tc.dsp_arch, spec.source_language,
+                              str(hx.CODEGEN_FLAGS)]))
+    build_id = _sha("|".join([
+        str(abi.ABI_VERSION), str(qpd.MODE_Q8_PARTIAL_DEVICE), tc.dsp_arch,
+        _sha(kernel_cpp), _sha(adapter), spec.build_sha256(), tool_sha,
+        deps_sha]))[:32]
+
+    hashes = {
+        "generated_source": _sha(compute),
+        "kernel": _sha(kernel_cpp),
+        "adapter": _sha(adapter),
+        "spec": spec.build_sha256(),
+        "ir": _sha(ir),
+        # reproducible artifact-definition digest (the compilable content), a
+        # distinct value from build_id which also folds in toolchain+deps.
+        "artifact": _sha(kernel_cpp + "\x00" + adapter + "\x00"
+                         + spec.build_canonical()),
+    }
+    return {
+        "compute_source": compute, "symbol": symbol, "spec": spec,
+        "kernel_cpp": kernel_cpp, "adapter": adapter, "hashes": hashes,
+        "build_id": build_id, "M": m, "N": n, "K": k, "D": k // qpd.K_BLOCK,
+        "path": path,
+    }
+
+
+def emit_manifest(golden_case: str, m: int, n: int, k: int, *,
+                  compiler_commit: str, blob_identity: dict,
+                  path: str = "slow") -> dict:
+    """Assemble a ``gapb.q8_partial_artifact.v2`` manifest for one case.
+
+    ``blob_identity`` is Worker-B's canonical blob hash-set for this case (full/
+    body/scale/sumw sha256 + body offset/length), copied verbatim -- A never
+    builds its own blob; the identity here is B's authority.
+    """
+    d = build_descriptor(m, n, k, path)
+    dd = k // qpd.K_BLOCK
+    return {
+        "schema": SCHEMA_ID_V2,
+        "compiler_commit": compiler_commit,
+        "hashes": d["hashes"],
+        "path": path,
+        "mode": qpd.MODE_Q8_PARTIAL_DEVICE,
+        "abi": ABI_TAG,
+        "arch": "v73",
+        "build_id": d["build_id"],
+        "buffer_spec": {"in0": "uint8[M,K]", "in1": "full_hpk1_blob",
+                        "in2": "empty_0_bytes", "out0": "int32[M,D,N]"},
+        "launch_spec": {"grid_rank": d["spec"].grid_rank,
+                        "shape_binding": d["spec"].shape_binding},
+        "layout_id": qpd.LAYOUT_ID,
+        "layout_version": qpd.LAYOUT_VERSION,
+        "M": m, "N": n, "K": k, "D": dd,
+        "output_shape": [m, dd, n],
+        "output_order": "[m][d][n]",
+        "generated_symbol": d["symbol"],
+        "golden_case": golden_case,
+        "blob": {
+            "full_sha256": blob_identity["full_sha256"],
+            "body_sha256": blob_identity["body_sha256"],
+            "body_offset": blob_identity["body_offset"],
+            "body_length": blob_identity["body_length"],
+            "scale_meta_sha256": blob_identity["scale_meta_sha256"],
+            "sumw_meta_sha256": blob_identity["sumw_meta_sha256"],
+        },
+    }
+
+
+def run_q8_partial(act: np.ndarray, full_blob: bytes, n: int, *,
+                   runner: HelionDeviceJitRunner | None = None,
+                   lowering_path: str = "slow") -> tuple[np.ndarray, dict]:
+    """Compile the carrier matmul to the partial and run it on the device.
+
+    Returns ``(partial[M, D, N] int32, evidence)``. ``full_blob`` is the COMPLETE
+    HPK1 blob for the weight, transported to the device byte-for-byte; ``n`` is
+    the logical N (the blob carries K).
+    """
+    if act.dtype != np.uint8:
+        raise ValueError(f"activation must be uint8, got {act.dtype}")
+    m, k = act.shape
+    compute_source = capture_partial_source(m, k, n)
+    own = runner is None
+    runner = runner or HelionDeviceJitRunner()
+    try:
+        return runner.run_q8_partial(compute_source, act, full_blob, m, n, k,
+                                     lowering_path)
+    finally:
+        if own:
+            runner.close()

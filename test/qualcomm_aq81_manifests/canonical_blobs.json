@@ -1,0 +1,54 @@
+{
+  "_provenance": "Worker-B canonical HPK1 blob identity, transcribed VERBATIM from gap-b-verify commit 68b4ae51 (test/gapb_groundtruth/device_wiring.py canonical_blob). A does NOT build its own blob; these are B's authority. S1 and S2 share hashes because the weight container is M-independent.",
+  "cases": {
+    "S0_coord": {
+      "body_length": 16384,
+      "body_offset": 128,
+      "body_sha256": "704a32c2db59341d5838595ada374271ce9f4ba52c5c197dd73c67d57c1e76bb",
+      "full_sha256": "fd4c77e0c812f5228dead7cf17fca63eea52c1aa4cf7155e2e239d1662e1f635",
+      "scale_meta_sha256": "2f20cd03c9cd392a406c56232b0ff93a15f6d6d7da79086bfa14f55d4a4031b0",
+      "sumw_meta_sha256": "69920f675fcab4bea59dd4f33e1fcc73af5464ad68bbd364f339274d9f0e9eb1"
+    },
+    "S0_extreme": {
+      "body_length": 16384,
+      "body_offset": 128,
+      "body_sha256": "44fdece813ff3a1a2d9d213c7879d783df0dbfd2146a9e210788d919a026d31e",
+      "full_sha256": "a9a400a51f0366e5400d24f8fdc3773e0f82842365769b206a8ef97d91325e9d",
+      "scale_meta_sha256": "2f20cd03c9cd392a406c56232b0ff93a15f6d6d7da79086bfa14f55d4a4031b0",
+      "sumw_meta_sha256": "62b3796f292b6637cf7aef490bd312d3549c91238cd67f6fc4fff4ea16e30644"
+    },
+    "S1_coord": {
+      "body_length": 65536,
+      "body_offset": 128,
+      "body_sha256": "39a6ed8c236b4e41c4f3d656a5f5eec98a04789e1d5609dd5dd9554f48663add",
+      "full_sha256": "0d841fef78ac77bba616f579c594fd03d733254b9700ef12ccce923c455d2bb2",
+      "scale_meta_sha256": "893a106828fbdb9521e1d868c985aab7ad2ae2f606edc55329265a5e7676006c",
+      "sumw_meta_sha256": "dcb4402a41cad09993cb612c8864e8d088ad096418b52d54a4a93fb5c48076fc"
+    },
+    "S1_extreme": {
+      "body_length": 65536,
+      "body_offset": 128,
+      "body_sha256": "915d552715357e6d4da6b0144a7b16006c9cd917b40b2fa3eff8b12e0e74f464",
+      "full_sha256": "16dd4f8ca74e017edc5df41305d47e33cf50e6556bbc8845ece9f1d82dfd6bbe",
+      "scale_meta_sha256": "893a106828fbdb9521e1d868c985aab7ad2ae2f606edc55329265a5e7676006c",
+      "sumw_meta_sha256": "cf4a8380014690be0e1f6bc9ede684a94884023223f4d7bcd93e00186dfb118d"
+    },
+    "S2_coord": {
+      "body_length": 65536,
+      "body_offset": 128,
+      "body_sha256": "39a6ed8c236b4e41c4f3d656a5f5eec98a04789e1d5609dd5dd9554f48663add",
+      "full_sha256": "0d841fef78ac77bba616f579c594fd03d733254b9700ef12ccce923c455d2bb2",
+      "scale_meta_sha256": "893a106828fbdb9521e1d868c985aab7ad2ae2f606edc55329265a5e7676006c",
+      "sumw_meta_sha256": "dcb4402a41cad09993cb612c8864e8d088ad096418b52d54a4a93fb5c48076fc"
+    },
+    "S2_extreme": {
+      "body_length": 65536,
+      "body_offset": 128,
+      "body_sha256": "915d552715357e6d4da6b0144a7b16006c9cd917b40b2fa3eff8b12e0e74f464",
+      "full_sha256": "16dd4f8ca74e017edc5df41305d47e33cf50e6556bbc8845ece9f1d82dfd6bbe",
+      "scale_meta_sha256": "893a106828fbdb9521e1d868c985aab7ad2ae2f606edc55329265a5e7676006c",
+      "sumw_meta_sha256": "cf4a8380014690be0e1f6bc9ede684a94884023223f4d7bcd93e00186dfb118d"
+    }
+  },
+  "source_commit": "68b4ae51"
+}

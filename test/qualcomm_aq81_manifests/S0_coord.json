@@ -1,0 +1,49 @@
+{
+  "D": 1,
+  "K": 256,
+  "M": 1,
+  "N": 64,
+  "abi": "helion_hexagon_v4",
+  "arch": "v73",
+  "blob": {
+    "body_length": 16384,
+    "body_offset": 128,
+    "body_sha256": "704a32c2db59341d5838595ada374271ce9f4ba52c5c197dd73c67d57c1e76bb",
+    "full_sha256": "fd4c77e0c812f5228dead7cf17fca63eea52c1aa4cf7155e2e239d1662e1f635",
+    "scale_meta_sha256": "2f20cd03c9cd392a406c56232b0ff93a15f6d6d7da79086bfa14f55d4a4031b0",
+    "sumw_meta_sha256": "69920f675fcab4bea59dd4f33e1fcc73af5464ad68bbd364f339274d9f0e9eb1"
+  },
+  "buffer_spec": {
+    "in0": "uint8[M,K]",
+    "in1": "full_hpk1_blob",
+    "in2": "empty_0_bytes",
+    "out0": "int32[M,D,N]"
+  },
+  "build_id": "72575b673d1b6eb6888b62ef4152e108",
+  "compiler_commit": "PENDING_A_Q81A_COMMIT",
+  "generated_symbol": "_hexkl_q8_partial_helion_matmul_u8_i8",
+  "golden_case": "S0_coord",
+  "hashes": {
+    "adapter": "0502dcfa500d39d5bb29c552a9ae1abac6c5ad3fe82c17238afc520c722670e2",
+    "artifact": "1f570108ee02eb152f214654c6ee0a592bc77803c0f7d0df7f150695de3dd316",
+    "generated_source": "4125dadf82450adf4da6b1bd352fe3076d9c78d68c58c203b0ee8cff89f01f19",
+    "ir": "5b6dddaf294f52a03cd81a3b51f6195f652e6c582099ba1b7695268568e72c73",
+    "kernel": "534f73e9adbb75843c69b53147db9216574a8b1411b28f74e8ea4e56337b72dc",
+    "spec": "f79fe6700d4fa2d69614f742fcc635d097ea6d38974c5a2127483b37106c5020"
+  },
+  "launch_spec": {
+    "grid_rank": 1,
+    "shape_binding": "runtime"
+  },
+  "layout_id": 1,
+  "layout_version": 1,
+  "mode": 256,
+  "output_order": "[m][d][n]",
+  "output_shape": [
+    1,
+    1,
+    64
+  ],
+  "path": "slow",
+  "schema": "gapb.q8_partial_artifact.v2"
+}

@@ -1562,12 +1562,22 @@ def _emit_matmul_region_c(
     from .matmul_graph_transform import HEXKL_Q8X4X2_V1
     from .matmul_region_codegen import emit_microkernel_matmul_region_c
     from .matmul_region_codegen import emit_slow_matmul_region_c
+    from .matmul_target import TARGET_Q8_PARTIAL_I32
+    from .matmul_target import matmul_target
 
     args = call.args
     m, n, k = (int(ast.literal_eval(a)) for a in args[3:6])
     out_name = call.args[0].id
     act_name = call.args[1].id
     weight_name = call.args[2].id
+
+    # Internal stage-1 target: the SAME recognized region lowers to the int8
+    # integer partial [M,D,N] out-gate instead of the merged [M,N] result. The
+    # user-visible matmul semantics are unchanged; this is selected only under an
+    # explicit compilation scope. The compute body is the shared generator, named
+    # after the region so the manifest's generated_symbol traces back here.
+    if matmul_target() == TARGET_Q8_PARTIAL_I32:
+        return _emit_q8_partial_region_c(name, m, n, k, path)
 
     region_fn = f"_hexkl_region_{name}"
     sig = ", ".join(f"{t} {nm}" for t, nm in params)
@@ -1585,6 +1595,39 @@ def _emit_matmul_region_c(
         )
     kernel = f'extern "C" void {name}({sig}) {{\n{call_stmt}}}\n'
     return body_def + "\n" + kernel
+
+
+# K-block of the int8 integer partial (256 * 127**2 < 2**31 keeps it in int32).
+_Q8_PARTIAL_K_BLOCK = 256
+_Q8_PARTIAL_N_TILE = 64
+
+
+def _emit_q8_partial_region_c(name: str, m: int, n: int, k: int, path: str) -> str:
+    """Emit the int8 integer-partial compute kernel for a recognized region.
+
+    Driven by the region's own (m, n, k) metadata: the shape is validated here
+    (fail-loud, no tail path) and the compute body comes from the shared
+    generator so it cannot drift from the mode-10 golden. The device-JIT layer
+    wraps this with the hpk_check-validating adapter; this returns the compute
+    kernel ONLY -- no [M,N] merge, no scale, no float, no adapter.
+    """
+    from .q8_partial_emit import partial_slow_compute_c
+
+    if k % _Q8_PARTIAL_K_BLOCK != 0:
+        raise exc.BackendUnsupported(
+            "qualcomm",
+            f"q8_partial region K={k} not a multiple of {_Q8_PARTIAL_K_BLOCK}")
+    if n % _Q8_PARTIAL_N_TILE != 0:
+        raise exc.BackendUnsupported(
+            "qualcomm",
+            f"q8_partial region N={n} not a multiple of {_Q8_PARTIAL_N_TILE}")
+    symbol = f"_hexkl_q8_partial_{name.lstrip('_')}"
+    if path == PATH_SLOW:
+        return partial_slow_compute_c(symbol)
+    raise exc.BackendUnsupported(
+        "qualcomm",
+        f"q8_partial target: path {path!r} is not wired yet (A-Q8.1a is slow; "
+        f"the vrmpy fast path is A-Q8.1b)")
 
 
 def emit_for_path(
