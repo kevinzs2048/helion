@@ -241,6 +241,104 @@ def emit_manifest(golden_case: str, m: int, n: int, k: int, *,
     }
 
 
+SCHEMA_ID_FAST_V1 = "gapb.q8_partial_fast_artifact.v1"
+ACCEPTED_SLOW_BUILD_ID = "72575b673d1b6eb6888b62ef4152e108"
+FAST_SOURCE_ORIGIN = "helion_region_lowering"
+
+
+def emit_fast_manifest(golden_case: str, m: int, n: int, k: int, *,
+                       compiler_commit: str, manifest_commit: str,
+                       blob_identity: dict, disasm_counts: dict,
+                       sdk: str = "6.5.0.0", toolchain: str = "19.0.07") -> dict:
+    """Assemble a ``gapb.q8_partial_fast_artifact.v1`` manifest for one case.
+
+    ``blob_identity`` is Worker-B's canonical HPK1 hash-set (the SAME fields the
+    slow manifest carries, verbatim); ``disasm_counts`` is recomputed from a
+    fresh SDK-6.5 build's real object (not copied from an old JSON). The build id,
+    symbol and hashes come from the region-lowered fast artifact.
+    """
+    d = build_descriptor(m, n, k, "fast")
+    if d["symbol"] != "_hexkl_q8_partial_helion_matmul_u8_i8":
+        raise Q8PartialSourceError(f"unexpected fast symbol {d['symbol']!r}")
+    dd = k // qpd.K_BLOCK
+    return {
+        "schema": SCHEMA_ID_FAST_V1,
+        "path": "fast",
+        "compiler_commit": compiler_commit,
+        "manifest_commit": manifest_commit,
+        "fast_build_id": d["build_id"],
+        "slow_build_id": ACCEPTED_SLOW_BUILD_ID,
+        "target_symbol": d["symbol"],
+        "source_origin": FAST_SOURCE_ORIGIN,
+        "mode": qpd.MODE_Q8_PARTIAL_DEVICE,
+        "arch": "v73",
+        "layout_id": qpd.LAYOUT_ID,
+        "layout_version": qpd.LAYOUT_VERSION,
+        "output_order": "[m][d][n]",
+        "hashes": d["hashes"],
+        "disasm_counts": dict(disasm_counts),
+        "M": m, "N": n, "K": k, "D": dd,
+        "output_shape": [m, dd, n],
+        "golden_case": golden_case,
+        "blob": {
+            "full_sha256": blob_identity["full_sha256"],
+            "body_sha256": blob_identity["body_sha256"],
+            "body_offset": blob_identity["body_offset"],
+            "body_length": blob_identity["body_length"],
+            "scale_meta_sha256": blob_identity["scale_meta_sha256"],
+            "sumw_meta_sha256": blob_identity["sumw_meta_sha256"],
+        },
+        # extra provenance (not required by B's schema; B ignores unknown keys)
+        "sdk": sdk, "toolchain": toolchain, "silicon_numerics": "not_tested",
+    }
+
+
+def fresh_fast_disasm_counts() -> tuple[dict, str, str]:
+    """Recompute the fast disassembly counts from a fresh SDK-6.5 build.
+
+    Returns (counts, target_symbol, disasm_text). Counts follow B's frozen key
+    set; ``scalar_mac`` is any ``+= mpyi``/``mpyacc`` (a scalar K-dot), 0 here.
+    """
+    import re
+    import sys
+    import tempfile
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "test"))
+    import qualcomm_m5b_judge as judge
+
+    from .device_jit import HelionDeviceJitRunner
+
+    d = build_descriptor(1, 128, 512, "fast")
+    runner = HelionDeviceJitRunner(workdir=Path(tempfile.mkdtemp()))
+    try:
+        import os
+
+        b = runner.build_q8_partial(d["compute_source"], 1, 128, 512, "fast")
+        text = judge.entry_disassembly(b.so_path,
+                                       Path(os.environ["HEXAGON_SDK_ROOT"]),
+                                       d["symbol"])
+    finally:
+        runner.close()
+    # count from the parsed assembly text of each packet line only
+    asm = "\n".join(
+        mm.group(1) for ln in text.splitlines()
+        if (mm := re.match(r"^\s*[0-9a-f]+:\t[0-9a-f ]+\t[0-9a-f]{8}\s*(.*)$",
+                           ln))).lower()
+
+    def c(pat):
+        return len(re.findall(pat, asm))
+
+    counts = {
+        "vrmpy": c(r"\bvrmpy\b"), "vmem": c(r"\bvmemu?\b"),
+        "qf32": c(r"\bv?qf32\b") + c(r"\.qf32\b"),
+        "sfadd": c(r"\bsfadd\b"), "sfmpy": c(r"\bsfmpy\b"),
+        "fma": c(r"\b\w*fma\w*\b"), "call": c(r"\bcallr?\b"),
+        "scalar_mac": c(r"\+=\s*mpyi?\b") + c(r"\bmpyi?acc\b"),
+    }
+    return counts, d["symbol"], text
+
+
 def run_q8_partial(act: np.ndarray, full_blob: bytes, n: int, *,
                    runner: HelionDeviceJitRunner | None = None,
                    lowering_path: str = "slow") -> tuple[np.ndarray, dict]:

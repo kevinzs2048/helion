@@ -1,0 +1,54 @@
+{
+  "D": 2,
+  "K": 512,
+  "M": 1,
+  "N": 128,
+  "arch": "v73",
+  "blob": {
+    "body_length": 65536,
+    "body_offset": 128,
+    "body_sha256": "39a6ed8c236b4e41c4f3d656a5f5eec98a04789e1d5609dd5dd9554f48663add",
+    "full_sha256": "0d841fef78ac77bba616f579c594fd03d733254b9700ef12ccce923c455d2bb2",
+    "scale_meta_sha256": "893a106828fbdb9521e1d868c985aab7ad2ae2f606edc55329265a5e7676006c",
+    "sumw_meta_sha256": "dcb4402a41cad09993cb612c8864e8d088ad096418b52d54a4a93fb5c48076fc"
+  },
+  "compiler_commit": "861f0966d395939a31b29a861ecf555838f49b66",
+  "disasm_counts": {
+    "call": 0,
+    "fma": 0,
+    "qf32": 0,
+    "scalar_mac": 0,
+    "sfadd": 0,
+    "sfmpy": 0,
+    "vmem": 6,
+    "vrmpy": 4
+  },
+  "fast_build_id": "8c440af7518f8956b9afe19b1e16c7dd",
+  "golden_case": "S1_coord",
+  "hashes": {
+    "adapter": "0502dcfa500d39d5bb29c552a9ae1abac6c5ad3fe82c17238afc520c722670e2",
+    "artifact": "01f77aba25f80f2d8a7adf56117aa276fb090777d252f96dad543e988150957f",
+    "generated_source": "edc336ae21c5239316e68137fbffdddc72a24b65f812264cee64e07a470d0f44",
+    "ir": "5b6dddaf294f52a03cd81a3b51f6195f652e6c582099ba1b7695268568e72c73",
+    "kernel": "ac14c6ac5a8b8ffb900af9b4970668c9ad748b31ae267ec1a018542d203b528a",
+    "spec": "4ba54822ecea986e0f1857e0bedd921aaa71b929f1abb5a72671f907b043e7e0"
+  },
+  "layout_id": 1,
+  "layout_version": 1,
+  "manifest_commit": "PENDING_FAST_TIP",
+  "mode": 256,
+  "output_order": "[m][d][n]",
+  "output_shape": [
+    1,
+    2,
+    128
+  ],
+  "path": "fast",
+  "schema": "gapb.q8_partial_fast_artifact.v1",
+  "sdk": "6.5.0.0",
+  "silicon_numerics": "not_tested",
+  "slow_build_id": "72575b673d1b6eb6888b62ef4152e108",
+  "source_origin": "helion_region_lowering",
+  "target_symbol": "_hexkl_q8_partial_helion_matmul_u8_i8",
+  "toolchain": "19.0.07"
+}
