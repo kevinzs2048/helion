@@ -1,0 +1,38 @@
+{
+  "arch": "v73",
+  "compiler_commit": "0296e7b2",
+  "counts": {
+    "call": 0,
+    "fma": 0,
+    "qf32": 0,
+    "scalar_kdot": 0,
+    "sfadd": 0,
+    "sfmpy": 0,
+    "slow_or_mode11_call": 0,
+    "vand": 6,
+    "vlsr": 6,
+    "vmem": 8,
+    "vrmpy": 12,
+    "vsub": 2
+  },
+  "elf_machine": "QUALCOMM DSP6 Processor",
+  "fast_build_id": "30266ae9cefbd1bf18c365e120736d09",
+  "fast_ne_slow": true,
+  "hashes": {
+    "adapter": "efbfb9e17e223a6998b690c5f185fbf4a1f559701a77f7a44808e59a8cc34a31",
+    "artifact": "80e154d0df3f3a0b727d89670a4382135a913989013cee462e7b79e7334c2239",
+    "generated_source": "686767d928a3ddb8b6af0d457f186fa0bd794c86dcf194b7827c94f0a5a9a45c",
+    "ir": "b1b9328ed848642fccee63cd08c428d82fbf1b358390abe9c906b284bc4b40ff",
+    "kernel": "153c4a28900dd159f8f9cc6f61fae83b3850cc1577de8384da242deaf14e1828",
+    "spec": "35ee04d58dde3118d2d28f272c623dc6a980ba433539925a2e500f92106dc0aa"
+  },
+  "note": "A-Q4.1b.0 FAST compiler-artifact audit. Fresh SDK-6.5 build from the real @helion.kernel -> matmul-region -> q4_partial_i32 -> PATH_FAST lowering. Counts are MEASURED from this fresh build, not transcribed. No FAST manifests, no schema, no board; B independently freezes the gapb.q4_partial_fast_artifact.v1 counts from its own build/objdump.",
+  "public_api": "run_q4_partial(act, full_blob, N, *, runner=None, lowering_path='slow'); FAST call: run_q4_partial(act, full_blob, N, lowering_path='fast')",
+  "sdk": "6.5.0.0",
+  "silicon_numerics": "not_tested",
+  "slow_build_id": "d2e31b54a5176705df3e07bc3043a144",
+  "source_origin": "helion_codegen",
+  "target": "PATH_FAST",
+  "target_symbol": "_hexkl_q4_partial_helion_matmul_u8_i4",
+  "toolchain": "QuIC LLVM Hexagon Clang version 19.0.07"
+}
