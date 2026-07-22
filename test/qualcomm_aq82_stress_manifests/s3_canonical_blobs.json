@@ -1,0 +1,22 @@
+{
+  "_provenance": "Worker-B S3 canonical HPK1 identity, transcribed verbatim from gap-b-verify 6dc0d0f7 (stress_canonical_evidence.json). A binds these; A builds no blob.",
+  "cases": {
+    "S3_coord": {
+      "body_length": 1048576,
+      "body_offset": 128,
+      "body_sha256": "b1a472fa67e4d36b89e68b05bfa03f7a6f23702aac15e92deeeaf4e4d4127e7f",
+      "full_sha256": "8143e7bfdd09ff5664956487c4e52b821809d451e4ee4abcf4e8a6b04f4853bb",
+      "scale_meta_sha256": "3035aac5fb87474c303702f9030301b4e6bb7aee93be3710b8ab8dcea201db70",
+      "sumw_meta_sha256": "1428ee66cb695773ae5070d92373a1380e365f96f1e60fdeae0eaa36f36d98dd"
+    },
+    "S3_extreme": {
+      "body_length": 1048576,
+      "body_offset": 128,
+      "body_sha256": "f55c8a93c10b4f1e2a251cb2dd7a733919e0a7b13d2e626c622feb703ba6c33f",
+      "full_sha256": "8b64b96a768f77019f2efc0beff7796527ee7b6a6b671884fbc36e5264cdcce2",
+      "scale_meta_sha256": "3035aac5fb87474c303702f9030301b4e6bb7aee93be3710b8ab8dcea201db70",
+      "sumw_meta_sha256": "ea312babcb7a7517a29ca4991a3338e2d2a4ce67a3950407174558a8b1f97083"
+    }
+  },
+  "source_commit": "6dc0d0f7"
+}
