@@ -217,6 +217,69 @@ def emit_epilogue_manifest(golden_case: str, m: int, n: int, k: int, *,
     }
 
 
+# The int4 chain reuses the SAME accepted epilogue artifact as int8 (build id
+# 1bad9fa3..., layout-agnostic). These are the two accepted Q4 partial build ids
+# that feed it; the epilogue id must differ from both.
+SCHEMA_ID_Q4_EPILOGUE_V1 = "gapb.q4_scalar_epilogue_artifact.v1"
+LAYOUT_ID_Q4 = 2   # int4 K-block pack (the partial's layout; the epilogue is agnostic)
+Q4_PARTIAL_SLOW_BUILD_ID = "d2e31b54a5176705df3e07bc3043a144"
+Q4_PARTIAL_FAST_BUILD_ID = "30266ae9cefbd1bf18c365e120736d09"
+# The frozen four-field int4 chain contract (Worker-B 8e83a3c6): the partial is
+# already the corrected logical int32, and the HPK1 sumw is consumed by neither
+# stage. Declared VERBATIM -- exactly these keys, no aliases, no extras.
+Q4_EPILOGUE_CORRECTION_CONTRACT = {
+    "partial_is_corrected_logical_int32": True,
+    "correction_owner": "partial_kernel",
+    "blob_sumw_consumed_by_partial": False,
+    "blob_sumw_consumed_by_epilogue": False,
+}
+
+
+def emit_q4_epilogue_manifest(golden_case: str, m: int, n: int, d: int, *,
+                              compiler_commit: str, manifest_commit: str,
+                              input_output_hashes: dict) -> dict:
+    """Assemble a ``gapb.q4_scalar_epilogue_artifact.v1`` manifest for one case.
+
+    The int4 chain reuses the accepted (layout-agnostic) scalar fp32 epilogue
+    UNCHANGED -- same build id, same arithmetic. This manifest declares the
+    int4-specific invariants B's Q4 schema carries (layout 2, the accepted Q4
+    partial build ids that feed it, partial-pre-corrected, sumw consumed by
+    neither stage, wscale == the canonical Q4 blob scale section) and binds
+    Worker-B's canonical partial/wscale/ascale/output hashes verbatim. The Q8
+    epilogue schema/artifact/build-id/API are NOT touched."""
+    desc = build_descriptor(m, n, d * qed.K_BLOCK)
+    if desc["build_id"] in (Q4_PARTIAL_SLOW_BUILD_ID, Q4_PARTIAL_FAST_BUILD_ID,
+                            PARTIAL_SLOW_BUILD_ID, PARTIAL_FAST_BUILD_ID):
+        raise Q8EpilogueSourceError(
+            "epilogue build_id collides with a partial build_id")
+    return {
+        "schema": SCHEMA_ID_Q4_EPILOGUE_V1,
+        "path": "slow",
+        "compiler_commit": compiler_commit,
+        "manifest_commit": manifest_commit,
+        "build_id": desc["build_id"],
+        "layout_id": LAYOUT_ID_Q4,
+        "mode": qed.MODE_Q8_EPILOGUE_DEVICE,
+        "hashes": desc["hashes"],
+        "arithmetic_order": qed.ARITHMETIC_ORDER,
+        "ffp_contract": "off",
+        "forbidden": {"qf32": 0, "fma": 0},
+        "M": m, "N": n, "D": d,
+        "output_shape": [m, n],
+        "input_shapes": {"partial": [m, d, n], "wscale": [d, n], "ascale": [m]},
+        "partial_sha256": input_output_hashes["partial_sha256"],
+        "wscale_sha256": input_output_hashes["wscale_sha256"],
+        "ascale_sha256": input_output_hashes["ascale_sha256"],
+        "output_sha256": input_output_hashes["output_sha256"],
+        "accepted_partial_build_ids": {"slow": Q4_PARTIAL_SLOW_BUILD_ID,
+                                       "fast": Q4_PARTIAL_FAST_BUILD_ID},
+        "wscale_equals_canonical_scale": True,
+        "correction": dict(Q4_EPILOGUE_CORRECTION_CONTRACT),
+        "golden_case": golden_case,
+        "silicon_numerics": "not_tested",
+    }
+
+
 def run_q8_scalar_epilogue(partial: np.ndarray, wscale: np.ndarray,
                            ascale: np.ndarray, *,
                            runner: HelionDeviceJitRunner | None = None

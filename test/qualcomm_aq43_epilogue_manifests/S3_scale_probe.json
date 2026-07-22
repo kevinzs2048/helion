@@ -1,0 +1,61 @@
+{
+  "D": 8,
+  "M": 8,
+  "N": 512,
+  "accepted_partial_build_ids": {
+    "fast": "30266ae9cefbd1bf18c365e120736d09",
+    "slow": "d2e31b54a5176705df3e07bc3043a144"
+  },
+  "arithmetic_order": "ascale_m * sum_d_ascending(fp32(partial)*wscale)_sep_mul_add",
+  "ascale_sha256": "19c17df06a9e2d6ed8f1f46137054e768447b913fe5afe989c488f9fc2db2cb0",
+  "build_id": "1bad9fa393cb3975518b883bdeae6a6e",
+  "compiler_commit": "8a7a957bda677dccc24439a6b616463dcfbe9f84",
+  "correction": {
+    "blob_sumw_consumed_by_epilogue": false,
+    "blob_sumw_consumed_by_partial": false,
+    "correction_owner": "partial_kernel",
+    "partial_is_corrected_logical_int32": true
+  },
+  "ffp_contract": "off",
+  "forbidden": {
+    "fma": 0,
+    "qf32": 0
+  },
+  "golden_case": "S3_scale_probe",
+  "hashes": {
+    "adapter": "a942e6e3319d5ddcc45a91966c3b4daafe740c8156c629fe1bbc87777e55025d",
+    "artifact": "fc7e3d3a4c395da6e122e7251468b420325e05121ac8ac0b76a394a2a5bf5212",
+    "generated_source": "99235a5320377fc9f01f00ce52c441b3e0c2c62c08d9de330e8cec4969d7187f",
+    "ir": "f6e414ee39345460f8dc357c99c5ef7a196b61180972c38de484cccfd3bd9936",
+    "kernel": "7714e618064aca9196eab5d37d27d9d07ac0d45196eb71e5e63c4dcff6d1e555",
+    "spec": "16de7c6a5ede3d6164be219048069b410bdef138d2a76a2291d5b4ebd6890a8b"
+  },
+  "input_shapes": {
+    "ascale": [
+      8
+    ],
+    "partial": [
+      8,
+      8,
+      512
+    ],
+    "wscale": [
+      8,
+      512
+    ]
+  },
+  "layout_id": 2,
+  "manifest_commit": "0000000000000000000000000000000000000000",
+  "mode": 256,
+  "output_sha256": "5a7d035bc34b6e19b456fe4e131801c8772e487b87ca8c551c0281f462988b88",
+  "output_shape": [
+    8,
+    512
+  ],
+  "partial_sha256": "56174358326690ae435f4ba383ae2ae29137b594afc6cde2746ef11001521cc0",
+  "path": "slow",
+  "schema": "gapb.q4_scalar_epilogue_artifact.v1",
+  "silicon_numerics": "not_tested",
+  "wscale_equals_canonical_scale": true,
+  "wscale_sha256": "98119befc1078d6d887d323e3bee0b0cfc73f4c1ab1c6ffec09b9ef59a019b34"
+}

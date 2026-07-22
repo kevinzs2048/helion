@@ -1,0 +1,278 @@
+{
+  "accepted_partial_build_ids": {
+    "fast": "30266ae9cefbd1bf18c365e120736d09",
+    "slow": "d2e31b54a5176705df3e07bc3043a144"
+  },
+  "arithmetic_order": "ascale_m * sum_d_ascending(fp32(partial)*wscale)_sep_mul_add",
+  "cases": {
+    "S0_coord": {
+      "D": 1,
+      "M": 1,
+      "N": 64,
+      "ascale_sha256": "2b25a30c4e66bc0d3039328d0b9949fcb505398d619f11038d972b4a795a258e",
+      "input_shapes": {
+        "ascale": [
+          1
+        ],
+        "partial": [
+          1,
+          1,
+          64
+        ],
+        "wscale": [
+          1,
+          64
+        ]
+      },
+      "output_sha256": "6c4aad8be6c500b3b6efc263ee010608138e76517a9cad49b671ed981039b981",
+      "output_shape": [
+        1,
+        64
+      ],
+      "partial_sha256": "7352ed81ce478b9cd9b75ece2ae541e9e41af249c8a1fb0e040d700300ded637",
+      "wscale_sha256": "2f20cd03c9cd392a406c56232b0ff93a15f6d6d7da79086bfa14f55d4a4031b0"
+    },
+    "S0_extreme": {
+      "D": 1,
+      "M": 1,
+      "N": 64,
+      "ascale_sha256": "2b25a30c4e66bc0d3039328d0b9949fcb505398d619f11038d972b4a795a258e",
+      "input_shapes": {
+        "ascale": [
+          1
+        ],
+        "partial": [
+          1,
+          1,
+          64
+        ],
+        "wscale": [
+          1,
+          64
+        ]
+      },
+      "output_sha256": "1062cf384df0b2854cc9a4c81b93b1ca3b600384ea6ee561189b805997c23aa8",
+      "output_shape": [
+        1,
+        64
+      ],
+      "partial_sha256": "95d5b08880b3dca46cbb86bcb28992d93531953c3ddd0f033493e8ee056ee770",
+      "wscale_sha256": "2f20cd03c9cd392a406c56232b0ff93a15f6d6d7da79086bfa14f55d4a4031b0"
+    },
+    "S1_coord": {
+      "D": 2,
+      "M": 1,
+      "N": 128,
+      "ascale_sha256": "2b25a30c4e66bc0d3039328d0b9949fcb505398d619f11038d972b4a795a258e",
+      "input_shapes": {
+        "ascale": [
+          1
+        ],
+        "partial": [
+          1,
+          2,
+          128
+        ],
+        "wscale": [
+          2,
+          128
+        ]
+      },
+      "output_sha256": "4580beba8da88d84a4462a4bb3d62ca546892ef18bea02bf94df67316a42b91a",
+      "output_shape": [
+        1,
+        128
+      ],
+      "partial_sha256": "025a06b4b8f304c48c162fe71c05fe51045e63c0f5a68f45e89dd92590a1d3ff",
+      "wscale_sha256": "893a106828fbdb9521e1d868c985aab7ad2ae2f606edc55329265a5e7676006c"
+    },
+    "S1_extreme": {
+      "D": 2,
+      "M": 1,
+      "N": 128,
+      "ascale_sha256": "2b25a30c4e66bc0d3039328d0b9949fcb505398d619f11038d972b4a795a258e",
+      "input_shapes": {
+        "ascale": [
+          1
+        ],
+        "partial": [
+          1,
+          2,
+          128
+        ],
+        "wscale": [
+          2,
+          128
+        ]
+      },
+      "output_sha256": "3e477c1373a906aca3a061634840904e8a690b6781e1f1e2956c56555d30b63f",
+      "output_shape": [
+        1,
+        128
+      ],
+      "partial_sha256": "a000668c3bf00b05eb6a471b8f764de3488d5f23cce13535437b74ac85e5b939",
+      "wscale_sha256": "893a106828fbdb9521e1d868c985aab7ad2ae2f606edc55329265a5e7676006c"
+    },
+    "S2_coord": {
+      "D": 2,
+      "M": 4,
+      "N": 128,
+      "ascale_sha256": "c866df6ebb85b11254f95215396bb4869cd61a2416455e0e4b71315f91c37662",
+      "input_shapes": {
+        "ascale": [
+          4
+        ],
+        "partial": [
+          4,
+          2,
+          128
+        ],
+        "wscale": [
+          2,
+          128
+        ]
+      },
+      "output_sha256": "2a0088ecbe92e5adc19cd7da1f72a7284f5f5c5dcde6e19ffe508f61a457faef",
+      "output_shape": [
+        4,
+        128
+      ],
+      "partial_sha256": "65f87484e89c4f4c1e95dd08d3a425efc58f92646bc834fb6510c2b43a3c87d4",
+      "wscale_sha256": "893a106828fbdb9521e1d868c985aab7ad2ae2f606edc55329265a5e7676006c"
+    },
+    "S2_extreme": {
+      "D": 2,
+      "M": 4,
+      "N": 128,
+      "ascale_sha256": "c866df6ebb85b11254f95215396bb4869cd61a2416455e0e4b71315f91c37662",
+      "input_shapes": {
+        "ascale": [
+          4
+        ],
+        "partial": [
+          4,
+          2,
+          128
+        ],
+        "wscale": [
+          2,
+          128
+        ]
+      },
+      "output_sha256": "976127f2af1deeac89e2a088641cfbb6e10a03e77a8c7cd201c6d38db4237684",
+      "output_shape": [
+        4,
+        128
+      ],
+      "partial_sha256": "ea485213534ce2315109632f1cde16399586701e58a751aea24e5299604ff14d",
+      "wscale_sha256": "893a106828fbdb9521e1d868c985aab7ad2ae2f606edc55329265a5e7676006c"
+    },
+    "S3_coord": {
+      "D": 8,
+      "M": 8,
+      "N": 512,
+      "ascale_sha256": "19c17df06a9e2d6ed8f1f46137054e768447b913fe5afe989c488f9fc2db2cb0",
+      "input_shapes": {
+        "ascale": [
+          8
+        ],
+        "partial": [
+          8,
+          8,
+          512
+        ],
+        "wscale": [
+          8,
+          512
+        ]
+      },
+      "output_sha256": "d162a702c5c38c268ad6982e59fe440c854bd306abc9d7c637486af4db16bd72",
+      "output_shape": [
+        8,
+        512
+      ],
+      "partial_sha256": "56174358326690ae435f4ba383ae2ae29137b594afc6cde2746ef11001521cc0",
+      "wscale_sha256": "3035aac5fb87474c303702f9030301b4e6bb7aee93be3710b8ab8dcea201db70"
+    },
+    "S3_extreme": {
+      "D": 8,
+      "M": 8,
+      "N": 512,
+      "ascale_sha256": "19c17df06a9e2d6ed8f1f46137054e768447b913fe5afe989c488f9fc2db2cb0",
+      "input_shapes": {
+        "ascale": [
+          8
+        ],
+        "partial": [
+          8,
+          8,
+          512
+        ],
+        "wscale": [
+          8,
+          512
+        ]
+      },
+      "output_sha256": "2fc0700b46bc9a511e5ff55a3baf924bbaa824cd65ed3d3570de6b90d0bfe984",
+      "output_shape": [
+        8,
+        512
+      ],
+      "partial_sha256": "f89c000ecfaa31fac7619495cdc67c48005d1b55f5dd7d2839840ab9d42cb28c",
+      "wscale_sha256": "3035aac5fb87474c303702f9030301b4e6bb7aee93be3710b8ab8dcea201db70"
+    },
+    "S3_scale_probe": {
+      "D": 8,
+      "M": 8,
+      "N": 512,
+      "ascale_sha256": "19c17df06a9e2d6ed8f1f46137054e768447b913fe5afe989c488f9fc2db2cb0",
+      "canonical_blob": {
+        "base_case": "S3_coord",
+        "body_length": 524288,
+        "body_offset": 128,
+        "body_sha256": "649235d40e744872a9cd2c32588bbcdd565e6eaafbce17fd4f366f138d281731",
+        "full_sha256": "c5e6ab4bf7826e08425eeefe8eac2b49048e91df344f44decc525b4c9c600d90",
+        "scale_meta_sha256": "98119befc1078d6d887d323e3bee0b0cfc73f4c1ab1c6ffec09b9ef59a019b34",
+        "sumw_meta_sha256": "4fe6ce0905b2d7b972f2d85845207a62f08465c0fa28cebfb9e3beac095f3e59"
+      },
+      "input_shapes": {
+        "ascale": [
+          8
+        ],
+        "partial": [
+          8,
+          8,
+          512
+        ],
+        "wscale": [
+          8,
+          512
+        ]
+      },
+      "output_sha256": "5a7d035bc34b6e19b456fe4e131801c8772e487b87ca8c551c0281f462988b88",
+      "output_shape": [
+        8,
+        512
+      ],
+      "partial_sha256": "56174358326690ae435f4ba383ae2ae29137b594afc6cde2746ef11001521cc0",
+      "wscale_sha256": "98119befc1078d6d887d323e3bee0b0cfc73f4c1ab1c6ffec09b9ef59a019b34"
+    }
+  },
+  "correction": {
+    "blob_sumw_consumed_by_epilogue": false,
+    "blob_sumw_consumed_by_partial": false,
+    "correction_owner": "partial_kernel",
+    "partial_is_corrected_logical_int32": true
+  },
+  "epilogue_build_id": "1bad9fa393cb3975518b883bdeae6a6e",
+  "ffp_contract": "off",
+  "forbidden": {
+    "fma": 0,
+    "qf32": 0
+  },
+  "layout_id": 2,
+  "mode": 256,
+  "note": "Eight frozen cases carry a +1.0f canonical scale section (wscale multiply is identity; ascale carries the non-trivial scaling). The ninth case S3_scale_probe keeps the S3 body/partial verbatim but uses a NON-uniform, d- and n-varying scale section so the device's actual wscale consumption and [D,N] indexing are observable on silicon; its canonical blob has the SAME body hash but a NEW full/scale hash. partial is the accepted corrected logical int32; blob sumw is consumed by neither stage.",
+  "schema": "gapb.q4_scalar_epilogue_artifact.v1",
+  "wscale_equals_canonical_scale": true
+}
