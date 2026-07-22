@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from dataclasses import field
 
 from . import phase_e_projection as pep
+from . import q8_fused_projection_emit as fused_emit
 
 N_LAYERS = 12
 PROJECTIONS_PER_LAYER = ("attn.c_attn", "attn.c_proj", "mlp.c_fc", "mlp.c_proj")
@@ -155,11 +156,20 @@ class GPT2CompilerBackendPhaseE:
 
     Explicit backend selector: M=1 → fused (1 RPC), M>1 → staged policy (2 RPC).
     No env/monkeypatch/global, no fallback. Accumulates per-projection evidence.
+
+    Holds fused compute sources (one per shape) to eliminate cold-pool build miss.
     """
 
     def __init__(self, runner):
         self.runner = runner
         self.ev = ModelForwardEvidence()
+        # Generate and cache fused compute source once per unique (K, N) shape
+        self._fused_sources = {}
+        for module, (k, n) in PROJECTION_SHAPE.items():
+            shape_key = (k, n)
+            if shape_key not in self._fused_sources:
+                self._fused_sources[shape_key] = fused_emit.emit_q8_fused_projection_slow_c(
+                    FUSED_SYMBOL)
 
     def run_projection(self, layer: int, module: str, act_u8, weight_blob,
                        ascale, azp, bias, n: int):
@@ -170,10 +180,16 @@ class GPT2CompilerBackendPhaseE:
         if not (0 <= layer < N_LAYERS):
             raise ValueError(f"layer must be 0-{N_LAYERS-1}, got {layer}")
 
+        # Get fused source for this shape
+        k, n_expected = PROJECTION_SHAPE[module]
+        if n != n_expected:
+            raise ValueError(f"{module} expects N={n_expected}, got {n}")
+        fused_source = self._fused_sources[(k, n)]
+
         full = f"transformer.h.{layer}.{module}"
         res = pep.run_projection_helion_codegen_phase_e(
             full, "q8", act_u8, weight_blob, ascale, azp, bias, n,
-            runner=self.runner)
+            fused_source=fused_source, runner=self.runner)
 
         # Enrich evidence with layer/module identity
         ev = dict(res.evidence)

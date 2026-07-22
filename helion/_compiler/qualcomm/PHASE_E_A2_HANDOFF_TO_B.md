@@ -1,10 +1,59 @@
 # Phase E-A2 完成 — 48-Projection Decode-Only 融合推广
 
-**Status**: E-A2a backend 交付完成。源码、测试、API 已就绪。等待 Worker-B E-B2 schema 后生成 model manifest (E-A2b)。
+**Status**: E-A2d runtime 修复完成。Cold-pool prefill→decode 场景已修复，显式传递 fused source。
 
 **Branch**: `phase-e-q8-fused-projection`  
-**E-A2a commit**: (this commit — backend + tests + HANDOFF)  
+**E-A2a commit**: `c436e097559857f18660c4a4c4725bf023117370` (backend + tests + HANDOFF)  
+**E-A2b commit**: `b39430767d391de8c67b8f9c837d74ee8520b9f3` (manifest, missing provenance)  
+**E-A2c commit**: `d4656ec8d39227fec257ebe8c7a73922583cea33` (manifest + provenance fields)  
+**E-A2d commit**: (this commit — runtime fix + expanded tests)  
 **Date**: 2026-07-23
+
+---
+
+## E-A2d Runtime 修复 (Cold-Pool Source Plumbing)
+
+**问题**: Worker-B E-B2 真板测试首错 — cold pool + prefill→decode 顺序下，首次 M=1 fused 调用传递 `None` compute source 给 runner，导致 build 失败。
+
+**根因**: 
+- `phase_e_projection.py:_run_fused_projection()` 错误假设 "runner has cached build"
+- 传递 `None` 给 `runner.run_q8_fused_projection(compute_source, ...)`
+- Cold pool 下无预存 fused build，staged prefill 不构建 fused kernel
+- 首次 M=1 decode 收到 `None` source 无法 build
+
+**修复方案** (显式 source 传递，不依赖隐式猜测):
+
+1. **Backend 持有 fused source** (`phase_e_model.py`):
+   - `GPT2CompilerBackendPhaseE.__init__()` 生成并缓存 fused source
+   - 按四类 `(K, N)` shape 缓存 (shape-independent emitter 仅生成一次)
+   - 使用 E-A0 冻结 `q8_fused_projection_emit.emit_q8_fused_projection_slow_c()`
+
+2. **显式传递 source** (`phase_e_projection.py`):
+   - `run_projection_helion_codegen_phase_e()` 新增 `fused_source` 必选参数
+   - `_run_fused_projection()` 新增 `fused_source` 参数，fail-loud on `None`/空
+   - 传递非空 source 给 `runner.run_q8_fused_projection(fused_source, ...)`
+
+3. **Backend 路由** (`phase_e_model.py`):
+   - `run_projection()` 从 `self._fused_sources[(k, n)]` 获取 cached source
+   - 显式传递给 `pep.run_projection_helion_codegen_phase_e(..., fused_source=source, ...)`
+
+**验证**:
+- 新增 `TestPhaseEColdPoolPrefillDecode.test_cold_pool_prefill_then_decode` 复现首错场景:
+  - Empty pool
+  - Forward 1: M=28 prefill (builds staged partial+epilogue, 2 builds)
+  - Forward 2: M=1 decode (builds fused with explicit source, 1 new build)
+  - Forward 3: M=1 decode (reuses cached fused, no new builds)
+  - 验证 fused source 非空传递、RPC 计数正确、无 fallback
+- 新增 `test_none_source_rejected`, `test_empty_source_rejected` 封杀 `None`/空 source
+- 原 16 tests + 3 new tests = 19 tests 全过
+
+**不变项**:
+- Fused emitter/generated source (E-A0 冻结)
+- Fused build ID `15483e9e6ba495ded1125eb5f95721fb`
+- Mode 512, symbol `_hexkl_q8_fused_projection_slow`
+- Phase-D staged partial/epilogue IDs
+- 数值顺序、ABI、bias 位置
+- 48-module bindings、RPC 账本
 
 ---
 

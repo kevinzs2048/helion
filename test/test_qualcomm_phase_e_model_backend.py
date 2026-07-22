@@ -22,6 +22,7 @@ from helion._compiler.qualcomm import pack_format as pf
 from helion._compiler.qualcomm import phase_d_projection as pdp
 from helion._compiler.qualcomm import phase_e_model as pem
 from helion._compiler.qualcomm import phase_e_projection as pep
+from helion._compiler.qualcomm import q8_fused_projection_emit as fused_emit
 from helion._compiler.qualcomm.phase_d_projection import HostRefRunner
 
 
@@ -45,6 +46,11 @@ def _make_test_blob(k: int, n: int, seed: int = 42) -> bytes:
     return blob
 
 
+def _get_fused_source() -> str:
+    """Get fused projection compute source for tests."""
+    return fused_emit.emit_q8_fused_projection_slow_c(pep.FUSED_SYMBOL)
+
+
 class TestPhaseEProjectionRouting:
     """Test M-aware routing and input validation."""
 
@@ -58,9 +64,11 @@ class TestPhaseEProjectionRouting:
         ascale = np.random.uniform(0.001, 0.1, size=(m,)).astype(np.float32)
         azp = np.random.randint(0, 256, size=(m,), dtype=np.int32)
         bias = np.random.uniform(-0.1, 0.1, size=(n,)).astype(np.float32)
+        fused_source = _get_fused_source()
 
         res = pep.run_projection_helion_codegen_phase_e(
-            "test.m1", "q8", act_u8, blob, ascale, azp, bias, n, runner=runner)
+            "test.m1", "q8", act_u8, blob, ascale, azp, bias, n,
+            fused_source=fused_source, runner=runner)
 
         assert res.evidence["policy"] == "decode_fused_prefill_staged"
         assert res.evidence["selection_condition"] == "m_eq_1"
@@ -80,9 +88,11 @@ class TestPhaseEProjectionRouting:
         ascale = np.random.uniform(0.001, 0.1, size=(m,)).astype(np.float32)
         azp = np.random.randint(0, 256, size=(m,), dtype=np.int32)
         bias = np.random.uniform(-0.1, 0.1, size=(n,)).astype(np.float32)
+        fused_source = _get_fused_source()  # Required by API even though M>1 uses staged
 
         res = pep.run_projection_helion_codegen_phase_e(
-            "test.m7", "q8", act_u8, blob, ascale, azp, bias, n, runner=runner)
+            "test.m7", "q8", act_u8, blob, ascale, azp, bias, n,
+            fused_source=fused_source, runner=runner)
 
         assert res.evidence["policy"] == "decode_fused_prefill_staged"
         assert res.evidence["selection_condition"] == "m_gt_1"
@@ -102,9 +112,11 @@ class TestPhaseEProjectionRouting:
         ascale = np.random.uniform(0.001, 0.1, size=(m,)).astype(np.float32)
         azp = np.random.randint(0, 256, size=(m,), dtype=np.int32)
         bias = np.random.uniform(-0.1, 0.1, size=(n,)).astype(np.float32)
+        fused_source = _get_fused_source()  # Required by API even though M>1 uses staged
 
         res = pep.run_projection_helion_codegen_phase_e(
-            "test.m28", "q8", act_u8, blob, ascale, azp, bias, n, runner=runner)
+            "test.m28", "q8", act_u8, blob, ascale, azp, bias, n,
+            fused_source=fused_source, runner=runner)
 
         assert res.evidence["selection_condition"] == "m_gt_1"
         assert res.evidence["selected_path"] == "staged_policy"
@@ -121,10 +133,12 @@ class TestPhaseEProjectionRouting:
         ascale = np.random.uniform(0.001, 0.1, size=(m,)).astype(np.float32)
         azp = np.random.randint(0, 256, size=(m,), dtype=np.int32)
         bias = np.random.uniform(-0.1, 0.1, size=(n,)).astype(np.float32)
+        fused_source = _get_fused_source()
 
         with pytest.raises(pep.PhaseEUnsupported, match="Q8 only"):
             pep.run_projection_helion_codegen_phase_e(
-                "test.q4", "q4", act_u8, blob, ascale, azp, bias, n, runner=runner)
+                "test.q4", "q4", act_u8, blob, ascale, azp, bias, n,
+                fused_source=fused_source, runner=runner)
 
     def test_m_zero_rejected(self):
         """M=0 is rejected."""
@@ -136,10 +150,12 @@ class TestPhaseEProjectionRouting:
         ascale = np.empty((m,), dtype=np.float32)
         azp = np.empty((m,), dtype=np.int32)
         bias = np.random.uniform(-0.1, 0.1, size=(n,)).astype(np.float32)
+        fused_source = _get_fused_source()
 
         with pytest.raises(pep.PhaseEUnsupported, match="M must be > 0"):
             pep.run_projection_helion_codegen_phase_e(
-                "test.m0", "q8", act_u8, blob, ascale, azp, bias, n, runner=runner)
+                "test.m0", "q8", act_u8, blob, ascale, azp, bias, n,
+                fused_source=fused_source, runner=runner)
 
     def test_unsupported_shape_k_rejected(self):
         """K not multiple of 256 is rejected."""
@@ -151,10 +167,12 @@ class TestPhaseEProjectionRouting:
         ascale = np.random.uniform(0.001, 0.1, size=(m,)).astype(np.float32)
         azp = np.random.randint(0, 256, size=(m,), dtype=np.int32)
         bias = np.random.uniform(-0.1, 0.1, size=(n,)).astype(np.float32)
+        fused_source = _get_fused_source()
 
         with pytest.raises(pep.PhaseEUnsupported, match="not a multiple of 256"):
             pep.run_projection_helion_codegen_phase_e(
-                "test.bad_k", "q8", act_u8, blob, ascale, azp, bias, n, runner=runner)
+                "test.bad_k", "q8", act_u8, blob, ascale, azp, bias, n,
+                fused_source=fused_source, runner=runner)
 
     def test_unsupported_shape_n_rejected(self):
         """N not multiple of 64 is rejected."""
@@ -166,10 +184,44 @@ class TestPhaseEProjectionRouting:
         ascale = np.random.uniform(0.001, 0.1, size=(m,)).astype(np.float32)
         azp = np.random.randint(0, 256, size=(m,), dtype=np.int32)
         bias = np.random.uniform(-0.1, 0.1, size=(n,)).astype(np.float32)
+        fused_source = _get_fused_source()
 
         with pytest.raises(pep.PhaseEUnsupported, match="not a multiple of 64"):
             pep.run_projection_helion_codegen_phase_e(
-                "test.bad_n", "q8", act_u8, blob, ascale, azp, bias, n, runner=runner)
+                "test.bad_n", "q8", act_u8, blob, ascale, azp, bias, n,
+                fused_source=fused_source, runner=runner)
+
+    def test_none_source_rejected(self):
+        """None compute source is explicitly rejected."""
+        runner = HostRefRunner()
+        k, n = 768, 768
+        m = 1
+        act_u8 = np.random.randint(0, 256, size=(m, k), dtype=np.uint8)
+        blob = _make_test_blob(k, n, seed=15)
+        ascale = np.random.uniform(0.001, 0.1, size=(m,)).astype(np.float32)
+        azp = np.random.randint(0, 256, size=(m,), dtype=np.int32)
+        bias = np.random.uniform(-0.1, 0.1, size=(n,)).astype(np.float32)
+
+        with pytest.raises(pep.PhaseEUnsupported, match="non-empty compute_source"):
+            pep.run_projection_helion_codegen_phase_e(
+                "test.none_source", "q8", act_u8, blob, ascale, azp, bias, n,
+                fused_source=None, runner=runner)
+
+    def test_empty_source_rejected(self):
+        """Empty compute source is explicitly rejected."""
+        runner = HostRefRunner()
+        k, n = 768, 768
+        m = 1
+        act_u8 = np.random.randint(0, 256, size=(m, k), dtype=np.uint8)
+        blob = _make_test_blob(k, n, seed=16)
+        ascale = np.random.uniform(0.001, 0.1, size=(m,)).astype(np.float32)
+        azp = np.random.randint(0, 256, size=(m,), dtype=np.int32)
+        bias = np.random.uniform(-0.1, 0.1, size=(n,)).astype(np.float32)
+
+        with pytest.raises(pep.PhaseEUnsupported, match="non-empty compute_source"):
+            pep.run_projection_helion_codegen_phase_e(
+                "test.empty_source", "q8", act_u8, blob, ascale, azp, bias, n,
+                fused_source="", runner=runner)
 
 
 class TestPhaseEFusedVsStagedBitExact:
@@ -191,11 +243,12 @@ class TestPhaseEFusedVsStagedBitExact:
         ascale = rng.uniform(0.001, 0.1, size=(m,)).astype(np.float32)
         azp = rng.randint(0, 256, size=(m,), dtype=np.int32)
         bias = rng.uniform(-0.1, 0.1, size=(n,)).astype(np.float32)
+        fused_source = _get_fused_source()
 
         # Phase-E fused (M=1)
         res_e = pep.run_projection_helion_codegen_phase_e(
             f"test.{shape_name}.fused", "q8", act_u8, blob, ascale, azp, bias, n,
-            runner=runner)
+            fused_source=fused_source, runner=runner)
 
         # Phase-D staged (reference)
         res_d = pdp.run_projection_helion_codegen(
@@ -370,3 +423,82 @@ class TestPhaseECrossLayerWeightSwap:
         assert ev1_swapped["layer"] == 1  # still claims layer 1
         assert ev1_swapped["module"] == "transformer.h.1.mlp.c_fc"
         # But blob hash would differ if preserved
+
+
+class TestPhaseEColdPoolPrefillDecode:
+    """Test cold-pool prefill→decode sequence (reproduces Worker-B E-B2 failure).
+
+    This test reproduces the exact failure scenario from Worker-B's board run:
+    - Empty session pool (cold start)
+    - First forward is M=28 prefill (builds staged partial+epilogue, 2 builds)
+    - Second forward is M=1 decode (should build fused, 1 new build)
+    - Fused source must be passed explicitly, not None
+    - Runner must receive valid compute source for fused path
+    - Build misses should be: 2 (staged) + 1 (fused) = 3 total
+    - Subsequent projections reuse cached builds (no new misses)
+    """
+
+    def test_cold_pool_prefill_then_decode(self):
+        """Cold pool: prefill (M=28) then decode (M=1) with explicit fused source."""
+        runner = HostRefRunner()
+        backend = pem.GPT2CompilerBackendPhaseE(runner)
+
+        # Use one module for clarity
+        module = "mlp.c_fc"
+        layer = 0
+        k, n = pem.PROJECTION_SHAPE[module]
+
+        # Prepare test data
+        rng = np.random.RandomState(8000)
+        blob = _make_test_blob(k, n, seed=9000)
+        bias = rng.uniform(-0.1, 0.1, size=(n,)).astype(np.float32)
+
+        # Forward 1: M=28 prefill (cold pool, builds staged partial+epilogue)
+        m_prefill = 28
+        act_prefill = rng.randint(0, 256, size=(m_prefill, k), dtype=np.uint8)
+        ascale_prefill = rng.uniform(0.001, 0.1, size=(m_prefill,)).astype(np.float32)
+        azp_prefill = rng.randint(0, 256, size=(m_prefill,), dtype=np.int32)
+
+        res_prefill = backend.run_projection(
+            layer, module, act_prefill, blob, ascale_prefill, azp_prefill, bias, n)
+
+        # Verify prefill used staged policy
+        assert res_prefill.evidence["selected_path"] == "staged_policy"
+        assert res_prefill.evidence["rpc_total"] == 2
+        assert res_prefill.evidence["M"] == 28
+
+        # Forward 2: M=1 decode (should build fused with explicit source, NOT fail)
+        m_decode = 1
+        act_decode = rng.randint(0, 256, size=(m_decode, k), dtype=np.uint8)
+        ascale_decode = rng.uniform(0.001, 0.1, size=(m_decode,)).astype(np.float32)
+        azp_decode = rng.randint(0, 256, size=(m_decode,), dtype=np.int32)
+
+        res_decode = backend.run_projection(
+            layer, module, act_decode, blob, ascale_decode, azp_decode, bias, n)
+
+        # Verify decode used fused path with valid source
+        assert res_decode.evidence["selected_path"] == "fused"
+        assert res_decode.evidence["rpc_total"] == 1
+        assert res_decode.evidence["M"] == 1
+        assert res_decode.evidence["execution"] == "host-ref"  # HostRefRunner
+        # HostRefRunner returns placeholder build_id, device runner returns real frozen ID
+        assert "build_id" in res_decode.evidence
+
+        # Forward 3: Another M=1 decode (should reuse cached fused build)
+        act_decode2 = rng.randint(0, 256, size=(m_decode, k), dtype=np.uint8)
+        ascale_decode2 = rng.uniform(0.001, 0.1, size=(m_decode,)).astype(np.float32)
+        azp_decode2 = rng.randint(0, 256, size=(m_decode,), dtype=np.int32)
+
+        res_decode2 = backend.run_projection(
+            layer, module, act_decode2, blob, ascale_decode2, azp_decode2, bias, n)
+
+        assert res_decode2.evidence["selected_path"] == "fused"
+        assert res_decode2.evidence["rpc_total"] == 1
+
+        # Summary: 1 prefill (2 RPC) + 2 decode (1 RPC each) = 4 RPC
+        summary = backend.ev.summary()
+        assert summary["n_compiler_projections"] == 3
+        assert summary["n_staged_projections"] == 1
+        assert summary["n_fused_projections"] == 2
+        assert summary["total_rpc"] == 4  # 2 + 1 + 1
+        assert summary["any_fallback"] is False

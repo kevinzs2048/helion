@@ -82,17 +82,26 @@ def supportability(k: int, n: int) -> dict:
 def _run_fused_projection(
         name: str, act_u8: np.ndarray, weight_blob: bytes,
         ascale: np.ndarray, azp: np.ndarray, bias: np.ndarray, n: int,
-        runner) -> ProjectionResult:
-    """M == 1 decode path: fused Q8 1-RPC kernel (mode 512)."""
+        fused_source: str, runner) -> ProjectionResult:
+    """M == 1 decode path: fused Q8 1-RPC kernel (mode 512).
+
+    Args:
+        fused_source: Non-empty C++ source for fused projection (from emitter).
+                     Must not be None or empty. Runner will build/cache on first call.
+    """
     m, k = act_u8.shape
     if m != 1:
         raise PhaseEUnsupported(
             f"{name}: fused path requires M == 1, got M={m}")
 
-    # Run fused kernel via host reference or device runner
+    if not fused_source:
+        raise PhaseEUnsupported(
+            f"{name}: fused path requires non-empty compute_source, got {fused_source!r}")
+
+    # Run fused kernel via host reference or device runner with explicit source
     wscale = _wscale_from_blob(weight_blob, k, n)
     pre_bias, ev = runner.run_q8_fused_projection(
-        None,  # compute_source (runner has cached build)
+        fused_source,  # Explicit non-None source from backend
         act_u8, weight_blob, azp, wscale, ascale, m, n, k, "slow")
 
     # Host bias add
@@ -185,15 +194,18 @@ def _run_staged_projection_policy(
 def run_projection_helion_codegen_phase_e(
         name: str, quant: str, act_u8: np.ndarray, weight_blob: bytes,
         ascale: np.ndarray, azp: np.ndarray, bias: np.ndarray, n: int, *,
-        runner) -> ProjectionResult:
+        fused_source: str, runner) -> ProjectionResult:
     """Phase-E decode-fused policy: M=1 → fused (1 RPC), M>1 → staged (2 RPC).
 
     Fixed routing, no fallback:
-    - M == 1: fused Q8 mode 512 (1 RPC)
+    - M == 1: fused Q8 mode 512 (1 RPC) with explicit compute source
     - M > 1: Phase-D staged chain (2 RPC, intentional policy)
     - M <= 0: rejected
     - Q4: rejected (Phase-E Q8 only)
     - Unsupported shape: rejected
+
+    Args:
+        fused_source: C++ source for fused projection kernel. Required for M=1 path.
 
     Evidence propagated from actual runner execution, not hardcoded.
     """
@@ -217,7 +229,7 @@ def run_projection_helion_codegen_phase_e(
     # M-aware routing (fixed policy, no fallback)
     if m == 1:
         return _run_fused_projection(name, act_u8, weight_blob, ascale, azp,
-                                      bias, n, runner)
+                                      bias, n, fused_source, runner)
     else:
         return _run_staged_projection_policy(name, act_u8, weight_blob, ascale,
                                               azp, bias, n, runner)
