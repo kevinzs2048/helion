@@ -1,0 +1,36 @@
+{
+  "accepted_schema": "gapb.q4_partial_fast_artifact.v1",
+  "correction_contract": {
+    "blob_sumw_consumed": false,
+    "body_length": "K*N/2",
+    "correction": "-8*sum_act_per_m_d",
+    "correction_owner": "partial_kernel",
+    "logical_range": [
+      -8,
+      7
+    ],
+    "partial_is_logical_int32": true,
+    "stored_nibble": "logical+8"
+  },
+  "fast_build_id": "30266ae9cefbd1bf18c365e120736d09",
+  "frozen_disasm_counts": {
+    "call": 0,
+    "fma": 0,
+    "qf32": 0,
+    "scalar_kdot": 0,
+    "sfadd": 0,
+    "sfmpy": 0,
+    "vand": 6,
+    "vlsr": 6,
+    "vmem": 8,
+    "vrmpy": 12,
+    "vsub": 2
+  },
+  "layout_id": 2,
+  "mode": 256,
+  "note": "same canonical Q4 blob as slow (q4_canonical_evidence.json); fast build id != slow/q8/epilogue; counts measured by B fresh-build from 0296e7b2",
+  "schema": "gapb.q4_partial_fast_inputs.v1",
+  "slow_build_id": "d2e31b54a5176705df3e07bc3043a144",
+  "source_origin": "helion_codegen",
+  "target_symbol": "_hexkl_q4_partial_helion_matmul_u8_i4"
+}

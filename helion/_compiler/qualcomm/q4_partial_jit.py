@@ -44,7 +44,19 @@ from .device_jit import HelionDeviceJitRunner
 
 SCHEMA_ID_Q4_V1 = "gapb.q4_partial_artifact.v1"
 SCHEMA_ID_Q4_V2 = "gapb.q4_partial_artifact.v2"
+SCHEMA_ID_Q4_FAST_V1 = "gapb.q4_partial_fast_artifact.v1"
 ABI_TAG = "helion_hexagon_v4"
+# The accepted Q4 PATH_SLOW build id (A-Q4.1a, compiler commit 0296e7b2). A FAST
+# manifest binds this as ``slow_build_id`` and its own ``fast_build_id`` must
+# differ from it (B's fast judge enforces both).
+Q4_SLOW_BUILD_ID = "d2e31b54a5176705df3e07bc3043a144"
+# The frozen PATH_FAST structural disasm contract (Worker-B ``4491425f``), measured
+# independently by B from a fresh build of 0296e7b2. A FAST manifest's measured
+# counts must equal this exactly; B's judge re-measures from the real objdump.
+FROZEN_FAST_DISASM_COUNTS = {
+    "vrmpy": 12, "vand": 6, "vlsr": 6, "vsub": 2, "vmem": 8,
+    "qf32": 0, "sfadd": 0, "sfmpy": 0, "fma": 0, "call": 0, "scalar_kdot": 0,
+}
 
 # The frozen int4 correction contract (Worker-B ``14624d22`` CORRECTION_CONTRACT),
 # declared VERBATIM in a v2 manifest -- exactly these seven keys, no aliases, no
@@ -269,6 +281,57 @@ def emit_manifest(golden_case: str, m: int, n: int, k: int, *,
         # partial, HPK1 sumw is not consumed. Proven by source/disassembly, not
         # this label; declared here because B's v2 gate requires it.
         "correction": dict(Q4_CORRECTION_CONTRACT),
+    }
+
+
+def emit_fast_manifest(golden_case: str, m: int, n: int, k: int, *,
+                       compiler_commit: str, blob_identity: dict,
+                       disasm_counts: dict) -> dict:
+    """Assemble a ``gapb.q4_partial_fast_artifact.v1`` manifest for one case.
+
+    The FAST artifact has its OWN build id and disassembly contract but the SAME
+    canonical Q4 blob and the SAME seven-field correction contract as slow v2.
+    ``disasm_counts`` are MEASURED from a fresh build by the caller (not
+    transcribed); this validates them against the frozen structural contract and
+    fails loud on any drift, and binds ``slow_build_id`` to the accepted Q4 slow
+    id. ``blob_identity`` is Worker-B's canonical Q4 blob hash-set, verbatim (the
+    same bytes the slow v2 manifest binds)."""
+    d = build_descriptor(m, n, k, "fast")
+    if d["build_id"] in (Q8_PARTIAL_SLOW_BUILD_ID, Q8_PARTIAL_FAST_BUILD_ID,
+                         EPILOGUE_BUILD_ID, Q4_SLOW_BUILD_ID):
+        raise Q4PartialSourceError(
+            f"FAST build_id {d['build_id']} collides with a slow/q8/epilogue id")
+    if dict(disasm_counts) != FROZEN_FAST_DISASM_COUNTS:
+        raise Q4PartialSourceError(
+            f"measured fast disasm counts {dict(disasm_counts)} != frozen "
+            f"structural contract {FROZEN_FAST_DISASM_COUNTS}")
+    dd = k // qpd.K_BLOCK
+    return {
+        "schema": SCHEMA_ID_Q4_FAST_V1,
+        "path": "fast",
+        "compiler_commit": compiler_commit,
+        "fast_build_id": d["build_id"],
+        "slow_build_id": Q4_SLOW_BUILD_ID,
+        "target_symbol": d["symbol"],
+        "source_origin": "helion_codegen",
+        "mode": qpd.MODE_Q4_PARTIAL_DEVICE,
+        "layout_id": qpd.LAYOUT_ID,
+        "hashes": d["hashes"],
+        "disasm_counts": dict(disasm_counts),
+        "correction": dict(Q4_CORRECTION_CONTRACT),
+        "M": m, "N": n, "K": k, "D": dd,
+        "output_shape": [m, dd, n],
+        "output_order": "[m][d][n]",
+        "golden_case": golden_case,
+        "blob": {
+            "full_sha256": blob_identity["full_sha256"],
+            "body_sha256": blob_identity["body_sha256"],
+            "body_offset": blob_identity["body_offset"],
+            "body_length": blob_identity["body_length"],
+            "scale_meta_sha256": blob_identity["scale_meta_sha256"],
+            "sumw_meta_sha256": blob_identity["sumw_meta_sha256"],
+        },
+        "silicon_numerics": "not_tested",
     }
 
 

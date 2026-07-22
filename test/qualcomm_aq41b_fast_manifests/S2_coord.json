@@ -1,0 +1,64 @@
+{
+  "D": 2,
+  "K": 512,
+  "M": 4,
+  "N": 128,
+  "blob": {
+    "body_length": 32768,
+    "body_offset": 128,
+    "body_sha256": "22560483f312ad8c0018c2baf26ff34775c67010ef5782212b88f12035504cc6",
+    "full_sha256": "8efebe678c4366ab820f43904036eac578ebd7f487ac3566d0311fe09facba90",
+    "scale_meta_sha256": "893a106828fbdb9521e1d868c985aab7ad2ae2f606edc55329265a5e7676006c",
+    "sumw_meta_sha256": "66c5f0b2a8d46f8be8aec2c1c3bbbe248f1e8d9c450907371e74b41deb366f34"
+  },
+  "compiler_commit": "0296e7b223513641075fcd788c56edbc63057222",
+  "correction": {
+    "blob_sumw_consumed": false,
+    "body_length": "K*N/2",
+    "correction": "-8*sum_act_per_m_d",
+    "correction_owner": "partial_kernel",
+    "logical_range": [
+      -8,
+      7
+    ],
+    "partial_is_logical_int32": true,
+    "stored_nibble": "logical+8"
+  },
+  "disasm_counts": {
+    "call": 0,
+    "fma": 0,
+    "qf32": 0,
+    "scalar_kdot": 0,
+    "sfadd": 0,
+    "sfmpy": 0,
+    "vand": 6,
+    "vlsr": 6,
+    "vmem": 8,
+    "vrmpy": 12,
+    "vsub": 2
+  },
+  "fast_build_id": "30266ae9cefbd1bf18c365e120736d09",
+  "golden_case": "S2_coord",
+  "hashes": {
+    "adapter": "efbfb9e17e223a6998b690c5f185fbf4a1f559701a77f7a44808e59a8cc34a31",
+    "artifact": "80e154d0df3f3a0b727d89670a4382135a913989013cee462e7b79e7334c2239",
+    "generated_source": "686767d928a3ddb8b6af0d457f186fa0bd794c86dcf194b7827c94f0a5a9a45c",
+    "ir": "b1b9328ed848642fccee63cd08c428d82fbf1b358390abe9c906b284bc4b40ff",
+    "kernel": "153c4a28900dd159f8f9cc6f61fae83b3850cc1577de8384da242deaf14e1828",
+    "spec": "35ee04d58dde3118d2d28f272c623dc6a980ba433539925a2e500f92106dc0aa"
+  },
+  "layout_id": 2,
+  "mode": 256,
+  "output_order": "[m][d][n]",
+  "output_shape": [
+    4,
+    2,
+    128
+  ],
+  "path": "fast",
+  "schema": "gapb.q4_partial_fast_artifact.v1",
+  "silicon_numerics": "not_tested",
+  "slow_build_id": "d2e31b54a5176705df3e07bc3043a144",
+  "source_origin": "helion_codegen",
+  "target_symbol": "_hexkl_q4_partial_helion_matmul_u8_i4"
+}
