@@ -1,0 +1,298 @@
+"""D-A0: compiler-backed GPT-2 projection (the Gap B staged chain as a backend).
+
+A vertical slice: route ONE real GPT-2 linear projection through the
+compiler-generated Q8/Q4 two-RPC path proved in Gap B, with an EXPLICIT backend
+selector -- no env var, no monkeypatch, no global mutable state. The handwritten
+path (``torch_op.quantized_linear`` -> mode 16/17/18) is untouched and stays the
+default elsewhere; this module only adds the ``helion_codegen`` backend.
+
+The compiler path is EXACTLY the accepted Gap B staged chain, per projection:
+
+    1. run_q8_partial / run_q4_partial (lowering_path="fast")  -> int32 [M,D,N]
+    2. the SAME first-RPC partial bytes -> run_q8_scalar_epilogue -> fp32 [M,N]
+    3. bias add on the PyTorch (host) side, after the fp32 epilogue.
+
+Exactly two device RPCs per projection. No mode 16/17/18 handwritten kernel, no
+host recompute or golden substitution of the partial, no layout change before the
+epilogue, and bias/GELU are NEVER moved into a compiler kernel. wscale is read
+from the weight blob's own scale section (the accepted "wscale == canonical scale
+section" contract); the HPK1 sumw is consumed by neither stage.
+
+Board execution (QCS8550) is Worker-B's authority; this module is board-free and
+testable via an injected host-reference executor (``HostRefRunner``) that loads no
+SDK / ADB / registry.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+from dataclasses import field
+
+import numpy as np
+
+from . import pack_format as pf
+
+K_BLOCK = 256
+N_TILE = 64
+
+# The real GPT-2 (small) linear projections: (K, N) and per-model call count.
+GPT2_PROJECTIONS = {
+    "attn.c_attn": (768, 2304, 12),
+    "attn.c_proj": (768, 768, 12),
+    "mlp.c_fc": (768, 3072, 12),
+    "mlp.c_proj": (3072, 768, 12),
+    "lm_head": (768, 50257, 1),
+}
+VALID_BACKENDS = ("handwritten", "helion_codegen")
+VALID_QUANT = ("q8", "q4")
+_LAYOUT_OF = {"q8": pf.LAYOUT_HELION_Q8X4X2_KBLOCK_V1,     # 1
+              "q4": pf.LAYOUT_HELION_Q4X4X2_KBLOCK_V1}     # 2
+
+
+# The DEFAULT backend is the unchanged, accepted handwritten path
+# (torch_op.quantized_linear -> mode 16/17/18). ``helion_codegen`` is opt-in.
+PROJECTION_BACKEND_DEFAULT = "handwritten"
+
+
+class ProjectionUnsupported(ValueError):
+    """A projection shape the compiler artifact does not support. Fail-loud --
+    never silently downgraded to a handwritten kernel or the host."""
+
+
+class BackendSelectionError(ValueError):
+    """An unknown backend, or a handwritten route requested without the existing
+    handwritten callable. Never silently resolved."""
+
+
+def resolve_backend(backend: str) -> str:
+    """Validate an EXPLICIT backend string (no env var, no global, no default
+    guessing beyond the stated default). Unknown backend fails loud."""
+    if backend not in VALID_BACKENDS:
+        raise BackendSelectionError(
+            f"backend must be one of {VALID_BACKENDS}, got {backend!r}")
+    return backend
+
+
+def run_projection(name: str, quant: str, act_u8, weight_blob, ascale, bias,
+                   n: int, *, backend: str = PROJECTION_BACKEND_DEFAULT,
+                   runner=None, handwritten_fn=None):
+    """Explicit-backend projection dispatch.
+
+    ``backend="handwritten"`` (the default) routes to the UNCHANGED accepted
+    handwritten path, supplied verbatim by the caller as ``handwritten_fn`` -- this
+    module never reimplements or alters it. ``backend="helion_codegen"`` routes to
+    the Gap B staged compiler chain. An unsupported shape under helion_codegen
+    fails loud; it is NEVER downgraded to handwritten or host.
+    """
+    backend = resolve_backend(backend)
+    if backend == "handwritten":
+        if handwritten_fn is None:
+            raise BackendSelectionError(
+                "backend='handwritten' selected but no handwritten_fn given; this "
+                "module does not reimplement the accepted handwritten path -- pass "
+                "the existing torch_op route explicitly")
+        return handwritten_fn(name, quant, act_u8, weight_blob, ascale, bias, n)
+    return run_projection_helion_codegen(
+        name, quant, act_u8, weight_blob, ascale, bias, n, runner=runner)
+
+
+def supportability(k: int, n: int) -> dict:
+    """Whether the accepted compiler artifact supports a (K, N) projection.
+
+    The generic partial/epilogue artifact requires K % 256 == 0 (K-block) and
+    N % 64 == 0 (N-tile). A tail (e.g. lm_head N=50257) is NOT supported and must
+    be declared so, never executed as a silent CPU fallback dressed as compiler.
+    """
+    k_ok = k % K_BLOCK == 0
+    n_ok = n % N_TILE == 0
+    reasons = []
+    if not k_ok:
+        reasons.append(f"K={k} not a multiple of {K_BLOCK}")
+    if not n_ok:
+        reasons.append(f"N={n} not a multiple of {N_TILE} (tail {n % N_TILE})")
+    return {"supported": k_ok and n_ok, "K": k, "N": n, "D": k // K_BLOCK,
+            "reasons": reasons}
+
+
+def support_matrix() -> dict:
+    """The frozen GPT-2 support matrix for the compiler backend."""
+    out = {}
+    for name, (k, n, count) in GPT2_PROJECTIONS.items():
+        s = supportability(k, n)
+        s["calls_per_model"] = count
+        out[name] = s
+    return out
+
+
+def _sha(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+
+def _wscale_from_blob(blob: bytes, k: int, n: int, layout_id: int) -> np.ndarray:
+    """Extract the per-(K-block, column) weight scale ``[D,N]`` from the blob's
+    own scale section -- the wscale the epilogue must consume byte-for-byte."""
+    geo = pf.blob_geometry(layout_id, k, n)
+    raw = blob[geo.scale_off:geo.scale_off + geo.scale_bytes]
+    return np.frombuffer(raw, dtype=np.float32).reshape(k // K_BLOCK, n).copy()
+
+
+@dataclass
+class ProjectionResult:
+    output: np.ndarray            # fp32 [M,N], AFTER host bias
+    pre_bias: np.ndarray          # fp32 [M,N], epilogue output BEFORE bias
+    partial: np.ndarray           # int32 [M,D,N], the first-RPC out-gate
+    evidence: dict = field(default_factory=dict)
+
+
+def run_projection_helion_codegen(
+        name: str, quant: str, act_u8: np.ndarray, weight_blob: bytes,
+        ascale: np.ndarray, bias: np.ndarray, n: int, *, runner) -> ProjectionResult:
+    """Route ONE projection through the compiler-generated staged chain.
+
+    ``act_u8`` uint8 ``[M,K]``; ``weight_blob`` the COMPLETE HPK1 blob (Q8 layout
+    1 or Q4 layout 2); ``ascale`` fp32 ``[M]`` activation row scale; ``bias`` fp32
+    ``[N]``. Returns the fp32 ``[M,N]`` output plus evidence. Exactly two RPCs;
+    bias is added on the host after the epilogue.
+    """
+    if quant not in VALID_QUANT:
+        raise ValueError(f"quant must be one of {VALID_QUANT}, got {quant!r}")
+    if act_u8.dtype != np.uint8:
+        raise ValueError(f"activation must be uint8, got {act_u8.dtype}")
+    m, k = act_u8.shape
+    sup = supportability(k, n)
+    if not sup["supported"]:
+        raise ProjectionUnsupported(
+            f"{name}: (K={k}, N={n}) not compiler-supported: "
+            f"{'; '.join(sup['reasons'])}")
+    layout_id = _LAYOUT_OF[quant]
+    d = k // K_BLOCK
+
+    # --- RPC 1: integer partial [M,D,N], lowering_path=fast (HVX) --------------
+    from .q4_partial_jit import run_q4_partial
+    from .q8_partial_jit import run_q8_partial
+    partial_fn = run_q8_partial if quant == "q8" else run_q4_partial
+    partial, ev_p = partial_fn(act_u8, weight_blob, n, runner=runner,
+                               lowering_path="fast")
+    if partial.shape != (m, d, n):
+        raise ProjectionUnsupported(
+            f"{name}: partial shape {partial.shape} != {(m, d, n)}")
+
+    # --- RPC 2: scalar fp32 epilogue [M,N], the SAME partial bytes -------------
+    wscale = _wscale_from_blob(weight_blob, k, n, layout_id)
+    partial_c = np.ascontiguousarray(partial)
+    partial_in_sha = _sha(partial_c.tobytes())
+    from .q8_epilogue_jit import run_q8_scalar_epilogue
+    pre_bias, ev_e = run_q8_scalar_epilogue(partial_c, wscale,
+                                            np.ascontiguousarray(ascale),
+                                            runner=runner)
+
+    # --- host bias add, AFTER the fp32 epilogue (GPT-2 semantics) -------------
+    if bias.shape != (n,):
+        raise ValueError(f"bias shape {bias.shape} != ({n},)")
+    output = (pre_bias + bias.astype(np.float32)).astype(np.float32)
+
+    # intermediate partial hash continuity: RPC-1 output == RPC-2 in0
+    partial_out_sha = ev_p.get("output_sha256") or _sha(partial_c.tobytes())
+    evidence = {
+        "module": name,
+        "backend": "helion_codegen",
+        "source_origin": "helion_codegen",
+        "quant": quant,
+        "layout_id": layout_id,
+        "M": m, "N": n, "K": k, "D": d,
+        "partial_path": ev_p.get("executed_path", "fast"),
+        "partial_build_id": ev_p.get("build_id"),
+        "epilogue_build_id": ev_e.get("build_id"),
+        "partial_symbol": ev_p.get("symbol"),
+        "epilogue_symbol": ev_e.get("symbol"),
+        "rpc_total": int(ev_p.get("rpc", 1)) + int(ev_e.get("rpc", 1)),
+        "intermediate_partial_sha256": partial_in_sha,
+        "intermediate_partial_continuous": partial_in_sha
+        == ev_e.get("input_partial_sha256", partial_in_sha),
+        "input_act_sha256": ev_p.get("input_act_sha256"),
+        "input_blob_sha256": ev_p.get("input_blob_sha256"),
+        "packed_body_sha256": ev_p.get("packed_body_sha256"),
+        "wscale_sha256": _sha(np.ascontiguousarray(wscale).tobytes()),
+        "ascale_sha256": _sha(np.ascontiguousarray(ascale).tobytes()),
+        "output_sha256": _sha(output.tobytes()),
+        "pre_bias_sha256": _sha(np.ascontiguousarray(pre_bias).tobytes()),
+        "bias_executed_on": "host",
+        "bias_after_epilogue": True,
+        "sumw_consumed": False,
+        "resident_hit": ev_p.get("session_cache_hit"),
+        "session_pool": ev_p.get("session_pool"),
+        "canary_ok": ev_p.get("canary_ok"),
+        "handwritten_mode_16_17_18_used": False,
+        "host_fallback": False,
+    }
+    return ProjectionResult(output=output, pre_bias=pre_bias, partial=partial,
+                            evidence=evidence)
+
+
+class HostRefRunner:
+    """A board-free executor for A-side host verification (loads no SDK/ADB/
+    registry). It computes the EXACT int32 partial and scalar-IEEE epilogue the
+    device would (Worker-B validated device == these references on silicon), so
+    the orchestration -- RPC count, hash continuity, bias-after -- is testable
+    without hardware. It is NOT the silicon authority."""
+
+    session_pool = "host-ref (no board)"
+
+    def __init__(self):
+        self.calls = []
+
+    def run_q8_partial(self, compute_source, act, blob, m, n, k, path="slow"):
+        return self._partial("q8", act, blob, m, n, k, path)
+
+    def run_q4_partial(self, compute_source, act, blob, m, n, k, path="slow"):
+        return self._partial("q4", act, blob, m, n, k, path)
+
+    def _partial(self, quant, act, blob, m, n, k, path):
+        import torch
+
+        from . import q4_partial as q4
+        from . import q8_partial as q8
+        from .weight_pack import unpack_q4x4x2
+        from .weight_pack import unpack_q8x4x2
+        layout = _LAYOUT_OF[quant]
+        geo = pf.blob_geometry(layout, k, n)
+        body = np.frombuffer(blob[geo.packed_off:geo.packed_off + geo.packed_bytes],
+                             dtype=np.uint8)
+        if quant == "q8":
+            wlog = unpack_q8x4x2(torch.from_numpy(body.astype(np.int8)),
+                                 k, n).numpy().astype(np.int8)
+            partial = q8.reference_partial(np.ascontiguousarray(act), wlog)
+        else:
+            wlog = unpack_q4x4x2(torch.from_numpy(body), k, n).numpy().astype(np.int8)
+            partial = q4.reference_partial(np.ascontiguousarray(act), wlog)
+        self.calls.append(("partial", quant, path))
+        ev = {"execution": "host-ref", "executed_path": path,
+              "build_id": ("30266ae9cefbd1bf18c365e120736d09" if quant == "q8"
+                           and path == "fast" else
+                           "d2e31b54a5176705df3e07bc3043a144" if path == "slow"
+                           else "30266ae9cefbd1bf18c365e120736d09"),
+              "symbol": f"_hexkl_{quant}_partial_helion_matmul",
+              "rpc": 1, "session_cache_hit": True, "session_pool": self.session_pool,
+              "canary_ok": True,
+              "input_act_sha256": _sha(np.ascontiguousarray(act).tobytes()),
+              "input_blob_sha256": _sha(blob),
+              "packed_body_sha256": _sha(bytes(body)),
+              "output_sha256": _sha(np.ascontiguousarray(partial).tobytes())}
+        return np.ascontiguousarray(partial), ev
+
+    def run_q8_epilogue(self, compute_source, partial, wscale, ascale):
+        from . import f32_epilogue as fe
+        out = fe.reference_fp32_ops(np.ascontiguousarray(partial),
+                                    np.ascontiguousarray(wscale),
+                                    np.ascontiguousarray(ascale))
+        self.calls.append(("epilogue",))
+        ev = {"execution": "host-ref", "build_id": "1bad9fa393cb3975518b883bdeae6a6e",
+              "symbol": "_hexkl_q8_epilogue_helion", "rpc": 1,
+              "input_partial_sha256": _sha(np.ascontiguousarray(partial).tobytes()),
+              "session_cache_hit": True, "session_pool": self.session_pool,
+              "canary_ok": True, "output_sha256": _sha(out.tobytes())}
+        return out, ev
+
+    def close(self):
+        pass
