@@ -309,6 +309,60 @@ def emit_phase_d_projection_manifest(golden_entry: dict, *,
     }
 
 
+# --- D-A2 Part 2: Phase-D Q4 board manifest (B Q4 schema v1) ----------------
+PROJECTION_SCHEMA_ID_Q4 = "phase_d.gpt2_projection_codegen_q4.v1"
+Q4_CORRECTED_PARTIAL_BUILD_ID = "807eb63ccc5d9c3c2d25fa0a04bab0ad"
+Q4_CORRECTED_PARTIAL_SYMBOL = "_hexkl_q4_corrected_partial_slow"
+# The frozen int4 double-correction contract (Worker-B 04e65fb1), declared verbatim.
+Q4_CORRECTION_CONTRACT = {
+    "stored_nibble": "logical+8",
+    "logical_range": [-8, 7],
+    "weight_midpoint_correction": "-8*sum_act_per_m_d",
+    "activation_zero_point_correction": "-zp_u8*logical_sumw",
+    "correction_owner": "partial_kernel",
+    "sumw_semantics": "logical_int4",
+    "sumw_consumed_by_partial": True,
+    "sumw_consumed_by_epilogue": False,
+}
+
+
+def emit_phase_d_q4_projection_manifest(golden_entry: dict, *,
+                                        compiler_commit: str) -> dict:
+    """Build a ``phase_d.gpt2_projection_codegen_q4.v1`` manifest for one Q4 case,
+    binding Worker-B's canonical hashes verbatim (via the same ``_HASH_MAP``) and
+    the real D-A2 Q4 double-corrected partial + accepted epilogue identities. The
+    full double-correction contract is declared in the ``correction`` block."""
+    if golden_entry["layout"] != "Q4":
+        raise ValueError("D-A2 Part 2 emits Q4 manifests only")
+    g = golden_entry["hashes"]
+    k, n = golden_entry["K"], golden_entry["N"]
+    return {
+        "schema": PROJECTION_SCHEMA_ID_Q4,
+        "backend": "helion_codegen",
+        "source_origin": "helion_codegen",
+        "module": PROJECTION_MODULE,
+        "model_state_sha256": MODEL_STATE_SHA256,
+        "layout": "Q4", "layout_id": 2,
+        "M": golden_entry["M"], "N": n, "K": k, "D": golden_entry["D"],
+        "compiler_commit": compiler_commit,
+        "activation_zero_point_domain": "uint8",
+        "correction": dict(Q4_CORRECTION_CONTRACT),
+        "partial_build_id": Q4_CORRECTED_PARTIAL_BUILD_ID,
+        "partial_symbol": Q4_CORRECTED_PARTIAL_SYMBOL,
+        "epilogue_build_id": SCALAR_EPILOGUE_BUILD_ID,
+        "epilogue_symbol": SCALAR_EPILOGUE_SYMBOL,
+        "rpc_total": 2,
+        "wscale_and_sumw_same_blob": True,
+        "bias_on_host_after_epilogue": True,
+        "body_length": k * n // 2,
+        "forbidden": {"mode16": False, "mode17": False, "mode18": False,
+                      "old_q4_partial": False, "handwritten": False,
+                      "host_fallback": False},
+        "hashes": {sk: g[gk] for sk, gk in _GOLDEN_HASH_KEY.items()},
+        "silicon_numerics": "not_tested",
+    }
+
+
 class HostRefRunner:
     """A board-free executor for A-side host verification (loads no SDK/ADB/
     registry). It computes the EXACT int32 partial and scalar-IEEE epilogue the

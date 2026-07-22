@@ -1,0 +1,58 @@
+{
+  "D": 3,
+  "K": 768,
+  "M": 1,
+  "N": 3072,
+  "activation_zero_point_domain": "uint8",
+  "backend": "helion_codegen",
+  "bias_on_host_after_epilogue": true,
+  "body_length": 1179648,
+  "compiler_commit": "d0d0b846ab7f4b5ae1601ac50d8e7bf6b705981a",
+  "correction": {
+    "activation_zero_point_correction": "-zp_u8*logical_sumw",
+    "correction_owner": "partial_kernel",
+    "logical_range": [
+      -8,
+      7
+    ],
+    "stored_nibble": "logical+8",
+    "sumw_consumed_by_epilogue": false,
+    "sumw_consumed_by_partial": true,
+    "sumw_semantics": "logical_int4",
+    "weight_midpoint_correction": "-8*sum_act_per_m_d"
+  },
+  "epilogue_build_id": "1bad9fa393cb3975518b883bdeae6a6e",
+  "epilogue_symbol": "_hexkl_q8_epilogue_helion_q8_scalar_epilogue",
+  "forbidden": {
+    "handwritten": false,
+    "host_fallback": false,
+    "mode16": false,
+    "mode17": false,
+    "mode18": false,
+    "old_q4_partial": false
+  },
+  "hashes": {
+    "act_u8": "e621e220a6b4869ebe9f78601761d011592d5e68c7c166152552d725c3f197d7",
+    "ascale": "3e713bffc132da28031bac7ae16903b0aeb822b7a956b66f33478ab0350e9bf5",
+    "bias": "d71a74a230d32edd0a3e2562ba65a4cbc8ca1d1ff918a5f53468b0d096ad0086",
+    "blob": "ec15bbe03bbb3b32388b4b5549bb0e2d14a1257f58a569c3090cef2d6fcac77c",
+    "body": "c298af3d603e979dc1b38e49fb6095d942f5bbcaddcbcd652a02880624227eb7",
+    "corrected_partial": "69264ab0245ce177af52038bbf104b573f380b42b139c4020d325e1828446b83",
+    "postbias": "cbd2cdd7225e67d67febf9e1780eaf420259785dd890ec488103605ce18d7025",
+    "prebias": "371f68f7ab9f53aafd86c53c1e25f31ad687475453d0c847e559b7f326793ca1",
+    "scale": "cb82bc3e56b66371b1a52dc065cb30047993671bdf79d971f79a81b946ce97b9",
+    "sumw": "8944b017c2d071f846772ee4d163f919492789e397717eec1cf663f9169d0278",
+    "zp_u8": "cfc66af7710b364a82e05ad7018cbd4ae460e47b9cc7ffc047e56476a149bd50"
+  },
+  "layout": "Q4",
+  "layout_id": 2,
+  "model_state_sha256": "dba84d2c855de566de82c528dfbb95cca860ca1e9fe345cfc0abbb53fb7460af",
+  "module": "transformer.h.0.mlp.c_fc",
+  "partial_build_id": "807eb63ccc5d9c3c2d25fa0a04bab0ad",
+  "partial_symbol": "_hexkl_q4_corrected_partial_slow",
+  "rpc_total": 2,
+  "schema": "phase_d.gpt2_projection_codegen_q4.v1",
+  "silicon_numerics": "not_tested",
+  "source_origin": "helion_codegen",
+  "wscale_and_sumw_same_blob": true
+}
