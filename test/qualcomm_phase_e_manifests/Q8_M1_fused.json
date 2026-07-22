@@ -1,0 +1,63 @@
+{
+  "schema": "phase_e.q8_fused_projection.v1",
+  "backend": "helion_codegen",
+  "source_origin": "helion_codegen",
+  "module": "transformer.h.0.mlp.c_fc",
+  "model_state_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "layout": "Q8",
+  "M": 1,
+  "N": 3072,
+  "K": 768,
+  "D": 3,
+  "compiler_commit": "1cad42a15a0e8b0daa0c5cd69a2adb4e5cd80f4e",
+  "activation_zero_point_domain": "uint8",
+  "correction_owner": "fused_kernel",
+  "fused_build_id": "15483e9e6ba495ded1125eb5f95721fb",
+  "fused_symbol": "_hexkl_q8_fused_projection_slow",
+  "fused_mode": 512,
+  "rpc_total": 1,
+  "materializes_mdn_intermediate": false,
+  "body_scale_sumw_same_blob": true,
+  "bias_on_host_after_fused_kernel": true,
+  "calls_old_device_symbols": false,
+  "forbidden": {
+    "old_partial_symbol": false,
+    "old_epilogue_symbol": false,
+    "second_rpc": false,
+    "host_fallback": false,
+    "fma": false,
+    "qf32": false,
+    "mdn_intermediate": false,
+    "bias_in_kernel": false
+  },
+  "abi": {
+    "in0": "uint8 act[M,K]",
+    "in1": "q8_hpk1_blob",
+    "in2": "packed int32 zp_u8[M] || float32 ascale[M]",
+    "out0": "float32 [M,N]"
+  },
+  "packed_in2": {
+    "zp_u8_offset_bytes": 0,
+    "zp_u8_dtype": "int32",
+    "zp_u8_domain": "uint8",
+    "ascale_offset_expr": "4*M",
+    "ascale_dtype": "float32",
+    "total_bytes_expr": "8*M",
+    "same_m": true
+  },
+  "hashes": {
+    "act_u8": "e621e220a6b4869ebe9f78601761d011592d5e68c7c166152552d725c3f197d7",
+    "blob": "3dd6ca66ad7da9cca1d0247093f1ca29bcbbb582affdb8ee6f6e187f867e209f",
+    "body": "52228a0829e25594a86f606a25aaa2a49d2f599c43977c18dbe074223fa93e23",
+    "scale": "76d943464da52750420eeb164ce8b25281caf76e18b41bba20b2e23537bb1102",
+    "sumw": "ba42da1846e28fc3b4194414e09140aa00fc46dc0d8711952361e1ac4288d619",
+    "ascale": "3e713bffc132da28031bac7ae16903b0aeb822b7a956b66f33478ab0350e9bf5",
+    "zp_u8": "cfc66af7710b364a82e05ad7018cbd4ae460e47b9cc7ffc047e56476a149bd50",
+    "bias": "d71a74a230d32edd0a3e2562ba65a4cbc8ca1d1ff918a5f53468b0d096ad0086",
+    "prebias": "fa00950724fb110b0701f2ad7aa1ece51ef2c464abef1d2f0b21c015e26353fe",
+    "postbias": "6c26bf5a9db3bfcdf380d4aec901242301acc86f287779135db1164765cfc00c",
+    "staged_prebias": "fa00950724fb110b0701f2ad7aa1ece51ef2c464abef1d2f0b21c015e26353fe",
+    "packed_metadata": "f627ae1b5498ef954802ff0f6ab15e7818a749773b8fe5056752d3e614572873"
+  },
+  "silicon_numerics": "not_tested"
+}
