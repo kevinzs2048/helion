@@ -1,26 +1,37 @@
-"""int4 nibble-partial -- STEP 1 surface: the real carrier + region capture.
+"""The public compiler-device JIT surface for the int4 nibble-partial (A-Q4.1a).
 
-This is the first step of the int4 partial (matmul-region recognition + emit),
-the sibling of ``q8_partial_jit``. It carries a REAL ``@helion.kernel`` matmul
-(``matmul_u8_i4`` below, in this file so its source is readable by the compiler)
-and captures the region-lowered C emitted under the internal ``q4_partial_i32``
-target. NO test kernel impersonates the region: the source is the compiler's own
-matmul-region lowering (``c_ast_walker._emit_q4_partial_region_c``).
+The sibling of ``q8_partial_jit``. It carries a REAL ``@helion.kernel`` matmul
+(``matmul_u8_i4`` below, in this file so its source is readable by the compiler),
+compiles it under the internal ``q4_partial_i32`` target so the recognized
+matmul-region lowers to the int4 partial compute kernel, and:
 
-DELIBERATELY NOT HERE YET (await the formal int4 work order + the A/B convergence
-on nibble layout / signed decode / correction): the device-JIT bridge
-(BufferSpec/adapter), the content ``build_id``, and any manifest. Step 1 wires the
-recognition + emit only; it re-emits the mode-11 golden verbatim and commits to no
-new nibble/decode/correction decision.
+* ``build_descriptor(M, N, K, path)`` -- the reproducible identity of the
+  artifact: the six manifest hashes, the generated symbol, and the content
+  ``build_id`` (shape-agnostic; path/source/spec/layout in the key, shape/blob
+  not). Distinct from the two q8 partial ids and the epilogue id.
+* ``run_q4_partial(act, full_q4_blob, N)`` -- run it on the device through the
+  bounded-pool runner. The caller passes the COMPLETE Q4 HPK1 blob (layout id 2);
+  this layer never wraps a bare body or normalises the caller's bytes.
+
+Frozen contract (A/B converged; ``gapb.q4_partial_artifact.v1``): the correction
+is applied INSIDE the partial kernel --
+``partial = Σ act*unsigned_nibble - 8*Σ act`` -- so out0 is the already-corrected
+LOGICAL int32 ``[M,D,N]`` (= ``Σ act*logical_int4``); no raw nibble dot is exposed,
+no correction is pushed to the epilogue, and the blob ``sumw`` section is not read.
+The correction is proven by the source / disassembly, never inferred from a label.
 
 The carrier's weight is an int8 tensor holding LOGICAL int4 values in [-8, 7]
 (int4 rides the int8 carrier). Its user-visible meaning is the merged [M, N]
-matmul; under the ``q4_partial_i32`` scope its recognized K-loop region lowers to
-the int32 [M, D, N] nibble-partial out-gate.
+matmul; under the ``q4_partial_i32`` scope its recognized region lowers to the
+int32 [M, D, N] nibble-partial out-gate.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
+
+import numpy as np
 import torch
 
 import helion
@@ -28,6 +39,16 @@ import helion.language as hl
 
 from . import c_ast_walker as walker
 from . import matmul_target as mt
+from . import q4_partial_device as qpd
+from .device_jit import HelionDeviceJitRunner
+
+SCHEMA_ID_Q4_V1 = "gapb.q4_partial_artifact.v1"
+ABI_TAG = "helion_hexagon_v4"
+# The accepted q8 partial ids + the accepted epilogue id -- a Q4 build must
+# differ from all three (asserted in build_descriptor and the tests).
+Q8_PARTIAL_SLOW_BUILD_ID = "72575b673d1b6eb6888b62ef4152e108"
+Q8_PARTIAL_FAST_BUILD_ID = "8c440af7518f8956b9afe19b1e16c7dd"
+EPILOGUE_BUILD_ID = "1bad9fa393cb3975518b883bdeae6a6e"
 
 
 @helion.kernel(backend="qualcomm",
@@ -92,3 +113,171 @@ def capture_partial_source(m: int, k: int, n: int, kernel=matmul_u8_i4,
             "no q4_partial region compute kernel was emitted -- the matmul "
             "region was not recognized under the q4_partial_i32 target")
     return src
+
+
+def _sha(s: str | bytes) -> str:
+    return hashlib.sha256(s.encode() if isinstance(s, str) else s).hexdigest()
+
+
+def _symbol(compute_source: str) -> str:
+    import re
+
+    m = re.search(r"\bint\s+(_hexkl_q4_partial_\w+)\s*\(", compute_source)
+    if m is None:
+        raise Q4PartialSourceError(
+            "compute source has no _hexkl_q4_partial_* entry")
+    return m.group(1)
+
+
+def _ir_canonical(symbol: str) -> str:
+    """A stable digest of the region-lowering DECISION: what internal target ran,
+    what out-gate it produced, how it accumulates, and -- the int4 specifics --
+    the unsigned nibble decode and the in-kernel midpoint correction that make the
+    out-gate the LOGICAL int32 partial. Shape-agnostic (the artifact is)."""
+    return json.dumps({
+        "matmul_target": mt.TARGET_Q4_PARTIAL_I32,
+        "region_symbol": symbol,
+        "out_gate": "int32[M,D,N]",
+        "output_order": "[m][d][n]",
+        "accumulate": "per-256-K-block",
+        "merge_d": False, "scale": False, "zero_point": False, "float": False,
+        "weight_decode": "unsigned_nibble_low_and0x0F_high_lsr4",
+        "correction": "minus_8_times_actsum_per_m_d",
+        "correction_owner": "partial_kernel",
+        "partial_is_logical_int32": True,
+        "blob_sumw_consumed": False,
+    }, sort_keys=True)
+
+
+def _toolchain_and_deps_sha(spec) -> tuple[str, str, str]:
+    """(arch, tool_sha, deps_sha) -- toolchain identity by VERSION (not path)."""
+    from .device import hexagon_cross as hx
+
+    tc = hx.CrossToolchain.from_env()
+    dev = hx.device_dir()
+    deps = [dev / "helion_hexagon_abi.h", dev / "helion_pack_format.h",
+            dev / "helion_q4_partial.h"]
+    deps_sha = _sha("|".join(f"{p.name}:{_sha(p.read_bytes())}" for p in deps))
+    tool_sha = _sha("|".join([tc.version, tc.dsp_arch, spec.source_language,
+                              str(hx.CODEGEN_FLAGS)]))
+    return tc.dsp_arch, tool_sha, deps_sha
+
+
+def build_descriptor(m: int, n: int, k: int, path: str = "slow") -> dict:
+    """The reproducible artifact identity for one shape: six hashes, the symbol,
+    and the content build_id. Requires the cross toolchain (version/arch/flags)
+    for the build_id, but compiles nothing and touches no board.
+
+    The build id folds in path/source/spec/layout/toolchain/deps and NOT the
+    runtime shape/case/blob -- so all accepted shapes share one Q4-slow id, and
+    that id differs from the two q8 partial ids and the epilogue id (the layout,
+    the nibble source and the q4 deps all differ)."""
+    from .device import abi
+    from .q8_partial_jit import compute_build_id
+
+    compute = capture_partial_source(m, k, n, path=path)
+    symbol = _symbol(compute)
+    spec = qpd.q4_partial_spec(symbol, m, n, k, path)
+    kernel_cpp = qpd.kernel_cpp(compute)
+    adapter = qpd.adapter_cpp(spec)
+    ir = _ir_canonical(symbol)
+
+    arch, tool_sha, deps_sha = _toolchain_and_deps_sha(spec)
+    build_id = compute_build_id(
+        abi_version=abi.ABI_VERSION, mode=qpd.MODE_Q4_PARTIAL_DEVICE, arch=arch,
+        kernel_sha=_sha(kernel_cpp), adapter_sha=_sha(adapter),
+        spec_build_sha=spec.build_sha256(), tool_sha=tool_sha,
+        deps_sha=deps_sha)
+    if build_id in (Q8_PARTIAL_SLOW_BUILD_ID, Q8_PARTIAL_FAST_BUILD_ID,
+                    EPILOGUE_BUILD_ID):
+        raise Q4PartialSourceError(
+            f"Q4 build_id {build_id} collides with an accepted q8/epilogue id")
+
+    hashes = {
+        "generated_source": _sha(compute),
+        "kernel": _sha(kernel_cpp),
+        "adapter": _sha(adapter),
+        "spec": spec.build_sha256(),
+        "ir": _sha(ir),
+        "artifact": _sha(kernel_cpp + "\x00" + adapter + "\x00"
+                         + spec.build_canonical()),
+    }
+    return {
+        "compute_source": compute, "symbol": symbol, "spec": spec,
+        "kernel_cpp": kernel_cpp, "adapter": adapter, "hashes": hashes,
+        "build_id": build_id, "M": m, "N": n, "K": k, "D": k // qpd.K_BLOCK,
+        "path": path,
+    }
+
+
+def emit_manifest(golden_case: str, m: int, n: int, k: int, *,
+                  compiler_commit: str, blob_identity: dict,
+                  path: str = "slow") -> dict:
+    """Assemble a ``gapb.q4_partial_artifact.v1`` manifest for one case.
+
+    ``blob_identity`` is Worker-B's canonical Q4 blob hash-set for this case
+    (full/body/scale/sumw sha256 + body offset/length), copied verbatim -- A never
+    builds its own blob; the identity here is B's authority."""
+    d = build_descriptor(m, n, k, path)
+    dd = k // qpd.K_BLOCK
+    return {
+        "schema": SCHEMA_ID_Q4_V1,
+        "path": path,
+        "compiler_commit": compiler_commit,
+        "build_id": d["build_id"],
+        "hashes": d["hashes"],
+        "mode": qpd.MODE_Q4_PARTIAL_DEVICE,
+        "layout_id": qpd.LAYOUT_ID,
+        "layout_version": qpd.LAYOUT_VERSION,
+        "arch": "v73",
+        "M": m, "N": n, "K": k, "D": dd,
+        "output_shape": [m, dd, n],
+        "output_order": "[m][d][n]",
+        "generated_symbol": d["symbol"],
+        "golden_case": golden_case,
+        "blob": {
+            "full_sha256": blob_identity["full_sha256"],
+            "body_sha256": blob_identity["body_sha256"],
+            "body_offset": blob_identity["body_offset"],
+            "body_length": blob_identity["body_length"],
+            "scale_meta_sha256": blob_identity["scale_meta_sha256"],
+            "sumw_meta_sha256": blob_identity["sumw_meta_sha256"],
+        },
+        # extra provenance (not required by B's schema; B ignores unknown keys):
+        # the frozen correction contract, stated so it is auditable from the
+        # manifest and mirrored by the source/disassembly.
+        "abi": ABI_TAG,
+        "buffer_spec": {"in0": "uint8[M,K]", "in1": "full_q4_hpk1_blob",
+                        "in2": "empty_0_bytes", "out0": "int32[M,D,N]"},
+        "correction": {"owner": "partial_kernel",
+                       "formula": "minus_8_times_actsum_per_m_d",
+                       "partial_is_logical_int32": True,
+                       "blob_sumw_consumed": False,
+                       "stored_nibble": "logical_plus_8",
+                       "logical_range": [-8, 7]},
+        "silicon_numerics": "not_tested",
+    }
+
+
+def run_q4_partial(act: np.ndarray, full_blob: bytes, n: int, *,
+                   runner: HelionDeviceJitRunner | None = None,
+                   lowering_path: str = "slow") -> tuple[np.ndarray, dict]:
+    """Compile the carrier matmul to the int4 partial and run it on the device.
+
+    Returns ``(partial[M, D, N] int32, evidence)``. ``full_blob`` is the COMPLETE
+    Q4 HPK1 blob (layout id 2) for the weight, transported to the device
+    byte-for-byte; ``n`` is the logical N (the blob carries K). The evidence
+    carries ``correction_applied=True`` -- but the correction itself is proven by
+    the source / disassembly, not asserted by that label."""
+    if act.dtype != np.uint8:
+        raise ValueError(f"activation must be uint8, got {act.dtype}")
+    m, k = act.shape
+    compute_source = capture_partial_source(m, k, n, path=lowering_path)
+    own = runner is None
+    runner = runner or HelionDeviceJitRunner()
+    try:
+        return runner.run_q4_partial(compute_source, act, full_blob, m, n, k,
+                                     lowering_path)
+    finally:
+        if own:
+            runner.close()

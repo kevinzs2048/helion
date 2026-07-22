@@ -319,6 +319,19 @@ def _q8_symbol(compute_source: str) -> str:
     return m.group(1)
 
 
+_Q4_SYMBOL_RE = re.compile(r"\bint\s+(_hexkl_q4_partial_\w+)\s*\(")
+
+
+def _q4_symbol(compute_source: str) -> str:
+    """The compute entry symbol emitted by the int4 matmul-region lowering."""
+    m = _Q4_SYMBOL_RE.search(compute_source)
+    if m is None:
+        raise DeviceJitError(
+            "q4 partial compute source has no _hexkl_q4_partial_* entry; it did "
+            "not come from the matmul-region lowering")
+    return m.group(1)
+
+
 _Q8_EPI_SYMBOL_RE = re.compile(r"\bvoid\s+(_hexkl_q8_epilogue_\w+)\s*\(")
 
 
@@ -738,6 +751,187 @@ class HelionDeviceJitRunner:
                 blob[po:po + pb]).hexdigest(),
             "packed_body_off": po,
             "packed_body_len": pb,
+            "invoke_us": hr.invoke_us(r.status),
+            "canary_ok": hr.canary_ok(r.status),
+            "fd_count": r.status.get("fd_count"),
+        }
+        self.last_evidence = evidence
+        return out, evidence
+
+    # -- int4 nibble partial (mode 256, structured Q4Partial ABI) ------------
+    def _q4_partial_build_key(self, kernel_src: str, adapter_src: str,
+                              spec, tc) -> JitBuildKey:
+        from . import q4_partial_device as q4d
+        from .device import abi
+
+        dev = hx.device_dir()
+        deps = [dev / "helion_hexagon_abi.h", dev / "helion_pack_format.h",
+                dev / "helion_q4_partial.h"]
+        deps_sha = _sha_text("|".join(
+            f"{p.name}:{hashlib.sha256(p.read_bytes()).hexdigest()}"
+            for p in deps))
+        # Path-INDEPENDENT toolchain identity (version + arch + flags, not the
+        # absolute compiler path), per the A->B build-id contract.
+        tool_sha = _sha_text("|".join([
+            tc.version, tc.dsp_arch, spec.source_language,
+            str(hx.CODEGEN_FLAGS)]))
+        return JitBuildKey(
+            abi_version=abi.ABI_VERSION,
+            mode=q4d.MODE_Q4_PARTIAL_DEVICE, arch=tc.dsp_arch,
+            source_sha256=_sha_text(kernel_src),
+            adapter_sha256=_sha_text(adapter_src),
+            launch_spec_sha256=spec.build_sha256(),
+            toolchain_sha256=tool_sha, deps_sha256=deps_sha)
+
+    def build_q4_partial(self, compute_source: str, m: int, n: int, k: int,
+                         lowering_path: str = "slow") -> _JitBuild:
+        """Cross-compile the region-lowered int4 partial compute kernel + the
+        mode-256 hpk_check adapter (layout id 2) into a DSP6 artifact.
+
+        The build key is a pure function of source + adapter + spec + layout +
+        path + arch + toolchain + flags + deps; the runtime shape (M/N/K) is NOT
+        in the key, so all accepted shapes share one artifact."""
+        import time
+
+        from . import q4_partial_device as q4d
+
+        tc = hx.CrossToolchain.from_env()
+        spec = q4d.q4_partial_spec(_q4_symbol(compute_source), m, n, k,
+                                   lowering_path)
+        kernel_src = q4d.kernel_cpp(compute_source)
+        adapter_src = q4d.adapter_cpp(spec)
+        key = self._q4_partial_build_key(kernel_src, adapter_src, spec, tc)
+        cid = key.cache_id
+        hit = self._builds.get(cid)
+        if hit is not None:
+            self.stats["build_cache_hits"] += 1
+            self.last["build"] = "hit"
+            return hit
+        self.last["build"] = "miss"
+        dev = hx.device_dir()
+        t0 = time.time()
+        res = hx.cross_compile_skel(
+            "", adapter_src, self.root / f"q4p_{cid[:12]}", toolchain=tc,
+            dependencies=[dev / "helion_hexagon_abi.h",
+                          dev / "helion_pack_format.h",
+                          dev / "helion_q4_partial.h"],
+            cpp_sources_text={"helion_q4_partial_kernel.cpp": kernel_src,
+                              "helion_q4_partial_adapter.cpp": adapter_src},
+            omit_kernel_c=True, omit_adapter_c=True)
+        b = _JitBuild(so_path=res.so_path, build_id=cid, cache_id=cid,
+                      spec=spec, source_sha256=key.source_sha256,
+                      adapter_sha256=key.adapter_sha256,
+                      fingerprint=dict(res.fingerprint),
+                      compile_s=time.time() - t0)
+        b.fingerprint["generated_source_sha256"] = _sha_text(compute_source)
+        b.fingerprint["kernel_cpp_sha256"] = key.source_sha256
+        b.fingerprint["artifact_build_id"] = res.build_id
+        self._builds[cid] = b
+        self.stats["builds"] += 1
+        return b
+
+    def run_q4_partial(self, compute_source: str, act: "np.ndarray",
+                       blob: bytes, m: int, n: int, k: int,
+                       lowering_path: str = "slow") -> tuple["np.ndarray", dict]:
+        """One RPC: the whole int4 partial, full Q4 HPK1 blob in, int32[M,D,N] out.
+
+        ``blob`` is the FULL HELION_Q4X4X2_KBLOCK_V1 blob (header + nibble body +
+        scale + sumw), exactly the bytes sent to the device. The out-gate is the
+        already-corrected LOGICAL int32 partial (the ``-8*actsum`` fold is inside
+        the compute kernel); ``correction_applied`` is recorded, but the fold is
+        proven by the source/disassembly, not by that label."""
+        from . import q4_partial_device as q4d
+
+        if act.dtype != np.uint8:
+            raise DeviceJitError(f"activation must be uint8, got {act.dtype}")
+        act = np.ascontiguousarray(act)
+        if act.shape != (m, k):
+            raise DeviceJitError(f"activation shape {act.shape} != (M,K)=({m},{k})")
+        d = k // q4d.K_BLOCK
+        b = self.build_q4_partial(compute_source, m, n, k, lowering_path)
+        spec = b.spec
+
+        acq = self.pool.acquire(self._pool_key(b), b.build_id,
+                                lambda: self._open_session(b))
+        sess = acq.session
+        if acq.hit:
+            self.stats["session_reuses"] += 1
+            self.last["session"] = "hit"
+        else:
+            self.stats["sessions_opened"] += 1
+            self.last["session"] = "miss"
+
+        rid = "q4p" + uuid.uuid4().hex[:10]
+        lo = self.io / f"{rid}.bin"
+        act_b = act.tobytes()
+        out_bytes = m * d * n * 4
+        try:
+            r = sess.invoke(rid, [(act_b, len(act_b)), (blob, len(blob)),
+                                  (None, 0)], out_bytes, lo,
+                            mode=q4d.MODE_Q4_PARTIAL_DEVICE, M=m, N=n, K=k)
+        except SessionInvalidatedError:
+            self.pool.invalidate(acq.entry)
+            self.pool.release(acq.entry)
+            raise
+        except BaseException:
+            self.pool.release(acq.entry)
+            raise
+        self.pool.release(acq.entry)
+
+        self.stats["invocations"] += 1
+        if r.rpc_rc != 0:
+            raise DeviceJitError(
+                f"q4 partial kernel returned status {r.rpc_rc} "
+                f"(build {b.build_id}, M={m} N={n} K={k})")
+        out = np.frombuffer(lo.read_bytes(), dtype=np.int32).reshape(m, d, n).copy()
+        lo.unlink(missing_ok=True)
+
+        po, pb = q4d.body_offset_length(k, n)
+        evidence = {
+            "source_origin": "helion_codegen",
+            "execution": "device",
+            "path": spec.lowering_path,
+            "requested_path": lowering_path,
+            "compiled_path": spec.lowering_path,
+            "executed_path": spec.lowering_path,
+            "mode": q4d.MODE_Q4_PARTIAL_DEVICE,
+            "executed_mode": int(r.status.get("mode",
+                                              q4d.MODE_Q4_PARTIAL_DEVICE)),
+            "symbol": spec.symbol,
+            "layout_id": spec.layout_id,
+            "layout_version": spec.layout_version,
+            "M": m, "N": n, "K": k, "D": d,
+            "output_shape": [m, d, n],
+            "output_order": "[m][d][n]",
+            "generated_source_sha256": b.fingerprint["generated_source_sha256"],
+            "kernel_cpp_sha256": b.fingerprint["kernel_cpp_sha256"],
+            "adapter_sha256": b.adapter_sha256,
+            "launch_spec_sha256": spec.build_sha256(),
+            "build_id": b.build_id,
+            "build_cache_id": b.cache_id,
+            "artifact_build_id": b.fingerprint["artifact_build_id"],
+            "build_cache": self.last["build"],
+            "build_cache_hit": self.last["build"] == "hit",
+            "session_cache": self.last["session"],
+            "session_cache_hit": acq.hit,
+            "session_pool": "b2.3-bounded",
+            "session_pool_id": self.pool.pool_id,
+            "session_id": sess.session_id,
+            "request_id": r.status.get("request_id"),
+            "rpc": 1,
+            "rpc_count": 1,
+            "rpc_rc": r.rpc_rc,
+            "input_act_sha256": hashlib.sha256(act_b).hexdigest(),
+            "input_blob_sha256": hashlib.sha256(blob).hexdigest(),
+            "packed_body_sha256": hashlib.sha256(
+                blob[po:po + pb]).hexdigest(),
+            "packed_body_off": po,
+            "packed_body_len": pb,
+            # the correction is IN the kernel (proven by source/disasm); this flag
+            # only records that this ABI's out-gate is the corrected logical int32.
+            "correction_applied": True,
+            "correction_owner": "partial_kernel",
+            "blob_sumw_consumed": False,
             "invoke_us": hr.invoke_us(r.status),
             "canary_ok": hr.canary_ok(r.status),
             "fd_count": r.status.get("fd_count"),

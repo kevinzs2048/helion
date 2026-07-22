@@ -1,0 +1,31 @@
+{
+  "target": "PATH_SLOW",
+  "arch": "v73",
+  "sdk": "6.5.0.0",
+  "toolchain": "19.0.07",
+  "elf_machine": "QUALCOMM DSP6 Processor",
+  "symbol": "_hexkl_q4_partial_helion_matmul_u8_i4",
+  "build_id": "d2e31b54a5176705df3e07bc3043a144",
+  "counts": {
+    "vrmpy": 0,
+    "vand": 0,
+    "vlsr": 0,
+    "vsub": 0,
+    "vmem": 0,
+    "qf32": 0,
+    "sfmpy": 0,
+    "sfadd": 0,
+    "fma": 0,
+    "call": 0,
+    "convert_sf": 0,
+    "q4_handwritten_call": 0
+  },
+  "contract": {
+    "pure_integer": true,
+    "qf32": 0,
+    "fp32_sfmpy": 0,
+    "fma": 0,
+    "no_handwritten_mode11_symbol_call": true,
+    "nibble_decode": "scalar and/asr, coordinate-addressed"
+  }
+}
