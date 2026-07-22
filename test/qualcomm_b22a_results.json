@@ -1,0 +1,197 @@
+{
+  "stage": "Gap-B2.2a: PATH_FAST contract + compile/disasm audit",
+  "target": "QCS8550 Hexagon v73 DSP/HVX",
+  "scope": "freeze PATH_FAST's generated C++ and v73 object for the 1-D fp32 add; re-smoke FAST_FAKE through the formal path API. PATH_FAST is NOT run on the device in this stage.",
+  "checks": [
+    {
+      "case": "PATH_FAST emits HVX includes and intrinsics at 32 and 128",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "32 and 128 emit identical PATH_FAST text (differ only by grid)",
+      "ok": true,
+      "detail": "612a0a0b94a4"
+    },
+    {
+      "case": "PATH_FAST refuses n=31 (masked vector access)",
+      "ok": true,
+      "detail": "BackendUnsupported: HVX: masked vector access (tail goes to the scalar loop)"
+    },
+    {
+      "case": "PATH_FAST refuses n=33 (masked vector access)",
+      "ok": true,
+      "detail": "BackendUnsupported: HVX: masked vector access (tail goes to the scalar loop)"
+    },
+    {
+      "case": "PATH_FAST refuses n=127 (masked vector access)",
+      "ok": true,
+      "detail": "BackendUnsupported: HVX: masked vector access (tail goes to the scalar loop)"
+    },
+    {
+      "case": "PATH_FAST refuses n=129 (masked vector access)",
+      "ok": true,
+      "detail": "BackendUnsupported: HVX: masked vector access (tail goes to the scalar loop)"
+    },
+    {
+      "case": "the PATH_FAST object is a Qualcomm DSP6 ELF",
+      "ok": true,
+      "detail": "QUALCOMM DSP6 Processor"
+    },
+    {
+      "case": "it has 128-B unaligned vector loads and a store (vmemu)",
+      "ok": true,
+      "detail": "{'lines': 11, 'vmemu': 3, 'vmem': 3, 'qf32': 2, 'vadd': 1, 'sfadd': 0, 'call': 0}"
+    },
+    {
+      "case": "it has a real vector add in qf32 (vadd + qf32 narrow)",
+      "ok": true,
+      "detail": "{'lines': 11, 'vmemu': 3, 'vmem': 3, 'qf32': 2, 'vadd': 1, 'sfadd': 0, 'call': 0}"
+    },
+    {
+      "case": "the qf32 narrow follows the vadd (the M4.4 order)",
+      "ok": true,
+      "detail": "vadd@394"
+    },
+    {
+      "case": "it did NOT degenerate to scalar (no sfadd in the vector object)",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "case": "it calls no slow/fast_fake symbol -- computes in its own body",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "[n=32] fast/slow/fast_fake are three distinct build ids",
+      "ok": true,
+      "detail": "{'fast': 'c7658e8b4e80de3f', 'slow': '269133dfe7d2ab19', 'fake': 'b0a7e93f5fcd2f41'}"
+    },
+    {
+      "case": "[n=128] fast/slow/fast_fake are three distinct build ids",
+      "ok": true,
+      "detail": "{'fast': 'c7658e8b4e80de3f', 'slow': '269133dfe7d2ab19', 'fake': 'b0a7e93f5fcd2f41'}"
+    },
+    {
+      "case": "32 and 128 share one PATH_FAST artifact",
+      "ok": true,
+      "detail": "c7658e8b4e80de3f"
+    },
+    {
+      "case": "PATH_FAST source SHA differs from slow/fast_fake",
+      "ok": true,
+      "detail": "612a0a0b vs f9ca2cfd"
+    },
+    {
+      "case": "the PATH_FAST intrinsic sequence matches the M4.4-validated add",
+      "ok": true,
+      "detail": "Vsf inputs -> Q6_Vqf32_vadd_VsfVsf -> Q6_Vsf_equals_Vqf32 -> Vsf output"
+    },
+    {
+      "case": "[smoke n=32] path_scope fast_fake ran on device, bit-identical, no patch",
+      "ok": true,
+      "detail": "req=fast_fake ran=fast_fake"
+    },
+    {
+      "case": "[smoke n=33] path_scope fast_fake ran on device, bit-identical, no patch",
+      "ok": true,
+      "detail": "req=fast_fake ran=fast_fake"
+    }
+  ],
+  "sources": {
+    "fast_32": {
+      "sha256": "612a0a0b94a467d9b9c905147c105e55508967f5b89fc2e64fa622ca280cbacb",
+      "has_hvx_types": true,
+      "has_hvx_protos": true,
+      "vadd": 1,
+      "narrow": 1,
+      "uvector": 3
+    },
+    "fast_128": {
+      "sha256": "612a0a0b94a467d9b9c905147c105e55508967f5b89fc2e64fa622ca280cbacb",
+      "has_hvx_types": true,
+      "has_hvx_protos": true,
+      "vadd": 1,
+      "narrow": 1,
+      "uvector": 3
+    }
+  },
+  "negative": [
+    {
+      "case": "fast n=31",
+      "result": "BackendUnsupported: HVX: masked vector access (tail goes to the scalar loop)"
+    },
+    {
+      "case": "fast n=33",
+      "result": "BackendUnsupported: HVX: masked vector access (tail goes to the scalar loop)"
+    },
+    {
+      "case": "fast n=127",
+      "result": "BackendUnsupported: HVX: masked vector access (tail goes to the scalar loop)"
+    },
+    {
+      "case": "fast n=129",
+      "result": "BackendUnsupported: HVX: masked vector access (tail goes to the scalar loop)"
+    }
+  ],
+  "numerics_gate": {
+    "m44_sequence": "Vsf inputs -> Q6_Vqf32_vadd_VsfVsf -> Q6_Vsf_equals_Vqf32 -> Vsf output",
+    "generated_intrinsics": [
+      "Q6_Vqf32_vadd_VsfVsf",
+      "Q6_Vsf_equals_Vqf32"
+    ],
+    "sequence_matches_m44": true,
+    "verdict": "PLANNED: sequence is equivalent to M4.4's validated fp32 add; the frozen qf32 envelope MAY be reused for PATH_FAST, to be applied and checked in B2.2b. This stage does not run PATH_FAST.",
+    "envelope_if_reused": {
+      "max_ulp": 64,
+      "abs_err": "5e-7 + 5e-6*|slow|",
+      "no_new_nan_inf": true,
+      "scalar_tail_bit_identical": true,
+      "anchor_fixture_ulp": 32
+    }
+  },
+  "head": "ea7a771e6540a1620025de3dbb04ae406d02e4b5",
+  "compile_s": {
+    "fast_32": 0.3087613582611084,
+    "fast_128": 0.010864496231079102
+  },
+  "disassembly": "     ac0:\t03 c0 83 91\t9183c003 { \tr3 = memw(r3+#0x0) } \n     ac4:\te4 40 03 c4\tc40340e4 { \tr4 = addasl(r0,r3,#0x7)\n     ac8:\te5 c1 03 c4\tc403c1e5   \tr5 = addasl(r1,r3,#0x7) } \n     acc:\te2 c2 03 c4\tc403c2e2 { \tr2 = addasl(r2,r3,#0x7) } \n     ad0:\te0 c0 04 28\t2804c0e0 { \tv0 = vmemu(r4+#0x0) } \n     ad4:\te1 c0 05 28\t2805c0e1 { \tv1 = vmemu(r5+#0x0) } \n     ad8:\t22 e0 a1 1f\t1fa1e022 { \tv2.qf32 = vadd(v0.sf,v1.sf) } \n     adc:\t03 e2 04 1e\t1e04e203 { \tv3.sf = v2.qf32 } \n     ae0:\t00 40 9f 52\t529f4000 { \tjumpr r31\n     ae4:\te3 c0 22 28\t2822c0e3   \tvmemu(r2+#0x0) = v3 } \n\t\t...\n",
+  "disasm_mnemonics": {
+    "lines": 11,
+    "vmemu": 3,
+    "vmem": 3,
+    "qf32": 2,
+    "vadd": 1,
+    "sfadd": 0,
+    "call": 0
+  },
+  "build_ids": {
+    "32": {
+      "fast": "c7658e8b4e80de3f",
+      "slow": "269133dfe7d2ab19",
+      "fake": "b0a7e93f5fcd2f41"
+    },
+    "128": {
+      "fast": "c7658e8b4e80de3f",
+      "slow": "269133dfe7d2ab19",
+      "fake": "b0a7e93f5fcd2f41"
+    }
+  },
+  "smoke_ran_on_board": true,
+  "smoke": {
+    "32": {
+      "requested_path": "fast_fake",
+      "path": "fast_fake",
+      "session_id": "s96495a1ec7cb",
+      "bit_identical": true
+    },
+    "33": {
+      "requested_path": "fast_fake",
+      "path": "fast_fake",
+      "session_id": "sa4de9fb1bdc8",
+      "bit_identical": true
+    }
+  },
+  "all_green": true
+}

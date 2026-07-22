@@ -31,12 +31,14 @@ from typing import TYPE_CHECKING
 import torch
 
 from ... import exc
+from .c_ast_walker import PATH_FAST
 from .c_ast_walker import PATH_FAST_FAKE
 from .c_ast_walker import PATH_SLOW
 from .c_ast_walker import emit_for_path
 
-# Paths B2 allows on the device. PATH_FAST is compiled and disassembled in the
-# B2.0 audit but is NOT run: its numerics contract has not been decided.
+# Paths B2 allows on the device. PATH_FAST is a valid selection and compiles, but
+# stays off the device until its numerics contract is decided: the B2.2a audit
+# compiles and disassembles it through the builder directly, not the launcher.
 DEVICE_PATHS = (PATH_SLOW, PATH_FAST_FAKE)
 
 if TYPE_CHECKING:
@@ -112,6 +114,53 @@ def execution_scope(execution: str) -> Iterator[None]:
         _EXECUTION.reset(token)
 
 
+# Lowering-path selection, the formal call-level API (Gap-B2.2a).
+#
+# There are two ways a path is chosen, in precedence order:
+#
+#   1. an active ``path_scope(...)`` -- a ContextVar override, per-thread and
+#      per-async-task, restored on every exit including exceptions, and nesting;
+#   2. the kernel instance's own ``.path`` attribute (default ``slow``), which
+#      the accepted quantized machinery (verify.py, the mode 16/17/18 boards)
+#      sets directly and which stays supported.
+#
+# The scope is the answer to two hazards the instance attribute cannot address
+# on the compiler-JIT path: a ``_HexagonKernel`` is SHARED across every call of
+# its shape, so mutating ``.path`` on it would let one context's choice leak into
+# another's, and it would silently re-label an already-built slow instance as
+# fast. The scope leaves the instance untouched -- selection is read per call,
+# the build key carries the path, so a cached slow artifact is never in-place
+# reinterpreted as fast. There is deliberately NO module-level mutable path.
+VALID_PATHS = (PATH_SLOW, PATH_FAST_FAKE, PATH_FAST)
+
+_PATH_OVERRIDE: ContextVar[str | None] = ContextVar(
+    "helion_hexagon_jit_path", default=None)
+
+
+def path_override() -> str | None:
+    """The path forced by an active scope, or None when none is active."""
+    return _PATH_OVERRIDE.get()
+
+
+@contextlib.contextmanager
+def path_scope(path: str) -> Iterator[None]:
+    """Force the lowering path for the duration of the block.
+
+    Takes precedence over every kernel's instance ``.path`` while active, and
+    restores the previous selection on every exit path including exceptions.
+    Nests, and is per-thread / per-async-task, so a device+fast context and a
+    host+slow context running concurrently do not cross-contaminate.
+    """
+    if path not in VALID_PATHS:
+        raise exc.BackendUnsupported(
+            "qualcomm", f"path must be one of {VALID_PATHS}, got {path!r}")
+    token = _PATH_OVERRIDE.set(path)
+    try:
+        yield
+    finally:
+        _PATH_OVERRIDE.reset(token)
+
+
 def hexagon_jit(fn: Callable[..., object]) -> _HexagonKernel:
     """Decorator that JIT-compiles a Python function to a Hexagon C kernel."""
     return _HexagonKernel(fn)
@@ -128,7 +177,18 @@ class _HexagonKernel:
         self.c_source: str | None = None
         self._lib: ctypes.CDLL | None = None
         self._cfn: Callable[..., None] | None = None
+        self._cfn_path: str | None = None
         self.last_device_evidence: dict | None = None
+
+    @property
+    def effective_path(self) -> str:
+        """The path THIS call runs: an active scope wins, else instance ``.path``.
+
+        Read fresh at every use so a ``path_scope`` selection is honoured without
+        mutating the shared instance -- the property is the whole reason a cached
+        slow instance is never re-labelled fast under a concurrent context.
+        """
+        return path_override() or self.path
 
     # -- device execution ---------------------------------------------------
     @property
@@ -156,17 +216,18 @@ class _HexagonKernel:
             for k, v in self._fn.__globals__.items()
             if k.startswith("_BLOCK_SIZE_")
         }
-        return emit_for_path(self.path, self.name, params, fn_def.body,
-                             block_sizes)
+        return emit_for_path(self.effective_path, self.name, params,
+                             fn_def.body, block_sizes)
 
     def launch_on_device(self, grid0: int, *args: object) -> None:
         """Cross-compile and run on the DSP. Never falls back to the host."""
         from .device_jit import device_jit_runner
 
-        if self.path not in DEVICE_PATHS:
+        requested = self.effective_path      # read ONCE, for this call
+        if requested not in DEVICE_PATHS:
             raise exc.BackendUnsupported(
                 "qualcomm", f"device execution supports {DEVICE_PATHS}, "
-                f"got {self.path!r}")
+                f"got {requested!r}")
         tensors = [a for a in args if isinstance(a, torch.Tensor)]
         if len(tensors) != 3:
             raise exc.BackendUnsupported(
@@ -177,17 +238,28 @@ class _HexagonKernel:
         self.c_source = self.generate_source(*args)
         x, y, out = tensors
         result, evidence = device_jit_runner().run(self.c_source, x, y,
-                                                   self.path)
+                                                   requested)
         # the evidence reports the configuration THIS call ran under, not
-        # whatever the context happens to hold by the time somebody reads it
+        # whatever the context happens to hold by the time somebody reads it.
+        # requested is what selection asked for; the runner's ``path`` is what
+        # the artifact was compiled and executed as -- a B2.2b judge checks the
+        # two agree, so ``requested`` is recorded rather than assumed equal.
         evidence["execution"] = chosen
+        evidence["requested_path"] = requested
         evidence["host_grid"] = grid0
         self.last_device_evidence = evidence
         out.copy_(result)
 
     def __call__(self, *args: object) -> Callable[..., None]:
-        """Compile (once) and return the ctypes callable for the launcher."""
-        if self._cfn is not None:
+        """Compile (once per path) and return the ctypes callable.
+
+        The compiled callable is cached per effective path: a ``path_scope`` or
+        an instance ``.path`` change since the last build recompiles rather than
+        returning the previous path's object. (verify.py forces this the old way
+        by nulling ``_cfn``; that still works.)
+        """
+        path = self.effective_path
+        if self._cfn is not None and self._cfn_path == path:
             return self._cfn
 
         source = textwrap.dedent(inspect.getsource(self._fn))
@@ -207,7 +279,7 @@ class _HexagonKernel:
             if k.startswith("_BLOCK_SIZE_")
         }
         self.c_source = emit_for_path(
-            self.path, self.name, params, fn_def.body, block_sizes
+            path, self.name, params, fn_def.body, block_sizes
         )
 
         tmp = Path(tempfile.mkdtemp(prefix="helion_hexagon_"))
@@ -224,4 +296,5 @@ class _HexagonKernel:
         cfn.argtypes = [*argtypes, ctypes.POINTER(ctypes.c_int)]
         cfn.restype = None
         self._cfn = cfn
+        self._cfn_path = path
         return cfn
