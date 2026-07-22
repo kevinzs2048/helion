@@ -35,7 +35,7 @@
   },
   "layout_id": 1,
   "layout_version": 1,
-  "manifest_commit": "PENDING_STRESS_TIP",
+  "manifest_commit": "c55212a69513ff16ac2b51269c3226cd70e9ffa0",
   "mode": 256,
   "output_order": "[m][d][n]",
   "output_shape": [
