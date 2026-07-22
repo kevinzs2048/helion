@@ -1,0 +1,1395 @@
+{
+  "stage": "Gap-B2.1: compiler PATH_FAST_FAKE on Hexagon v73",
+  "target": "QCS8550 Hexagon v73 DSP/HVX",
+  "claim_scope": "ONE @helion.kernel fp32 elementwise add, lowered at PATH_FAST_FAKE, six sizes, bit-identical to torch and to PATH_SLOW on the same silicon. FAST_FAKE has a SCALAR body: NO HVX instruction has been executed by this or any earlier stage. PATH_FAST was compiled and disassembled in B2.0 and is deliberately not run here. Reductions, 2D and matmul remain untouched.",
+  "mode": 256,
+  "checks": [
+    {
+      "case": "host PATH_SLOW == torch at every size",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "the host pass registered one kernel object per size",
+      "ok": true,
+      "detail": "6 instances"
+    },
+    {
+      "case": "[slow n=31] device == torch == host PATH_SLOW, bit for bit",
+      "ok": true,
+      "detail": "max|d|=0.000e+00"
+    },
+    {
+      "case": "[slow n=31] compiled path == executed path == slow",
+      "ok": true,
+      "detail": "slow/slow/device"
+    },
+    {
+      "case": "[slow n=31] one RPC, mode 256 compiled and executed, source from Helion codegen",
+      "ok": true,
+      "detail": "rpc=1 mode=256/256"
+    },
+    {
+      "case": "[slow n=31] inputs unchanged, output canary intact",
+      "ok": true,
+      "detail": "canary=True"
+    },
+    {
+      "case": "[slow n=31] grid 1 and tail policy match the LaunchSpec",
+      "ok": true,
+      "detail": "grid=1 policy=exact_numel"
+    },
+    {
+      "case": "[slow n=32] device == torch == host PATH_SLOW, bit for bit",
+      "ok": true,
+      "detail": "max|d|=0.000e+00"
+    },
+    {
+      "case": "[slow n=32] compiled path == executed path == slow",
+      "ok": true,
+      "detail": "slow/slow/device"
+    },
+    {
+      "case": "[slow n=32] one RPC, mode 256 compiled and executed, source from Helion codegen",
+      "ok": true,
+      "detail": "rpc=1 mode=256/256"
+    },
+    {
+      "case": "[slow n=32] inputs unchanged, output canary intact",
+      "ok": true,
+      "detail": "canary=True"
+    },
+    {
+      "case": "[slow n=32] grid 1 and tail policy match the LaunchSpec",
+      "ok": true,
+      "detail": "grid=1 policy=multiple_of_block"
+    },
+    {
+      "case": "[slow n=33] device == torch == host PATH_SLOW, bit for bit",
+      "ok": true,
+      "detail": "max|d|=0.000e+00"
+    },
+    {
+      "case": "[slow n=33] compiled path == executed path == slow",
+      "ok": true,
+      "detail": "slow/slow/device"
+    },
+    {
+      "case": "[slow n=33] one RPC, mode 256 compiled and executed, source from Helion codegen",
+      "ok": true,
+      "detail": "rpc=1 mode=256/256"
+    },
+    {
+      "case": "[slow n=33] inputs unchanged, output canary intact",
+      "ok": true,
+      "detail": "canary=True"
+    },
+    {
+      "case": "[slow n=33] grid 2 and tail policy match the LaunchSpec",
+      "ok": true,
+      "detail": "grid=2 policy=exact_numel"
+    },
+    {
+      "case": "[slow n=127] device == torch == host PATH_SLOW, bit for bit",
+      "ok": true,
+      "detail": "max|d|=0.000e+00"
+    },
+    {
+      "case": "[slow n=127] compiled path == executed path == slow",
+      "ok": true,
+      "detail": "slow/slow/device"
+    },
+    {
+      "case": "[slow n=127] one RPC, mode 256 compiled and executed, source from Helion codegen",
+      "ok": true,
+      "detail": "rpc=1 mode=256/256"
+    },
+    {
+      "case": "[slow n=127] inputs unchanged, output canary intact",
+      "ok": true,
+      "detail": "canary=True"
+    },
+    {
+      "case": "[slow n=127] grid 4 and tail policy match the LaunchSpec",
+      "ok": true,
+      "detail": "grid=4 policy=exact_numel"
+    },
+    {
+      "case": "[slow n=128] device == torch == host PATH_SLOW, bit for bit",
+      "ok": true,
+      "detail": "max|d|=0.000e+00"
+    },
+    {
+      "case": "[slow n=128] compiled path == executed path == slow",
+      "ok": true,
+      "detail": "slow/slow/device"
+    },
+    {
+      "case": "[slow n=128] one RPC, mode 256 compiled and executed, source from Helion codegen",
+      "ok": true,
+      "detail": "rpc=1 mode=256/256"
+    },
+    {
+      "case": "[slow n=128] inputs unchanged, output canary intact",
+      "ok": true,
+      "detail": "canary=True"
+    },
+    {
+      "case": "[slow n=128] grid 4 and tail policy match the LaunchSpec",
+      "ok": true,
+      "detail": "grid=4 policy=multiple_of_block"
+    },
+    {
+      "case": "[slow n=129] device == torch == host PATH_SLOW, bit for bit",
+      "ok": true,
+      "detail": "max|d|=0.000e+00"
+    },
+    {
+      "case": "[slow n=129] compiled path == executed path == slow",
+      "ok": true,
+      "detail": "slow/slow/device"
+    },
+    {
+      "case": "[slow n=129] one RPC, mode 256 compiled and executed, source from Helion codegen",
+      "ok": true,
+      "detail": "rpc=1 mode=256/256"
+    },
+    {
+      "case": "[slow n=129] inputs unchanged, output canary intact",
+      "ok": true,
+      "detail": "canary=True"
+    },
+    {
+      "case": "[slow n=129] grid 5 and tail policy match the LaunchSpec",
+      "ok": true,
+      "detail": "grid=5 policy=exact_numel"
+    },
+    {
+      "case": "[fast_fake n=31] device == torch == host PATH_SLOW, bit for bit",
+      "ok": true,
+      "detail": "max|d|=0.000e+00"
+    },
+    {
+      "case": "[fast_fake n=31] compiled path == executed path == fast_fake",
+      "ok": true,
+      "detail": "fast_fake/fast_fake/device"
+    },
+    {
+      "case": "[fast_fake n=31] one RPC, mode 256 compiled and executed, source from Helion codegen",
+      "ok": true,
+      "detail": "rpc=1 mode=256/256"
+    },
+    {
+      "case": "[fast_fake n=31] inputs unchanged, output canary intact",
+      "ok": true,
+      "detail": "canary=True"
+    },
+    {
+      "case": "[fast_fake n=31] grid 1 and tail policy match the LaunchSpec",
+      "ok": true,
+      "detail": "grid=1 policy=exact_numel"
+    },
+    {
+      "case": "[fast_fake n=32] device == torch == host PATH_SLOW, bit for bit",
+      "ok": true,
+      "detail": "max|d|=0.000e+00"
+    },
+    {
+      "case": "[fast_fake n=32] compiled path == executed path == fast_fake",
+      "ok": true,
+      "detail": "fast_fake/fast_fake/device"
+    },
+    {
+      "case": "[fast_fake n=32] one RPC, mode 256 compiled and executed, source from Helion codegen",
+      "ok": true,
+      "detail": "rpc=1 mode=256/256"
+    },
+    {
+      "case": "[fast_fake n=32] inputs unchanged, output canary intact",
+      "ok": true,
+      "detail": "canary=True"
+    },
+    {
+      "case": "[fast_fake n=32] grid 1 and tail policy match the LaunchSpec",
+      "ok": true,
+      "detail": "grid=1 policy=multiple_of_block"
+    },
+    {
+      "case": "[fast_fake n=33] device == torch == host PATH_SLOW, bit for bit",
+      "ok": true,
+      "detail": "max|d|=0.000e+00"
+    },
+    {
+      "case": "[fast_fake n=33] compiled path == executed path == fast_fake",
+      "ok": true,
+      "detail": "fast_fake/fast_fake/device"
+    },
+    {
+      "case": "[fast_fake n=33] one RPC, mode 256 compiled and executed, source from Helion codegen",
+      "ok": true,
+      "detail": "rpc=1 mode=256/256"
+    },
+    {
+      "case": "[fast_fake n=33] inputs unchanged, output canary intact",
+      "ok": true,
+      "detail": "canary=True"
+    },
+    {
+      "case": "[fast_fake n=33] grid 2 and tail policy match the LaunchSpec",
+      "ok": true,
+      "detail": "grid=2 policy=exact_numel"
+    },
+    {
+      "case": "[fast_fake n=127] device == torch == host PATH_SLOW, bit for bit",
+      "ok": true,
+      "detail": "max|d|=0.000e+00"
+    },
+    {
+      "case": "[fast_fake n=127] compiled path == executed path == fast_fake",
+      "ok": true,
+      "detail": "fast_fake/fast_fake/device"
+    },
+    {
+      "case": "[fast_fake n=127] one RPC, mode 256 compiled and executed, source from Helion codegen",
+      "ok": true,
+      "detail": "rpc=1 mode=256/256"
+    },
+    {
+      "case": "[fast_fake n=127] inputs unchanged, output canary intact",
+      "ok": true,
+      "detail": "canary=True"
+    },
+    {
+      "case": "[fast_fake n=127] grid 4 and tail policy match the LaunchSpec",
+      "ok": true,
+      "detail": "grid=4 policy=exact_numel"
+    },
+    {
+      "case": "[fast_fake n=128] device == torch == host PATH_SLOW, bit for bit",
+      "ok": true,
+      "detail": "max|d|=0.000e+00"
+    },
+    {
+      "case": "[fast_fake n=128] compiled path == executed path == fast_fake",
+      "ok": true,
+      "detail": "fast_fake/fast_fake/device"
+    },
+    {
+      "case": "[fast_fake n=128] one RPC, mode 256 compiled and executed, source from Helion codegen",
+      "ok": true,
+      "detail": "rpc=1 mode=256/256"
+    },
+    {
+      "case": "[fast_fake n=128] inputs unchanged, output canary intact",
+      "ok": true,
+      "detail": "canary=True"
+    },
+    {
+      "case": "[fast_fake n=128] grid 4 and tail policy match the LaunchSpec",
+      "ok": true,
+      "detail": "grid=4 policy=multiple_of_block"
+    },
+    {
+      "case": "[fast_fake n=129] device == torch == host PATH_SLOW, bit for bit",
+      "ok": true,
+      "detail": "max|d|=0.000e+00"
+    },
+    {
+      "case": "[fast_fake n=129] compiled path == executed path == fast_fake",
+      "ok": true,
+      "detail": "fast_fake/fast_fake/device"
+    },
+    {
+      "case": "[fast_fake n=129] one RPC, mode 256 compiled and executed, source from Helion codegen",
+      "ok": true,
+      "detail": "rpc=1 mode=256/256"
+    },
+    {
+      "case": "[fast_fake n=129] inputs unchanged, output canary intact",
+      "ok": true,
+      "detail": "canary=True"
+    },
+    {
+      "case": "[fast_fake n=129] grid 5 and tail policy match the LaunchSpec",
+      "ok": true,
+      "detail": "grid=5 policy=exact_numel"
+    },
+    {
+      "case": "[n=31] identical generated text, DIFFERENT build and LaunchSpec",
+      "ok": true,
+      "detail": "src bd2a0dd3 builds 8f56cf1d/497d73e0"
+    },
+    {
+      "case": "[n=32] identical generated text, DIFFERENT build and LaunchSpec",
+      "ok": true,
+      "detail": "src f9ca2cfd builds 783d4588/f9423467"
+    },
+    {
+      "case": "[n=33] identical generated text, DIFFERENT build and LaunchSpec",
+      "ok": true,
+      "detail": "src 1c1f184d builds e36a9ed9/8251ee26"
+    },
+    {
+      "case": "[n=127] identical generated text, DIFFERENT build and LaunchSpec",
+      "ok": true,
+      "detail": "src 114ab15e builds 1bd3538f/c40c1515"
+    },
+    {
+      "case": "[n=128] identical generated text, DIFFERENT build and LaunchSpec",
+      "ok": true,
+      "detail": "src f9ca2cfd builds 783d4588/f9423467"
+    },
+    {
+      "case": "[n=129] identical generated text, DIFFERENT build and LaunchSpec",
+      "ok": true,
+      "detail": "src d06e160a builds b5f0526b/769f1395"
+    },
+    {
+      "case": "[slow] 32 and 128 still share one artifact, 128 hit the cache",
+      "ok": true,
+      "detail": "783d4588fd9b7f0e / hit"
+    },
+    {
+      "case": "[slow] each tail size produced its own artifact",
+      "ok": true,
+      "detail": "{31: '8f56cf1de0abd6af', 33: 'e36a9ed92c0841ed', 127: '1bd3538f496eaa33', 129: 'b5f0526b753e9ee3'}"
+    },
+    {
+      "case": "[fast_fake] 32 and 128 still share one artifact, 128 hit the cache",
+      "ok": true,
+      "detail": "f94234679c2bc3c5 / hit"
+    },
+    {
+      "case": "[fast_fake] each tail size produced its own artifact",
+      "ok": true,
+      "detail": "{31: '497d73e0e63e5361', 33: '8251ee266d0e5d0a', 127: 'c40c15150b69952c', 129: '769f139517140432'}"
+    },
+    {
+      "case": "the fast_fake artifact is a Qualcomm DSP6 ELF",
+      "ok": true,
+      "detail": "QUALCOMM DSP6 Processor"
+    },
+    {
+      "case": "fast_fake's object contains NO HVX vector or qf32 instruction",
+      "ok": true,
+      "detail": "{'lines': 14, 'vmem': 0, 'qf32': 0, 'vadd': 0, 'sfadd': 1, 'call': 0}"
+    },
+    {
+      "case": "_helion_gap_b1_add carries the computation itself -- it does not call out to a slow symbol",
+      "ok": true,
+      "detail": "call=0 sfadd=1"
+    },
+    {
+      "case": "102 rotations over 5 sessions, request ids strictly increasing WITHIN each session",
+      "ok": true,
+      "detail": "102 calls, bad={}"
+    },
+    {
+      "case": "fd count did not grow across the rotations",
+      "ok": true,
+      "detail": "[15]"
+    },
+    {
+      "case": "the rotations reused builds and sessions, opening neither",
+      "ok": true,
+      "detail": "{'builds': 10, 'build_cache_hits': 104, 'sessions_opened': 10, 'session_reuses': 104, 'invocations': 114}"
+    },
+    {
+      "case": "rpcmem allocations balance their frees",
+      "ok": true,
+      "detail": "{'ff_31': (4, 4), 'ff_32': (4, 4), 'ff_33': (4, 4), 'ff_127': (4, 4), 'ff_128': (8, 8), 'ff_129': (4, 4)}"
+    },
+    {
+      "case": "a call into a killed session fails LOUD, with no host result",
+      "ok": true,
+      "detail": "raised SessionInvalidatedError"
+    },
+    {
+      "case": "the dead session is marked INVALIDATED, not quietly reopened under the same identity",
+      "ok": true,
+      "detail": "invalidated"
+    },
+    {
+      "case": "the host path is unaffected by the dead device session",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "the NEXT independent device call opens a NEW session and is bit-identical again",
+      "ok": true,
+      "detail": "se2a08bfe8338 -> s576c2bcdc937 rid=1"
+    },
+    {
+      "case": "negative control: a fast_fake build handed the wrong tail size",
+      "ok": true,
+      "detail": "got DeviceJitError"
+    },
+    {
+      "case": "negative control: a full-tile fast_fake build handed a non-multiple",
+      "ok": true,
+      "detail": "got DeviceJitError"
+    },
+    {
+      "case": "negative control: PATH_FAST is refused on the device in B2",
+      "ok": true,
+      "detail": "got BackendUnsupported"
+    },
+    {
+      "case": "negative control: a refused device path does NOT silently return a host result",
+      "ok": true,
+      "detail": "got BackendUnsupported"
+    },
+    {
+      "case": "negative control: the same text run as slow reports slow, and lands on the slow build",
+      "ok": true,
+      "detail": "slow 783d4588"
+    },
+    {
+      "case": "negative control: a one-bit tamper of the expected output is caught",
+      "ok": true,
+      "detail": "one ULP is visible"
+    },
+    {
+      "case": "negative control: changing one input bit changes the output",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "negative control: a concurrent host context is not rerouted by a device scope",
+      "ok": true,
+      "detail": "[]"
+    }
+  ],
+  "sizes": {
+    "31": {
+      "slow": {
+        "evidence": {
+          "source_origin": "helion_codegen",
+          "execution": "device",
+          "path": "slow",
+          "mode": 256,
+          "executed_mode": 256,
+          "symbol": "_helion_gap_b1_add",
+          "generated_source_sha256": "bd2a0dd30c3982a586da2c87b0bc9e7a0cb5965ab76595c31a69d7fc2e864a0b",
+          "adapter_sha256": "c24b911c3d3f4b0b81de1c78017198ccb0d71f802c6faf82700d3e62773781c5",
+          "launch_spec_sha256": "93608f5d991793736ba36f79cea8b1fdf57ffd189992348be85b6c68174b1e33",
+          "launch_spec": {
+            "abi_mapping": [
+              [
+                "in0",
+                "x"
+              ],
+              [
+                "in1",
+                "y"
+              ],
+              [
+                "in2",
+                "<must be empty>"
+              ],
+              [
+                "out0",
+                "out"
+              ]
+            ],
+            "block_size": 32,
+            "dtype": "float32",
+            "elem_bytes": 4,
+            "exact_numel": 31,
+            "grid_rank": 1,
+            "input_count": 2,
+            "lowering_path": "slow",
+            "pid_param": "pid",
+            "rank": 1,
+            "shape_policy": "exact_numel",
+            "source_language": "c++",
+            "symbol": "_helion_gap_b1_add",
+            "tensor_arity": 3
+          },
+          "build_id": "8f56cf1de0abd6af",
+          "build_cache_id": "c9a8933e1788f43b372405fbb902c0bd",
+          "build_cache": "miss",
+          "session_cache": "miss",
+          "session_id": "s68defcc59a55",
+          "request_id": 1,
+          "rpc_count": 1,
+          "rpc_rc": 0,
+          "grid": 1,
+          "numel": 31,
+          "invoke_us": 419.0,
+          "canary_ok": true,
+          "fd_count": 15,
+          "rpcmem_alloc": 4,
+          "rpcmem_free": 4,
+          "host_grid": 1
+        },
+        "wall_us": 1618877.0451117307,
+        "input_x_sha256": "92794a097113a0106f01d5eae3ba40fee50a291fd0979d92ad92c77ad723943a",
+        "input_y_sha256": "fbdedff60fbbc0ba840c4da545838290a331a6b8fd14779f83b240a85bf4ae49"
+      },
+      "fast_fake": {
+        "evidence": {
+          "source_origin": "helion_codegen",
+          "execution": "device",
+          "path": "fast_fake",
+          "mode": 256,
+          "executed_mode": 256,
+          "symbol": "_helion_gap_b1_add",
+          "generated_source_sha256": "bd2a0dd30c3982a586da2c87b0bc9e7a0cb5965ab76595c31a69d7fc2e864a0b",
+          "adapter_sha256": "c24b911c3d3f4b0b81de1c78017198ccb0d71f802c6faf82700d3e62773781c5",
+          "launch_spec_sha256": "4800522b9fa964dd344724d85326d83d6dc14a99b60e16ff909778cd71957bfe",
+          "launch_spec": {
+            "abi_mapping": [
+              [
+                "in0",
+                "x"
+              ],
+              [
+                "in1",
+                "y"
+              ],
+              [
+                "in2",
+                "<must be empty>"
+              ],
+              [
+                "out0",
+                "out"
+              ]
+            ],
+            "block_size": 32,
+            "dtype": "float32",
+            "elem_bytes": 4,
+            "exact_numel": 31,
+            "grid_rank": 1,
+            "input_count": 2,
+            "lowering_path": "fast_fake",
+            "pid_param": "pid",
+            "rank": 1,
+            "shape_policy": "exact_numel",
+            "source_language": "c++",
+            "symbol": "_helion_gap_b1_add",
+            "tensor_arity": 3
+          },
+          "build_id": "497d73e0e63e5361",
+          "build_cache_id": "48d2d93cd52e646e602b531142cb5c53",
+          "build_cache": "miss",
+          "session_cache": "miss",
+          "session_id": "s2e5261b017b3",
+          "request_id": 1,
+          "rpc_count": 1,
+          "rpc_rc": 0,
+          "grid": 1,
+          "numel": 31,
+          "invoke_us": 374.0,
+          "canary_ok": true,
+          "fd_count": 15,
+          "rpcmem_alloc": 4,
+          "rpcmem_free": 4,
+          "host_grid": 1
+        },
+        "wall_us": 518787.88019530475,
+        "input_x_sha256": "92794a097113a0106f01d5eae3ba40fee50a291fd0979d92ad92c77ad723943a",
+        "input_y_sha256": "fbdedff60fbbc0ba840c4da545838290a331a6b8fd14779f83b240a85bf4ae49"
+      }
+    },
+    "32": {
+      "slow": {
+        "evidence": {
+          "source_origin": "helion_codegen",
+          "execution": "device",
+          "path": "slow",
+          "mode": 256,
+          "executed_mode": 256,
+          "symbol": "_helion_gap_b1_add",
+          "generated_source_sha256": "f9ca2cfda44f3d2dcbe5c5c23184392447dd4c403c9ae0cfcbbb74b57d927df3",
+          "adapter_sha256": "c02c37ac86b236528f33f7368ee2cec1f43fd91657c65bc1725f6e02b3bfc14c",
+          "launch_spec_sha256": "cf934157115696f46789af494b648bd337b58a118174c60c3ceb523008d39c97",
+          "launch_spec": {
+            "abi_mapping": [
+              [
+                "in0",
+                "x"
+              ],
+              [
+                "in1",
+                "y"
+              ],
+              [
+                "in2",
+                "<must be empty>"
+              ],
+              [
+                "out0",
+                "out"
+              ]
+            ],
+            "block_size": 32,
+            "dtype": "float32",
+            "elem_bytes": 4,
+            "exact_numel": null,
+            "grid_rank": 1,
+            "input_count": 2,
+            "lowering_path": "slow",
+            "pid_param": "pid",
+            "rank": 1,
+            "shape_policy": "multiple_of_block",
+            "source_language": "c++",
+            "symbol": "_helion_gap_b1_add",
+            "tensor_arity": 3
+          },
+          "build_id": "783d4588fd9b7f0e",
+          "build_cache_id": "78cbfdb01934a303dcdf6c478e9a95e2",
+          "build_cache": "miss",
+          "session_cache": "miss",
+          "session_id": "sc2ab2a7d1b8c",
+          "request_id": 1,
+          "rpc_count": 1,
+          "rpc_rc": 0,
+          "grid": 1,
+          "numel": 32,
+          "invoke_us": 335.0,
+          "canary_ok": true,
+          "fd_count": 15,
+          "rpcmem_alloc": 4,
+          "rpcmem_free": 4,
+          "host_grid": 1
+        },
+        "wall_us": 661713.3000399917,
+        "input_x_sha256": "a3467c30b8cf28b4412c89f838aacbedfeae413911e113e24c4d8a83d1375627",
+        "input_y_sha256": "06783f746675a8422e0a5b4bbcd16a8d8acbf59ad3084c430723cd45d13de476"
+      },
+      "fast_fake": {
+        "evidence": {
+          "source_origin": "helion_codegen",
+          "execution": "device",
+          "path": "fast_fake",
+          "mode": 256,
+          "executed_mode": 256,
+          "symbol": "_helion_gap_b1_add",
+          "generated_source_sha256": "f9ca2cfda44f3d2dcbe5c5c23184392447dd4c403c9ae0cfcbbb74b57d927df3",
+          "adapter_sha256": "c02c37ac86b236528f33f7368ee2cec1f43fd91657c65bc1725f6e02b3bfc14c",
+          "launch_spec_sha256": "7ba04df2ff5ec2c8c972a87a0a2d6dae24817eb1ed4eddcf61fbe1cd0ee15f71",
+          "launch_spec": {
+            "abi_mapping": [
+              [
+                "in0",
+                "x"
+              ],
+              [
+                "in1",
+                "y"
+              ],
+              [
+                "in2",
+                "<must be empty>"
+              ],
+              [
+                "out0",
+                "out"
+              ]
+            ],
+            "block_size": 32,
+            "dtype": "float32",
+            "elem_bytes": 4,
+            "exact_numel": null,
+            "grid_rank": 1,
+            "input_count": 2,
+            "lowering_path": "fast_fake",
+            "pid_param": "pid",
+            "rank": 1,
+            "shape_policy": "multiple_of_block",
+            "source_language": "c++",
+            "symbol": "_helion_gap_b1_add",
+            "tensor_arity": 3
+          },
+          "build_id": "f94234679c2bc3c5",
+          "build_cache_id": "ea19697b79f80539d23b2e3a6bea9f0e",
+          "build_cache": "miss",
+          "session_cache": "miss",
+          "session_id": "scf2ec54269e6",
+          "request_id": 1,
+          "rpc_count": 1,
+          "rpc_rc": 0,
+          "grid": 1,
+          "numel": 32,
+          "invoke_us": 399.0,
+          "canary_ok": true,
+          "fd_count": 15,
+          "rpcmem_alloc": 4,
+          "rpcmem_free": 4,
+          "host_grid": 1
+        },
+        "wall_us": 618100.5157995969,
+        "input_x_sha256": "a3467c30b8cf28b4412c89f838aacbedfeae413911e113e24c4d8a83d1375627",
+        "input_y_sha256": "06783f746675a8422e0a5b4bbcd16a8d8acbf59ad3084c430723cd45d13de476"
+      }
+    },
+    "33": {
+      "slow": {
+        "evidence": {
+          "source_origin": "helion_codegen",
+          "execution": "device",
+          "path": "slow",
+          "mode": 256,
+          "executed_mode": 256,
+          "symbol": "_helion_gap_b1_add",
+          "generated_source_sha256": "1c1f184d5ac4ca21d1e11a12d585b2d3ddf4a71ca66a0b256ec783a6462072db",
+          "adapter_sha256": "3513b2f18c750e58db695577a20ccff31f52f85694ce9bd0dd2e34c7870a7681",
+          "launch_spec_sha256": "0079cedcde86d0e6926a456cb6b162949cc3d6982489043c89867571f43a6181",
+          "launch_spec": {
+            "abi_mapping": [
+              [
+                "in0",
+                "x"
+              ],
+              [
+                "in1",
+                "y"
+              ],
+              [
+                "in2",
+                "<must be empty>"
+              ],
+              [
+                "out0",
+                "out"
+              ]
+            ],
+            "block_size": 32,
+            "dtype": "float32",
+            "elem_bytes": 4,
+            "exact_numel": 33,
+            "grid_rank": 1,
+            "input_count": 2,
+            "lowering_path": "slow",
+            "pid_param": "pid",
+            "rank": 1,
+            "shape_policy": "exact_numel",
+            "source_language": "c++",
+            "symbol": "_helion_gap_b1_add",
+            "tensor_arity": 3
+          },
+          "build_id": "e36a9ed92c0841ed",
+          "build_cache_id": "16b4e3e9a2fd99f811ec5c080b7c4a85",
+          "build_cache": "miss",
+          "session_cache": "miss",
+          "session_id": "s6adf66ab0a6a",
+          "request_id": 1,
+          "rpc_count": 1,
+          "rpc_rc": 0,
+          "grid": 2,
+          "numel": 33,
+          "invoke_us": 333.0,
+          "canary_ok": true,
+          "fd_count": 15,
+          "rpcmem_alloc": 4,
+          "rpcmem_free": 4,
+          "host_grid": 2
+        },
+        "wall_us": 561428.3811300993,
+        "input_x_sha256": "24793b049f4362ae1dec1d67a3efa8bd4c487e8c508aa961b0ea5f0dd39b4dbb",
+        "input_y_sha256": "7eafb82bfdeb24c1ba5a174fe1acb858eea3828a413681ec0557407e5dceb823"
+      },
+      "fast_fake": {
+        "evidence": {
+          "source_origin": "helion_codegen",
+          "execution": "device",
+          "path": "fast_fake",
+          "mode": 256,
+          "executed_mode": 256,
+          "symbol": "_helion_gap_b1_add",
+          "generated_source_sha256": "1c1f184d5ac4ca21d1e11a12d585b2d3ddf4a71ca66a0b256ec783a6462072db",
+          "adapter_sha256": "3513b2f18c750e58db695577a20ccff31f52f85694ce9bd0dd2e34c7870a7681",
+          "launch_spec_sha256": "c68e959e9b2706b90c9e547bd5b3f94a6514118b21d0f0f6946fa406b36d2ee9",
+          "launch_spec": {
+            "abi_mapping": [
+              [
+                "in0",
+                "x"
+              ],
+              [
+                "in1",
+                "y"
+              ],
+              [
+                "in2",
+                "<must be empty>"
+              ],
+              [
+                "out0",
+                "out"
+              ]
+            ],
+            "block_size": 32,
+            "dtype": "float32",
+            "elem_bytes": 4,
+            "exact_numel": 33,
+            "grid_rank": 1,
+            "input_count": 2,
+            "lowering_path": "fast_fake",
+            "pid_param": "pid",
+            "rank": 1,
+            "shape_policy": "exact_numel",
+            "source_language": "c++",
+            "symbol": "_helion_gap_b1_add",
+            "tensor_arity": 3
+          },
+          "build_id": "8251ee266d0e5d0a",
+          "build_cache_id": "af67be5c2722440eedabe72c1502bc47",
+          "build_cache": "miss",
+          "session_cache": "miss",
+          "session_id": "se2a08bfe8338",
+          "request_id": 1,
+          "rpc_count": 1,
+          "rpc_rc": 0,
+          "grid": 2,
+          "numel": 33,
+          "invoke_us": 368.0,
+          "canary_ok": true,
+          "fd_count": 15,
+          "rpcmem_alloc": 4,
+          "rpcmem_free": 4,
+          "host_grid": 2
+        },
+        "wall_us": 575394.8620986193,
+        "input_x_sha256": "24793b049f4362ae1dec1d67a3efa8bd4c487e8c508aa961b0ea5f0dd39b4dbb",
+        "input_y_sha256": "7eafb82bfdeb24c1ba5a174fe1acb858eea3828a413681ec0557407e5dceb823"
+      }
+    },
+    "127": {
+      "slow": {
+        "evidence": {
+          "source_origin": "helion_codegen",
+          "execution": "device",
+          "path": "slow",
+          "mode": 256,
+          "executed_mode": 256,
+          "symbol": "_helion_gap_b1_add",
+          "generated_source_sha256": "114ab15e93bca7edb9451c7bca2d1695eebe6107ba19a4fee302edc14944da7e",
+          "adapter_sha256": "967d0075092712dd101e8c808c6201e5772d2cab1258af9d2ce948dbc481ff08",
+          "launch_spec_sha256": "61afb85ffaf446a9f39095d0818ae1634cbc07853be59a336f748d3b193495b4",
+          "launch_spec": {
+            "abi_mapping": [
+              [
+                "in0",
+                "x"
+              ],
+              [
+                "in1",
+                "y"
+              ],
+              [
+                "in2",
+                "<must be empty>"
+              ],
+              [
+                "out0",
+                "out"
+              ]
+            ],
+            "block_size": 32,
+            "dtype": "float32",
+            "elem_bytes": 4,
+            "exact_numel": 127,
+            "grid_rank": 1,
+            "input_count": 2,
+            "lowering_path": "slow",
+            "pid_param": "pid",
+            "rank": 1,
+            "shape_policy": "exact_numel",
+            "source_language": "c++",
+            "symbol": "_helion_gap_b1_add",
+            "tensor_arity": 3
+          },
+          "build_id": "1bd3538f496eaa33",
+          "build_cache_id": "d0570d3756005132bb1fc0854dd3dd64",
+          "build_cache": "miss",
+          "session_cache": "miss",
+          "session_id": "s37851d50f2f1",
+          "request_id": 1,
+          "rpc_count": 1,
+          "rpc_rc": 0,
+          "grid": 4,
+          "numel": 127,
+          "invoke_us": 350.0,
+          "canary_ok": true,
+          "fd_count": 15,
+          "rpcmem_alloc": 4,
+          "rpcmem_free": 4,
+          "host_grid": 4
+        },
+        "wall_us": 521561.77279539406,
+        "input_x_sha256": "db41a022cc894db84aab300fd7db5ef6d72249d577ed6e85b007ed1e5e00f969",
+        "input_y_sha256": "bb4de6742b5cee95b2cbf25770347ce8efec69e1cf8161ce135a77d957c81255"
+      },
+      "fast_fake": {
+        "evidence": {
+          "source_origin": "helion_codegen",
+          "execution": "device",
+          "path": "fast_fake",
+          "mode": 256,
+          "executed_mode": 256,
+          "symbol": "_helion_gap_b1_add",
+          "generated_source_sha256": "114ab15e93bca7edb9451c7bca2d1695eebe6107ba19a4fee302edc14944da7e",
+          "adapter_sha256": "967d0075092712dd101e8c808c6201e5772d2cab1258af9d2ce948dbc481ff08",
+          "launch_spec_sha256": "5265cd4a93064e98b924943efaf1ed1eb6de18f657bce6a57ed89655eece4472",
+          "launch_spec": {
+            "abi_mapping": [
+              [
+                "in0",
+                "x"
+              ],
+              [
+                "in1",
+                "y"
+              ],
+              [
+                "in2",
+                "<must be empty>"
+              ],
+              [
+                "out0",
+                "out"
+              ]
+            ],
+            "block_size": 32,
+            "dtype": "float32",
+            "elem_bytes": 4,
+            "exact_numel": 127,
+            "grid_rank": 1,
+            "input_count": 2,
+            "lowering_path": "fast_fake",
+            "pid_param": "pid",
+            "rank": 1,
+            "shape_policy": "exact_numel",
+            "source_language": "c++",
+            "symbol": "_helion_gap_b1_add",
+            "tensor_arity": 3
+          },
+          "build_id": "c40c15150b69952c",
+          "build_cache_id": "93ebdc072d08c4e0783f1a4cd8e117dc",
+          "build_cache": "miss",
+          "session_cache": "miss",
+          "session_id": "s3e8f007e2f40",
+          "request_id": 1,
+          "rpc_count": 1,
+          "rpc_rc": 0,
+          "grid": 4,
+          "numel": 127,
+          "invoke_us": 342.0,
+          "canary_ok": true,
+          "fd_count": 15,
+          "rpcmem_alloc": 4,
+          "rpcmem_free": 4,
+          "host_grid": 4
+        },
+        "wall_us": 569749.5371568948,
+        "input_x_sha256": "db41a022cc894db84aab300fd7db5ef6d72249d577ed6e85b007ed1e5e00f969",
+        "input_y_sha256": "bb4de6742b5cee95b2cbf25770347ce8efec69e1cf8161ce135a77d957c81255"
+      }
+    },
+    "128": {
+      "slow": {
+        "evidence": {
+          "source_origin": "helion_codegen",
+          "execution": "device",
+          "path": "slow",
+          "mode": 256,
+          "executed_mode": 256,
+          "symbol": "_helion_gap_b1_add",
+          "generated_source_sha256": "f9ca2cfda44f3d2dcbe5c5c23184392447dd4c403c9ae0cfcbbb74b57d927df3",
+          "adapter_sha256": "c02c37ac86b236528f33f7368ee2cec1f43fd91657c65bc1725f6e02b3bfc14c",
+          "launch_spec_sha256": "cf934157115696f46789af494b648bd337b58a118174c60c3ceb523008d39c97",
+          "launch_spec": {
+            "abi_mapping": [
+              [
+                "in0",
+                "x"
+              ],
+              [
+                "in1",
+                "y"
+              ],
+              [
+                "in2",
+                "<must be empty>"
+              ],
+              [
+                "out0",
+                "out"
+              ]
+            ],
+            "block_size": 32,
+            "dtype": "float32",
+            "elem_bytes": 4,
+            "exact_numel": null,
+            "grid_rank": 1,
+            "input_count": 2,
+            "lowering_path": "slow",
+            "pid_param": "pid",
+            "rank": 1,
+            "shape_policy": "multiple_of_block",
+            "source_language": "c++",
+            "symbol": "_helion_gap_b1_add",
+            "tensor_arity": 3
+          },
+          "build_id": "783d4588fd9b7f0e",
+          "build_cache_id": "78cbfdb01934a303dcdf6c478e9a95e2",
+          "build_cache": "hit",
+          "session_cache": "hit",
+          "session_id": "sc2ab2a7d1b8c",
+          "request_id": 2,
+          "rpc_count": 1,
+          "rpc_rc": 0,
+          "grid": 4,
+          "numel": 128,
+          "invoke_us": 476.0,
+          "canary_ok": true,
+          "fd_count": 15,
+          "rpcmem_alloc": 8,
+          "rpcmem_free": 8,
+          "host_grid": 4
+        },
+        "wall_us": 35849.30417127907,
+        "input_x_sha256": "94c16892c6ce202795baaab2c5f94d20d8453b9a01d8dc702a10beb6cdb529c2",
+        "input_y_sha256": "5578d1e2ebd887db634445c64de0e7a6025a36f910f07b423c6f387748e69590"
+      },
+      "fast_fake": {
+        "evidence": {
+          "source_origin": "helion_codegen",
+          "execution": "device",
+          "path": "fast_fake",
+          "mode": 256,
+          "executed_mode": 256,
+          "symbol": "_helion_gap_b1_add",
+          "generated_source_sha256": "f9ca2cfda44f3d2dcbe5c5c23184392447dd4c403c9ae0cfcbbb74b57d927df3",
+          "adapter_sha256": "c02c37ac86b236528f33f7368ee2cec1f43fd91657c65bc1725f6e02b3bfc14c",
+          "launch_spec_sha256": "7ba04df2ff5ec2c8c972a87a0a2d6dae24817eb1ed4eddcf61fbe1cd0ee15f71",
+          "launch_spec": {
+            "abi_mapping": [
+              [
+                "in0",
+                "x"
+              ],
+              [
+                "in1",
+                "y"
+              ],
+              [
+                "in2",
+                "<must be empty>"
+              ],
+              [
+                "out0",
+                "out"
+              ]
+            ],
+            "block_size": 32,
+            "dtype": "float32",
+            "elem_bytes": 4,
+            "exact_numel": null,
+            "grid_rank": 1,
+            "input_count": 2,
+            "lowering_path": "fast_fake",
+            "pid_param": "pid",
+            "rank": 1,
+            "shape_policy": "multiple_of_block",
+            "source_language": "c++",
+            "symbol": "_helion_gap_b1_add",
+            "tensor_arity": 3
+          },
+          "build_id": "f94234679c2bc3c5",
+          "build_cache_id": "ea19697b79f80539d23b2e3a6bea9f0e",
+          "build_cache": "hit",
+          "session_cache": "hit",
+          "session_id": "scf2ec54269e6",
+          "request_id": 2,
+          "rpc_count": 1,
+          "rpc_rc": 0,
+          "grid": 4,
+          "numel": 128,
+          "invoke_us": 504.0,
+          "canary_ok": true,
+          "fd_count": 15,
+          "rpcmem_alloc": 8,
+          "rpcmem_free": 8,
+          "host_grid": 4
+        },
+        "wall_us": 84959.811065346,
+        "input_x_sha256": "94c16892c6ce202795baaab2c5f94d20d8453b9a01d8dc702a10beb6cdb529c2",
+        "input_y_sha256": "5578d1e2ebd887db634445c64de0e7a6025a36f910f07b423c6f387748e69590"
+      }
+    },
+    "129": {
+      "slow": {
+        "evidence": {
+          "source_origin": "helion_codegen",
+          "execution": "device",
+          "path": "slow",
+          "mode": 256,
+          "executed_mode": 256,
+          "symbol": "_helion_gap_b1_add",
+          "generated_source_sha256": "d06e160ab6e3c1a185154b6e8e0c2164486954e2883f5c59aad64345c291865b",
+          "adapter_sha256": "5aed2f3b92a1b677d74d39f6e157305f6f1810e910deed3da7f23f147918280b",
+          "launch_spec_sha256": "380c54cdaf6689e42d1f63b87df0aa20b3dc616cb20b526f5ed91cda0c70644d",
+          "launch_spec": {
+            "abi_mapping": [
+              [
+                "in0",
+                "x"
+              ],
+              [
+                "in1",
+                "y"
+              ],
+              [
+                "in2",
+                "<must be empty>"
+              ],
+              [
+                "out0",
+                "out"
+              ]
+            ],
+            "block_size": 32,
+            "dtype": "float32",
+            "elem_bytes": 4,
+            "exact_numel": 129,
+            "grid_rank": 1,
+            "input_count": 2,
+            "lowering_path": "slow",
+            "pid_param": "pid",
+            "rank": 1,
+            "shape_policy": "exact_numel",
+            "source_language": "c++",
+            "symbol": "_helion_gap_b1_add",
+            "tensor_arity": 3
+          },
+          "build_id": "b5f0526b753e9ee3",
+          "build_cache_id": "f45fb17079e981be2e1daf4768712058",
+          "build_cache": "miss",
+          "session_cache": "miss",
+          "session_id": "s354947a80eb7",
+          "request_id": 1,
+          "rpc_count": 1,
+          "rpc_rc": 0,
+          "grid": 5,
+          "numel": 129,
+          "invoke_us": 338.0,
+          "canary_ok": true,
+          "fd_count": 15,
+          "rpcmem_alloc": 4,
+          "rpcmem_free": 4,
+          "host_grid": 5
+        },
+        "wall_us": 565071.5199299157,
+        "input_x_sha256": "07c167a6e3cd2d53575a1739c9e9e5b9b817c92b663afe5edacc02dd58e2132f",
+        "input_y_sha256": "d550d8b303a3bf4192531deb046fabdb027a8039303cd16c56edeeee5d462ff2"
+      },
+      "fast_fake": {
+        "evidence": {
+          "source_origin": "helion_codegen",
+          "execution": "device",
+          "path": "fast_fake",
+          "mode": 256,
+          "executed_mode": 256,
+          "symbol": "_helion_gap_b1_add",
+          "generated_source_sha256": "d06e160ab6e3c1a185154b6e8e0c2164486954e2883f5c59aad64345c291865b",
+          "adapter_sha256": "5aed2f3b92a1b677d74d39f6e157305f6f1810e910deed3da7f23f147918280b",
+          "launch_spec_sha256": "4a33cd874c217aec6386f2d5a0466cb1260777b751bccc6f4341e1f2190cca72",
+          "launch_spec": {
+            "abi_mapping": [
+              [
+                "in0",
+                "x"
+              ],
+              [
+                "in1",
+                "y"
+              ],
+              [
+                "in2",
+                "<must be empty>"
+              ],
+              [
+                "out0",
+                "out"
+              ]
+            ],
+            "block_size": 32,
+            "dtype": "float32",
+            "elem_bytes": 4,
+            "exact_numel": 129,
+            "grid_rank": 1,
+            "input_count": 2,
+            "lowering_path": "fast_fake",
+            "pid_param": "pid",
+            "rank": 1,
+            "shape_policy": "exact_numel",
+            "source_language": "c++",
+            "symbol": "_helion_gap_b1_add",
+            "tensor_arity": 3
+          },
+          "build_id": "769f139517140432",
+          "build_cache_id": "74bb163a52dd42d23e35123e875ee50a",
+          "build_cache": "miss",
+          "session_cache": "miss",
+          "session_id": "s613a430b2c3a",
+          "request_id": 1,
+          "rpc_count": 1,
+          "rpc_rc": 0,
+          "grid": 5,
+          "numel": 129,
+          "invoke_us": 374.0,
+          "canary_ok": true,
+          "fd_count": 15,
+          "rpcmem_alloc": 4,
+          "rpcmem_free": 4,
+          "host_grid": 5
+        },
+        "wall_us": 535351.4500893652,
+        "input_x_sha256": "07c167a6e3cd2d53575a1739c9e9e5b9b817c92b663afe5edacc02dd58e2132f",
+        "input_y_sha256": "d550d8b303a3bf4192531deb046fabdb027a8039303cd16c56edeeee5d462ff2"
+      }
+    }
+  },
+  "negative_controls": [
+    {
+      "case": "a fast_fake build handed the wrong tail size",
+      "expected": "DeviceJitError",
+      "got": "DeviceJitError"
+    },
+    {
+      "case": "a full-tile fast_fake build handed a non-multiple",
+      "expected": "DeviceJitError",
+      "got": "DeviceJitError"
+    },
+    {
+      "case": "PATH_FAST is refused on the device in B2",
+      "expected": "BackendUnsupported",
+      "got": "BackendUnsupported"
+    },
+    {
+      "case": "a refused device path does NOT silently return a host result",
+      "expected": "BackendUnsupported",
+      "got": "BackendUnsupported"
+    },
+    {
+      "case": "the same source run as slow reports slow, not fast_fake",
+      "expected": "path=slow, the slow build id",
+      "got": "path=slow build=783d4588fd9b7f0e"
+    }
+  ],
+  "perf_us": {
+    "wall_by_path_and_size": {
+      "slow_31": 1618877.0451117307,
+      "slow_32": 661713.3000399917,
+      "slow_33": 561428.3811300993,
+      "slow_127": 521561.77279539406,
+      "slow_128": 35849.30417127907,
+      "slow_129": 565071.5199299157,
+      "fast_fake_31": 518787.88019530475,
+      "fast_fake_32": 618100.5157995969,
+      "fast_fake_33": 575394.8620986193,
+      "fast_fake_127": 569749.5371568948,
+      "fast_fake_128": 84959.811065346,
+      "fast_fake_129": 535351.4500893652
+    },
+    "invoke_by_path_and_size": {
+      "slow_31": 419.0,
+      "slow_32": 335.0,
+      "slow_33": 333.0,
+      "slow_127": 350.0,
+      "slow_128": 476.0,
+      "slow_129": 338.0,
+      "fast_fake_31": 374.0,
+      "fast_fake_32": 399.0,
+      "fast_fake_33": 368.0,
+      "fast_fake_127": 342.0,
+      "fast_fake_128": 504.0,
+      "fast_fake_129": 374.0
+    },
+    "compile_s": {
+      "slow_31": 0.26360177993774414,
+      "slow_32": 0.2657201290130615,
+      "slow_33": 0.2797713279724121,
+      "slow_127": 0.2651803493499756,
+      "slow_128": 0.2657201290130615,
+      "slow_129": 0.26737165451049805,
+      "fast_fake_31": 0.2645573616027832,
+      "fast_fake_32": 0.26379966735839844,
+      "fast_fake_33": 0.26195216178894043,
+      "fast_fake_127": 0.26450037956237793,
+      "fast_fake_128": 0.26379966735839844,
+      "fast_fake_129": 0.26458168029785156
+    },
+    "host_slow_129": 141.4900179952383,
+    "note": "no speed gate in B2.1. fast_fake has a SCALAR body, so these numbers say nothing whatever about HVX performance and must not be quoted as if they did."
+  },
+  "head": "a620218bd656850e1ce54cdc9e95ef872894ba31",
+  "build_ids": {
+    "slow_31": "8f56cf1de0abd6af",
+    "slow_32": "783d4588fd9b7f0e",
+    "slow_33": "e36a9ed92c0841ed",
+    "slow_127": "1bd3538f496eaa33",
+    "slow_128": "783d4588fd9b7f0e",
+    "slow_129": "b5f0526b753e9ee3",
+    "fast_fake_31": "497d73e0e63e5361",
+    "fast_fake_32": "f94234679c2bc3c5",
+    "fast_fake_33": "8251ee266d0e5d0a",
+    "fast_fake_127": "c40c15150b69952c",
+    "fast_fake_128": "f94234679c2bc3c5",
+    "fast_fake_129": "769f139517140432"
+  },
+  "fast_fake_artifact": {
+    "build_id": "f94234679c2bc3c5",
+    "elf": "QUALCOMM DSP6 Processor",
+    "so_sha256": "be17c42b4afbad1d59a831b990a3862e58ccf159745b28f9901cb12c9f2c6a25",
+    "cpp_compiler": "/home/kevin/hexagon/HEXAGON_SDK/Hexagon_SDK/6.5.0.0/tools/HEXAGON_Tools/19.0.07/Tools/bin/hexagon-clang++",
+    "link_driver": "/home/kevin/hexagon/HEXAGON_SDK/Hexagon_SDK/6.5.0.0/tools/HEXAGON_Tools/19.0.07/Tools/bin/hexagon-clang"
+  },
+  "fast_fake_disassembly": "     ac0:\t00 42 01 69\t69014200 { \tloop0(0xae0,#0x20)\n     ac4:\t05 c0 83 91\t9183c005   \tr5 = memw(r3+#0x0) } \n     ac8:\te3 40 05 c4\tc40540e3 { \tr3 = addasl(r0,r5,#0x7)\n     acc:\te4 c1 05 c4\tc405c1e4   \tr4 = addasl(r1,r5,#0x7) } \n     ad0:\te2 42 05 c4\tc40542e2 { \tr2 = addasl(r2,r5,#0x7)\n     ad4:\t00 40 00 7f\t7f004000   \tnop\n     ad8:\t00 40 00 7f\t7f004000   \tnop\n     adc:\t00 c0 00 7f\t7f00c000   \tnop } \n     ae0:\t25 40 83 9b\t9b834025 { \tr5 = memw(r3++#0x4)\n     ae4:\t26 c0 84 9b\t9b84c026   \tr6 = memw(r4++#0x4) } \n     ae8:\t05 86 05 eb\teb058605 { \tr5 = sfadd(r5,r6)\n     aec:\t08 d2 a2 ab\taba2d208   \tmemw(r2++#0x4) = r5.new }  :endloop0\n     af0:\t00 c0 9f 52\t529fc000 { \tjumpr r31 } \n\t\t...\n",
+  "fast_fake_mnemonics": {
+    "lines": 14,
+    "vmem": 0,
+    "qf32": 0,
+    "vadd": 0,
+    "sfadd": 1,
+    "call": 0
+  },
+  "lifecycle": {
+    "calls": 102,
+    "sessions": {
+      "s2e5261b017b3": 17,
+      "scf2ec54269e6": 34,
+      "se2a08bfe8338": 17,
+      "s3e8f007e2f40": 17,
+      "s613a430b2c3a": 17
+    },
+    "fd_counts": [
+      15
+    ],
+    "stats_before": {
+      "builds": 10,
+      "build_cache_hits": 2,
+      "sessions_opened": 10,
+      "session_reuses": 2,
+      "invocations": 12
+    },
+    "stats_after": {
+      "builds": 10,
+      "build_cache_hits": 104,
+      "sessions_opened": 10,
+      "session_reuses": 104,
+      "invocations": 114
+    }
+  },
+  "session_death": {
+    "killed_session": "se2a08bfe8338",
+    "raised": "SessionInvalidatedError",
+    "new_session": "s576c2bcdc937",
+    "new_request_id": 1
+  },
+  "all_green": true
+}
