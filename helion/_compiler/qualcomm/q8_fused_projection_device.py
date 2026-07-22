@@ -305,3 +305,10 @@ def build_descriptor(m: int, n: int, k: int, path: str = "slow") -> dict:
         "D": k // K_BLOCK,
         "path": path,
     }
+
+
+def body_offset_length(k: int, n: int) -> tuple[int, int]:
+    """Return (packed_off, packed_bytes) for the body section."""
+    geo = pf.blob_geometry(LAYOUT_ID, k, n)
+    return geo.packed_off, geo.packed_bytes
+

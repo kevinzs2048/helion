@@ -758,6 +758,216 @@ class HelionDeviceJitRunner:
         self.last_evidence = evidence
         return out, evidence
 
+    # -- Phase E: Q8 fused projection (mode 512, 1-RPC) ---------------------
+    def _q8_fused_build_key(self, kernel_src: str, adapter_src: str,
+                            spec, tc) -> JitBuildKey:
+        from . import q8_fused_projection_device as qfd
+        from .device import abi
+
+        dev = hx.device_dir()
+        deps = [dev / "helion_hexagon_abi.h", dev / "helion_pack_format.h",
+                dev / "helion_q8_partial.h", dev / "helion_f32_epilogue.h"]
+        deps_sha = _sha_text("|".join(
+            f"{p.name}:{hashlib.sha256(p.read_bytes()).hexdigest()}"
+            for p in deps))
+        tool_sha = _sha_text("|".join([
+            tc.version, tc.dsp_arch, spec.source_language,
+            str(hx.CODEGEN_FLAGS)]))
+        return JitBuildKey(
+            abi_version=abi.ABI_VERSION,
+            mode=qfd.MODE_Q8_FUSED_PROJECTION_SLOW, arch=tc.dsp_arch,
+            source_sha256=_sha_text(kernel_src),
+            adapter_sha256=_sha_text(adapter_src),
+            launch_spec_sha256=spec.build_sha256(),
+            toolchain_sha256=tool_sha, deps_sha256=deps_sha)
+
+    def build_q8_fused_projection(self, compute_source: str, m: int, n: int,
+                                  k: int, lowering_path: str = "slow"
+                                  ) -> _JitBuild:
+        """Cross-compile the Phase E fused projection kernel (corrected partial +
+        scalar epilogue in ONE kernel, NO [M,D,N] intermediate). Mode 512, new
+        artifact independent from Phase D partial/epilogue build IDs."""
+        import time
+
+        from . import q8_fused_projection_device as qfd
+        from . import q8_fused_projection_emit as qfe
+
+        tc = hx.CrossToolchain.from_env()
+        symbol = "_hexkl_q8_fused_projection_slow"
+        # compute_source is the already-emitted C++ code
+        spec = qfd.q8_fused_projection_spec(symbol, m, n, k, lowering_path)
+        kernel_src = qfd.kernel_cpp(compute_source)
+        adapter_src = qfd.adapter_cpp(spec)
+        key = self._q8_fused_build_key(kernel_src, adapter_src, spec, tc)
+        cid = key.cache_id
+        hit = self._builds.get(cid)
+        if hit is not None:
+            self.stats["build_cache_hits"] += 1
+            self.last["build"] = "hit"
+            return hit
+        self.last["build"] = "miss"
+        dev = hx.device_dir()
+        t0 = time.time()
+        res = hx.cross_compile_skel(
+            "", adapter_src, self.root / f"q8f_{cid[:12]}", toolchain=tc,
+            dependencies=[dev / "helion_hexagon_abi.h",
+                          dev / "helion_pack_format.h",
+                          dev / "helion_q8_partial.h",
+                          dev / "helion_f32_epilogue.h"],
+            cpp_sources_text={"helion_q8_fused_kernel.cpp": kernel_src,
+                              "helion_q8_fused_adapter.cpp": adapter_src},
+            omit_kernel_c=True, omit_adapter_c=True)
+        b = _JitBuild(so_path=res.so_path, build_id=cid, cache_id=cid,
+                      spec=spec, source_sha256=key.source_sha256,
+                      adapter_sha256=key.adapter_sha256,
+                      fingerprint=dict(res.fingerprint),
+                      compile_s=time.time() - t0)
+        b.fingerprint["generated_source_sha256"] = _sha_text(compute_source)
+        b.fingerprint["kernel_cpp_sha256"] = key.source_sha256
+        b.fingerprint["artifact_build_id"] = res.build_id
+        self._builds[cid] = b
+        self.stats["builds"] += 1
+        return b
+
+    def run_q8_fused_projection(self, compute_source: str, act: "np.ndarray",
+                                blob: bytes, azp: "np.ndarray",
+                                wscale: "np.ndarray", ascale: "np.ndarray",
+                                m: int, n: int, k: int,
+                                lowering_path: str = "slow"
+                                ) -> tuple["np.ndarray", dict]:
+        """Phase E fused projection: corrected partial + scalar epilogue in ONE
+        RPC, WITHOUT materializing [M,D,N]. Mode 512, packed in2 = zp[M] int32 +
+        ascale[M] fp32, out = float32[M,N] PRE-BIAS.
+
+        Strict 1-RPC, B2.3 bounded pool, NO host fallback, NO transparent retry.
+        Evidence contains execution="device", build_id, symbol, rpc_count=1,
+        input/output hashes, pool state, canary.
+        """
+        from . import q8_fused_projection_device as qfd
+
+        if act.dtype != np.uint8:
+            raise DeviceJitError(f"activation must be uint8, got {act.dtype}")
+        act = np.ascontiguousarray(act)
+        if act.shape != (m, k):
+            raise DeviceJitError(f"activation shape {act.shape} != (M,K)=({m},{k})")
+        azp = np.ascontiguousarray(azp, dtype=np.int32)
+        wscale = np.ascontiguousarray(wscale, dtype=np.float32)
+        ascale = np.ascontiguousarray(ascale, dtype=np.float32)
+        if azp.shape != (m,):
+            raise DeviceJitError(f"azp shape {azp.shape} != (M,)=({m},)")
+        if ascale.shape != (m,):
+            raise DeviceJitError(f"ascale shape {ascale.shape} != (M,)=({m},)")
+        d = k // qfd.K_BLOCK
+        if wscale.shape != (d, n):
+            raise DeviceJitError(f"wscale shape {wscale.shape} != (D,N)=({d},{n})")
+
+        b = self.build_q8_fused_projection(compute_source, m, n, k, lowering_path)
+        spec = b.spec
+
+        acq = self.pool.acquire(self._pool_key(b), b.build_id,
+                                lambda: self._open_session(b))
+        sess = acq.session
+        if acq.hit:
+            self.stats["session_reuses"] += 1
+            self.last["session"] = "hit"
+        else:
+            self.stats["sessions_opened"] += 1
+            self.last["session"] = "miss"
+
+        rid = "q8f" + uuid.uuid4().hex[:10]
+        lo = self.io / f"{rid}.bin"
+        act_b = act.tobytes()
+        # packed in2: bytes [0, 4M) = zp[M] int32, bytes [4M, 8M) = ascale[M] fp32
+        azp_bytes = azp.tobytes()
+        ascale_bytes = ascale.tobytes()
+        in2_packed = azp_bytes + ascale_bytes
+        if len(in2_packed) != m * 8:
+            raise DeviceJitError(
+                f"in2 packed length {len(in2_packed)} != M*8={m*8}")
+        out_bytes = m * n * 4
+        try:
+            r = sess.invoke(rid, [(act_b, len(act_b)), (blob, len(blob)),
+                                  (in2_packed, len(in2_packed))],
+                            out_bytes, lo,
+                            mode=qfd.MODE_Q8_FUSED_PROJECTION_SLOW,
+                            M=m, N=n, K=k)
+        except SessionInvalidatedError:
+            self.pool.invalidate(acq.entry)
+            self.pool.release(acq.entry)
+            raise
+        except BaseException:
+            self.pool.release(acq.entry)
+            raise
+        self.pool.release(acq.entry)
+
+        self.stats["invocations"] += 1
+        if r.rpc_rc != 0:
+            raise DeviceJitError(
+                f"q8 fused projection kernel returned status {r.rpc_rc} "
+                f"(build {b.build_id}, M={m} N={n} K={k})")
+        out = np.frombuffer(lo.read_bytes(), dtype=np.float32).reshape(m, n).copy()
+        lo.unlink(missing_ok=True)
+
+        po, pb = qfd.body_offset_length(k, n)
+        evidence = {
+            "source_origin": "helion_codegen",
+            "execution": "device",
+            "path": spec.lowering_path,
+            "requested_path": lowering_path,
+            "compiled_path": spec.lowering_path,
+            "executed_path": spec.lowering_path,
+            "mode": qfd.MODE_Q8_FUSED_PROJECTION_SLOW,
+            "executed_mode": int(r.status.get("mode",
+                                              qfd.MODE_Q8_FUSED_PROJECTION_SLOW)),
+            "symbol": spec.symbol,
+            "layout_id": spec.layout_id,
+            "layout_version": spec.layout_version,
+            "M": m, "N": n, "K": k, "D": d,
+            "output_shape": [m, n],
+            "output_order": "[m][n]",
+            "output_gate": "float32_pre_bias",
+            "correction": qfd.CORRECTION,
+            "correction_owner": "fused_kernel",
+            "arithmetic_order": qfd.ARITHMETIC_ORDER,
+            "bias_location": "host_post_rpc",
+            "generated_source_sha256": b.fingerprint["generated_source_sha256"],
+            "kernel_cpp_sha256": b.fingerprint["kernel_cpp_sha256"],
+            "adapter_sha256": b.adapter_sha256,
+            "launch_spec_sha256": spec.build_sha256(),
+            "build_id": b.build_id,
+            "build_cache_id": b.cache_id,
+            "artifact_build_id": b.fingerprint["artifact_build_id"],
+            "build_cache": self.last["build"],
+            "build_cache_hit": self.last["build"] == "hit",
+            "session_cache": self.last["session"],
+            "session_cache_hit": acq.hit,
+            "session_pool": "b2.3-bounded",
+            "session_pool_id": self.pool.pool_id,
+            "session_capacity": self.pool.capacity,
+            "live_sessions": acq.live_sessions,
+            "active_sessions": acq.active_sessions,
+            "session_id": sess.session_id,
+            "request_id": r.status.get("request_id"),
+            "rpc": 1,
+            "rpc_count": 1,
+            "rpc_rc": r.rpc_rc,
+            "input_act_sha256": hashlib.sha256(act_b).hexdigest(),
+            "input_blob_sha256": hashlib.sha256(blob).hexdigest(),
+            "input_in2_packed_sha256": hashlib.sha256(in2_packed).hexdigest(),
+            "input_azp_sha256": hashlib.sha256(azp_bytes).hexdigest(),
+            "input_ascale_sha256": hashlib.sha256(ascale_bytes).hexdigest(),
+            "packed_body_sha256": hashlib.sha256(
+                blob[po:po + pb]).hexdigest(),
+            "packed_body_off": po,
+            "packed_body_len": pb,
+            "output_sha256": hashlib.sha256(out.tobytes()).hexdigest(),
+            "invoke_us": hr.invoke_us(r.status),
+            "canary_ok": hr.canary_ok(r.status),
+            "fd_count": r.status.get("fd_count"),
+        }
+        self.last_evidence = evidence
+        return out, evidence
+
     # -- int4 nibble partial (mode 256, structured Q4Partial ABI) ------------
     def _q4_partial_build_key(self, kernel_src: str, adapter_src: str,
                               spec, tc) -> JitBuildKey:

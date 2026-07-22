@@ -511,5 +511,64 @@ class HostRefRunner:
               "canary_ok": True, "output_sha256": _sha(out.tobytes())}
         return out, ev
 
+    def run_q8_fused_projection(self, compute_source, act, blob, azp, wscale,
+                                ascale, m, n, k, path="slow"):
+        """Phase E fused projection: corrected partial + scalar epilogue in ONE
+        RPC, WITHOUT materializing the [M,D,N] int32 intermediate. This is the
+        EXACT reference the device kernel must match (bit-for-bit at every (m,n)
+        pre-bias output element). Semantics: Phase D corrected partial immediately
+        converted/scaled/accumulated per D-block, D strictly ascending, separate
+        fp32 multiply/add, ascale once at end."""
+        import torch
+
+        from . import f32_epilogue as fe
+        from . import q8_partial as q8
+        from .weight_pack import unpack_q8x4x2
+        d = k // K_BLOCK
+        geo = pf.blob_geometry(_LAYOUT_OF["q8"], k, n)
+        body = np.frombuffer(blob[geo.packed_off:geo.packed_off + geo.packed_bytes],
+                             dtype=np.uint8).astype(np.int8)
+        wlog = unpack_q8x4x2(torch.from_numpy(body), k, n).numpy().astype(np.int8)
+        sumw_section = blob[geo.sumw_off:geo.sumw_off + geo.sumw_bytes]
+        sumw = np.frombuffer(sumw_section, dtype=np.int32).reshape(d, n)
+        act = np.ascontiguousarray(act)
+        azp = np.ascontiguousarray(azp, dtype=np.int32)
+        wscale = np.ascontiguousarray(wscale)
+        ascale = np.ascontiguousarray(ascale)
+        # The fused kernel does NOT materialize [M,D,N]: each (m,n) accumulates
+        # over D in fp32. Per D-block: compute corrected int32 partial, convert
+        # to fp32, multiply by wscale[d,n], accumulate. Phase D frozen order.
+        out = np.zeros((m, n), dtype=np.float32)
+        for mi in range(m):
+            for ni in range(n):
+                acc = 0.0  # +0.0f init (positive zero)
+                for di in range(d):  # D strictly ascending
+                    # corrected int32 partial for this (m,d,n) block
+                    raw_block = q8.reference_partial(
+                        act[mi:mi+1, di*256:(di+1)*256],
+                        wlog[di*256:(di+1)*256, ni:ni+1]).item()
+                    corr = raw_block - azp[mi] * sumw[di, ni]
+                    # immediate fp32 conversion + scale + accumulate (separate ops)
+                    term = float(corr) * wscale[di, ni]
+                    acc = acc + term  # separate add, no FMA
+                # ascale applied once at end
+                out[mi, ni] = acc * ascale[mi]
+        self.calls.append(("fused_projection", path))
+        # packed in2 = zp[M] int32 + ascale[M] fp32, total M*8 bytes
+        azp_bytes = np.asarray(azp, dtype=np.int32).tobytes()
+        ascale_bytes = np.asarray(ascale, dtype=np.float32).tobytes()
+        in2_packed = azp_bytes + ascale_bytes
+        ev = {"execution": "host-ref", "executed_path": path,
+              "build_id": "PLACEHOLDER_E_A0_FUSED",  # real SDK build will replace
+              "symbol": "_hexkl_q8_fused_projection_slow", "rpc": 1,
+              "correction_owner": "fused_kernel",
+              "session_cache_hit": True, "session_pool": self.session_pool,
+              "canary_ok": True,
+              "input_act_sha256": _sha(act.tobytes()),
+              "input_blob_sha256": _sha(blob),
+              "input_in2_packed_sha256": _sha(in2_packed),
+              "output_sha256": _sha(np.ascontiguousarray(out).tobytes())}
+        return np.ascontiguousarray(out), ev
+
     def close(self):
         pass
