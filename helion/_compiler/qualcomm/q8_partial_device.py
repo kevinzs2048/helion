@@ -145,13 +145,28 @@ def kernel_cpp(compute_source: str) -> str:
     and only DECLARED to the adapter.
 
     The compute source is wrapped in ``extern "C"`` for the DEVICE build so its
-    symbol is unmangled (the adapter binds it by plain name, and A-Q8.1b's
-    disassembly finds it). The wrapping is a build-layer concern only; the shared
-    generator's text stays byte-identical to the mode-10 golden.
+    symbol is unmangled (the adapter binds it by plain name, and the disassembly
+    finds it). Any ``#include`` the compute source carries -- the FAST/HVX body
+    leads with ``<hexagon_types.h>`` etc. -- is HOISTED ABOVE the ``extern "C"``
+    block: pulling a C++ header into ``extern "C"`` scope is a defect. The SLOW
+    body has no includes, so its output is unchanged (byte-identical) and its
+    build id does not move.
     """
+    includes, body = _split_includes(compute_source)
     return (pf.BLOB_CHECK_C
             + '#include "helion_q8_partial.h"\n'
-            + 'extern "C" {\n' + compute_source + '\n}\n')
+            + includes
+            + 'extern "C" {\n' + body + '\n}\n')
+
+
+def _split_includes(source: str) -> tuple[str, str]:
+    """Separate ``#include`` lines (hoisted, in order) from the rest of the
+    compute source. Line-oriented so an ``#include`` inside a string/comment (of
+    which the generated kernels have none) is not a concern here."""
+    inc, rest = [], []
+    for line in source.splitlines(keepends=True):
+        (inc if line.lstrip().startswith("#include") else rest).append(line)
+    return "".join(inc), "".join(rest)
 
 
 def adapter_cpp(spec: Q8PartialLaunchSpec) -> str:

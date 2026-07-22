@@ -147,11 +147,11 @@ class TestSpecRejectionMatrix(unittest.TestCase):
         with self.assertRaises(helion_exc.BackendUnsupported):
             _emit_q8_partial_region_c("_helion_x", 1, 96, 256, "slow")
 
-    def test_fast_path_not_wired_in_a_q81a(self):
+    def test_fast_fake_is_not_a_q8_partial_target(self):
         from helion import exc as helion_exc
         from helion._compiler.qualcomm.c_ast_walker import _emit_q8_partial_region_c
         with self.assertRaises(helion_exc.BackendUnsupported):
-            _emit_q8_partial_region_c("_helion_x", 1, 128, 512, "fast")
+            _emit_q8_partial_region_c("_helion_x", 1, 128, 512, "fast_fake")
 
 
 class TestSpecShapeBinding(unittest.TestCase):

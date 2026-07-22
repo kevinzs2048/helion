@@ -73,3 +73,34 @@ def partial_slow_compute_c(symbol: str) -> str:
     if not symbol.isidentifier():
         raise ValueError(f"kernel symbol {symbol!r} is not a C identifier")
     return _SLOW_TEMPLATE.replace("__SYMBOL__", symbol)
+
+
+# The int8 partial FAST (HVX vrmpy) compute kernel. The single source is
+# ``q8_partial.KERNEL_HVX_C`` (mode 10's frozen literal); this reuses it verbatim
+# with only the entry symbol renamed, so it CANNOT drift from the mode-10 golden
+# (the companion test asserts ``partial_hvx_compute_c("q8_partial_hvx")`` equals
+# it). Unlike the slow body, this source LEADS WITH #include <hexagon_types.h>
+# etc. -- the device-JIT ``kernel_cpp`` hoists those above the ``extern "C"``
+# block; wrapping them inside it would be a defect.
+_HVX_DEF = "int q8_partial_hvx("
+
+
+def partial_hvx_compute_c(symbol: str) -> str:
+    """The int8 partial FAST (HVX vrmpy) compute kernel, entry named ``symbol``.
+
+    One vrmpy pair per K-chunk into two int32 accumulators (the 2-N-block tile),
+    reset per (m, n_tile, d), stored per K-block -- the K-blocks stay apart, so
+    the out-gate is int32 ``[M, D, N]`` and no accumulator crosses a K-block. No
+    float, no qf32; ``uint8 x int8`` is vrmpy's native signedness. Carries its own
+    HVX includes at the top (handled by the build layer).
+    """
+    from . import q8_partial
+
+    if not symbol.isidentifier():
+        raise ValueError(f"kernel symbol {symbol!r} is not a C identifier")
+    src = q8_partial.KERNEL_HVX_C
+    if src.count(_HVX_DEF) != 1:
+        raise AssertionError(  # pragma: no cover
+            "KERNEL_HVX_C entry signature moved; the shared generator must be "
+            "re-anchored")
+    return src.replace(_HVX_DEF, f"int {symbol}(")

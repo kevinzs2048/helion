@@ -61,27 +61,32 @@ class Q8PartialSourceError(RuntimeError):
     """The compile did not produce a region-lowered partial compute kernel."""
 
 
-def capture_partial_source(m: int, k: int, n: int, kernel=matmul_u8_i8) -> str:
-    """Compile ``kernel`` under q8_partial_i32 and return the region-lowered C.
+def capture_partial_source(m: int, k: int, n: int, kernel=matmul_u8_i8,
+                           path: str = "slow") -> str:
+    """Compile ``kernel`` under q8_partial_i32 at ``path`` and return the region-
+    lowered C.
 
     The trigger inputs are throwaway torch tensors of the given shape (only the
     SHAPE drives region recognition; the values never reach the device). The
     compile is expected to stop once the region has emitted its device kernel;
     a later exception from the unfinished merged-[M,N] host wrapper is swallowed.
     """
+    from . import hexagon_jit as hj
+
     act = torch.zeros((m, k), dtype=torch.uint8)
     weight = torch.zeros((k, n), dtype=torch.int8)
     captured: dict[str, str] = {}
     original = walker._emit_matmul_region_c
 
-    def hook(name, params, call, path):
-        c = original(name, params, call, path)
+    def hook(name, params, call, p):
+        c = original(name, params, call, p)
         captured["source"] = c
         return c
 
     walker._emit_matmul_region_c = hook
     try:
-        with mt.matmul_target_scope(mt.TARGET_Q8_PARTIAL_I32):
+        with mt.matmul_target_scope(mt.TARGET_Q8_PARTIAL_I32), \
+                hj.path_scope(path):
             try:
                 kernel(act, weight)
             except Exception:
@@ -161,7 +166,7 @@ def build_descriptor(m: int, n: int, k: int, path: str = "slow") -> dict:
     for the build_id, but compiles nothing and touches no board."""
     from .device import abi
 
-    compute = capture_partial_source(m, k, n)
+    compute = capture_partial_source(m, k, n, path=path)
     symbol = _symbol(compute)
     spec = qpd.q8_partial_spec(symbol, m, n, k, path)
     kernel_cpp = qpd.kernel_cpp(compute)
@@ -248,7 +253,7 @@ def run_q8_partial(act: np.ndarray, full_blob: bytes, n: int, *,
     if act.dtype != np.uint8:
         raise ValueError(f"activation must be uint8, got {act.dtype}")
     m, k = act.shape
-    compute_source = capture_partial_source(m, k, n)
+    compute_source = capture_partial_source(m, k, n, path=lowering_path)
     own = runner is None
     runner = runner or HelionDeviceJitRunner()
     try:

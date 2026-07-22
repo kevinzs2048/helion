@@ -1611,6 +1611,7 @@ def _emit_q8_partial_region_c(name: str, m: int, n: int, k: int, path: str) -> s
     wraps this with the hpk_check-validating adapter; this returns the compute
     kernel ONLY -- no [M,N] merge, no scale, no float, no adapter.
     """
+    from .q8_partial_emit import partial_hvx_compute_c
     from .q8_partial_emit import partial_slow_compute_c
 
     if k % _Q8_PARTIAL_K_BLOCK != 0:
@@ -1624,10 +1625,12 @@ def _emit_q8_partial_region_c(name: str, m: int, n: int, k: int, path: str) -> s
     symbol = f"_hexkl_q8_partial_{name.lstrip('_')}"
     if path == PATH_SLOW:
         return partial_slow_compute_c(symbol)
+    if path == PATH_FAST:
+        return partial_hvx_compute_c(symbol)
     raise exc.BackendUnsupported(
         "qualcomm",
-        f"q8_partial target: path {path!r} is not wired yet (A-Q8.1a is slow; "
-        f"the vrmpy fast path is A-Q8.1b)")
+        f"q8_partial target: path {path!r} is not wired (slow and fast are; "
+        f"fast_fake is not a q8_partial target)")
 
 
 def emit_for_path(

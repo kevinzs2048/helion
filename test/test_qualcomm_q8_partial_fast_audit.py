@@ -1,19 +1,21 @@
-"""A-Q8.1b Step 0: host guard tests pinning the PATH_FAST partial gap.
+"""A-Q8.1b: host guards for the PATH_FAST (HVX vrmpy) partial.
 
-Read-only audit guards. They pin the CURRENT state so a later change cannot
-silently (a) start emitting a region-lowered fast partial without the real
-lowering, (b) drift the mode-10 HVX reference the future generator must match, or
-(c) reintroduce the #include / extern "C" hazard. No board, no numerics, no
-change to the PATH_SLOW assets.
+Step 0 audited the gap; A-Q8.1b wired it. These pin the wired state: the region
+lowers a fast partial that is byte-identical to the mode-10 HVX golden, the
+#include / extern "C" hazard is fixed by hoisting, the fast artifact has a
+distinct build id from slow, and the disassembly hard gate (vrmpy present, no
+qf32/fp32, no slow/fast_fake call) holds on the compiler-generated object. No
+board numerical judgement -- that is Worker-B's T4.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 import unittest
 from pathlib import Path
 
-from helion import exc as helion_exc
 from helion._compiler.qualcomm import matmul_region_codegen as mrc
 from helion._compiler.qualcomm import q8_partial
 from helion._compiler.qualcomm import q8_partial_device as qpd
@@ -23,12 +25,23 @@ from helion._compiler.qualcomm.c_ast_walker import _emit_q8_partial_region_c
 AUDIT = Path(__file__).resolve().parent / "qualcomm_aq81b_audit"
 
 
-class TestFastPartialIsAGap(unittest.TestCase):
-    def test_region_lowered_fast_partial_is_not_wired(self):
-        with self.assertRaises(helion_exc.BackendUnsupported) as cm:
-            _emit_q8_partial_region_c("_helion_x", 1, 128, 512, PATH_FAST)
-        self.assertIn("not wired", str(cm.exception))
-        self.assertIn("fast", str(cm.exception))
+class TestFastPartialIsNowWired(unittest.TestCase):
+    """Step 0 found the fast partial was a gap; A-Q8.1b wires it. These pin the
+    wired state."""
+
+    def test_region_lowered_fast_partial_emits_hvx(self):
+        from helion._compiler.qualcomm import q8_partial_emit as qpe
+        src = _emit_q8_partial_region_c("_helion_x", 1, 128, 512, PATH_FAST)
+        sym = "_hexkl_q8_partial_helion_x"
+        self.assertIn(sym, src)
+        self.assertIn("Q6_Vw_vrmpyacc_VwVubVb", src)
+        # it is the shared generator, renamed
+        self.assertEqual(src, qpe.partial_hvx_compute_c(sym))
+
+    def test_hvx_generator_is_byte_identical_to_mode_10(self):
+        from helion._compiler.qualcomm import q8_partial_emit as qpe
+        self.assertEqual(qpe.partial_hvx_compute_c("q8_partial_hvx"),
+                         q8_partial.KERNEL_HVX_C)
 
     def test_mode_10_hvx_literal_is_not_region_lowered(self):
         # the mode-10 kernel is a fixed literal on the quantized path; it is NOT
@@ -62,33 +75,88 @@ class TestModeTenHvxReferenceIntact(unittest.TestCase):
         self.assertIn("const int D = K / 256;", q8_partial.KERNEL_HVX_C)
 
 
-class TestIncludeExternCHazard(unittest.TestCase):
-    """point 7: the HVX source begins with #include; the future fast kernel_cpp
-    must hoist those ABOVE the extern "C" block, never wrap them inside it."""
+class TestIncludeExternCHazardFixed(unittest.TestCase):
+    """point 7: the HVX source begins with #include; kernel_cpp HOISTS those
+    ABOVE the extern "C" block. These pin the fix."""
 
     def test_hvx_source_has_top_level_includes(self):
         head = q8_partial.KERNEL_HVX_C.lstrip()
         self.assertTrue(head.startswith("#include"),
-                        "the HVX reference leads with #include -- the hazard")
+                        "the HVX source leads with #include -- the hazard")
         self.assertIn("#include <hexagon_types.h>", q8_partial.KERNEL_HVX_C)
 
-    def test_slow_kernel_cpp_wraps_in_extern_c(self):
-        # slow's compute has NO includes, so wrapping it is safe today; this
-        # documents WHY fast cannot reuse the same wrapping unchanged.
-        slow_kernel = qpd.kernel_cpp("int _hexkl_q8_partial_x(){return 0;}")
-        self.assertIn('extern "C" {', slow_kernel)
-
-    def test_naive_wrap_would_enclose_hvx_includes(self):
-        # demonstrate the defect the future emitter must avoid: wrapping the HVX
-        # source directly puts <hexagon_types.h> inside extern "C".
-        wrapped = qpd.kernel_cpp(q8_partial.KERNEL_HVX_C)
+    def test_kernel_cpp_hoists_hvx_includes_above_extern_c(self):
+        from helion._compiler.qualcomm import q8_partial_emit as qpe
+        wrapped = qpd.kernel_cpp(qpe.partial_hvx_compute_c("_hexkl_q8_partial_x"))
         externc_at = wrapped.index('extern "C" {')
-        include_at = wrapped.index("#include <hexagon_types.h>",
-                                   externc_at) if "#include <hexagon_types.h>" \
-            in wrapped[externc_at:] else -1
-        self.assertNotEqual(include_at, -1,
-                            "this naive wrap encloses the HVX include -- the "
-                            "future fast kernel_cpp must hoist includes out")
+        include_at = wrapped.index("#include <hexagon_types.h>")
+        self.assertLess(include_at, externc_at,
+                        "the HVX include must be ABOVE the extern \"C\" block")
+        # and NOT a second copy inside the block
+        self.assertNotIn("#include <hexagon_types.h>", wrapped[externc_at:])
+
+    def test_slow_kernel_cpp_output_is_unchanged_by_the_hoist(self):
+        # slow's compute has NO includes, so hoisting is a no-op and its bytes
+        # (hence its build id) do not move.
+        slow = qpd.kernel_cpp("int _hexkl_q8_partial_x(){return 0;}")
+        self.assertIn('extern "C" {', slow)
+        self.assertNotIn("#include <hexagon_types.h>", slow)
+
+
+_SDK = os.environ.get("HEXAGON_SDK_ROOT")
+
+
+class TestFastArtifactIdentityAndCodegen(unittest.TestCase):
+    """The compiler-generated fast artifact: distinct build id, real HVX object."""
+
+    def test_fast_build_id_differs_from_slow_via_path_and_source(self):
+        from helion._compiler.qualcomm import q8_partial_jit as jit
+        if not _SDK:
+            self.skipTest("HEXAGON_SDK_ROOT not set")
+        slow = jit.build_descriptor(1, 128, 512, "slow")
+        fast = jit.build_descriptor(1, 128, 512, "fast")
+        self.assertNotEqual(fast["build_id"], slow["build_id"])
+        self.assertNotEqual(fast["hashes"]["generated_source"],
+                            slow["hashes"]["generated_source"])
+        self.assertNotEqual(fast["hashes"]["spec"], slow["hashes"]["spec"])
+        # slow id is the delivered A-Q8.1a id, unchanged
+        self.assertEqual(slow["build_id"],
+                         "72575b673d1b6eb6888b62ef4152e108")
+
+    def test_fast_all_shapes_share_one_build_id(self):
+        from helion._compiler.qualcomm import q8_partial_jit as jit
+        if not _SDK:
+            self.skipTest("HEXAGON_SDK_ROOT not set")
+        ids = {s: jit.build_descriptor(*s, "fast")["build_id"]
+               for s in ((1, 64, 256), (1, 128, 512), (4, 128, 512))}
+        self.assertEqual(len(set(ids.values())), 1, ids)
+
+    def test_fast_object_passes_the_disassembly_hard_gate(self):
+        import sys
+        if not _SDK:
+            self.skipTest("HEXAGON_SDK_ROOT not set")
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import qualcomm_m5b_judge as judge
+
+        from helion._compiler.qualcomm import q8_partial_jit as jit
+        from helion._compiler.qualcomm.device import hexagon_cross as hx
+        from helion._compiler.qualcomm.device_jit import HelionDeviceJitRunner
+
+        d = jit.build_descriptor(1, 128, 512, "fast")
+        r = HelionDeviceJitRunner(workdir=Path(tempfile.mkdtemp()))
+        try:
+            b = r.build_q8_partial(d["compute_source"], 1, 128, 512, "fast")
+            self.assertIn("DSP6", hx.assert_hexagon_elf(b.so_path))
+            body = judge.entry_disassembly(b.so_path, Path(_SDK),
+                                           d["symbol"]).lower()
+            self.assertGreater(body.count("vrmpy"), 0)     # vectorized K-dot
+            self.assertGreater(body.count("vmem"), 0)      # vector load/store
+            self.assertEqual(body.count("qf32"), 0)        # no qf32
+            self.assertEqual(body.count("sfadd"), 0)       # no IEEE fp add
+            self.assertEqual(body.count("sfmpy"), 0)       # no IEEE fp mul
+            self.assertEqual(body.count(" call "), 0)      # no slow/fast_fake call
+        finally:
+            r.close()
 
 
 class TestFrozenPrecompileEvidence(unittest.TestCase):
