@@ -243,14 +243,16 @@ class TestExecutionRouting(unittest.TestCase):
         self.assertNotIn("except", launch.split("def ", 2)[0] + "",
                          "a caught exception here would be a silent fallback")
 
-    def test_device_execution_refuses_a_non_slow_path(self):
+    def test_device_execution_refuses_an_unknown_path(self):
+        # slow/fast_fake/fast are all valid device paths as of B2.2b; the gate
+        # still refuses anything outside that set.
         from helion import exc as helion_exc
 
         def _noop():
             return None
 
         k = hj.hexagon_jit(_noop)
-        k.path = "fast"
+        k.path = "vector-ish"
         with hj.execution_scope("device"):
             with self.assertRaises(helion_exc.BackendUnsupported):
                 k.launch_on_device(1, torch.zeros(4), torch.zeros(4),

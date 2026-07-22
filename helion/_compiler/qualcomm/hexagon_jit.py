@@ -36,10 +36,13 @@ from .c_ast_walker import PATH_FAST_FAKE
 from .c_ast_walker import PATH_SLOW
 from .c_ast_walker import emit_for_path
 
-# Paths B2 allows on the device. PATH_FAST is a valid selection and compiles, but
-# stays off the device until its numerics contract is decided: the B2.2a audit
-# compiles and disassembles it through the builder directly, not the launcher.
-DEVICE_PATHS = (PATH_SLOW, PATH_FAST_FAKE)
+# Paths that may run on the device. PATH_FAST joined in B2.2b, after its v73
+# instruction sequence was audited (B2.2a) and judged equivalent to the
+# M4.4-validated fp32 add, so it runs under the fixed fp32_v73_qf32 envelope. A
+# tail size still refuses at codegen (the 1-D HVX emitter will not emit a masked
+# vector access); that refusal is raised before this gate, so it stays loud
+# rather than degrading to slow.
+DEVICE_PATHS = (PATH_SLOW, PATH_FAST_FAKE, PATH_FAST)
 
 if TYPE_CHECKING:
     from collections.abc import Callable

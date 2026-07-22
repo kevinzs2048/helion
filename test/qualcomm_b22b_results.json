@@ -1,0 +1,511 @@
+{
+  "stage": "Gap-B2.2b: PATH_FAST HVX qf32 add on Hexagon v73 (32, 128)",
+  "target": "QCS8550 Hexagon v73 DSP/HVX",
+  "claim_scope": "the compiler's PATH_FAST fp32 add runs on silicon at 32 and 128, inside the fixed fp32_v73_qf32 envelope; the permanent 32-ULP anchor reproduces. Tail sizes 31/33/127/129 REFUSE PATH_FAST at codegen and run slow/fast_fake/torch only. No tail emitter, reduction, 2D or matmul is touched.",
+  "envelope": {
+    "policy": "fp32_v73_qf32",
+    "max_ulp": 64,
+    "abs_term": 5e-07,
+    "rel_term": 5e-06,
+    "anchor_numel": 128,
+    "anchor_max_ulp": 32
+  },
+  "mode": 256,
+  "checks": [
+    {
+      "case": "[n=32] torch==host_slow==dev_slow==dev_fast_fake bit for bit",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "[n=32] dev_fast within the fixed fp32_v73_qf32 envelope",
+      "ok": true,
+      "detail": "ulp=32 abs=2.38e-07 rel=2.23e-06"
+    },
+    {
+      "case": "[n=32] dev_fast is NOT bit-identical to slow (it is real HVX qf32, not scalar in disguise)",
+      "ok": true,
+      "detail": "mismatches=16"
+    },
+    {
+      "case": "[n=32] requested==compiled==executed==fast",
+      "ok": true,
+      "detail": "fast/fast"
+    },
+    {
+      "case": "[n=32] mode 256, RPC=1, inputs immutable, canary intact",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "[n=32] fast build/source distinct from slow and fast_fake",
+      "ok": true,
+      "detail": "fast 74e2e361 slow aeed5760"
+    },
+    {
+      "case": "[n=128] torch==host_slow==dev_slow==dev_fast_fake bit for bit",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "[n=128] dev_fast within the fixed fp32_v73_qf32 envelope",
+      "ok": true,
+      "detail": "ulp=8 abs=4.77e-07 rel=6.91e-07"
+    },
+    {
+      "case": "[n=128] dev_fast is NOT bit-identical to slow (it is real HVX qf32, not scalar in disguise)",
+      "ok": true,
+      "detail": "mismatches=62"
+    },
+    {
+      "case": "[n=128] requested==compiled==executed==fast",
+      "ok": true,
+      "detail": "fast/fast"
+    },
+    {
+      "case": "[n=128] mode 256, RPC=1, inputs immutable, canary intact",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "[n=128] fast build/source distinct from slow and fast_fake",
+      "ok": true,
+      "detail": "fast 74e2e361 slow aeed5760"
+    },
+    {
+      "case": "anchor: device slow is bit-identical to torch",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "anchor: reproduces its recorded 32 ULP exactly",
+      "ok": true,
+      "detail": "ulp=32 (recorded 32)"
+    },
+    {
+      "case": "anchor: the worst qf32 sample still passes the envelope",
+      "ok": true,
+      "detail": "ulp=32<= 64, rel=2.747e-06"
+    },
+    {
+      "case": "fast object is a Qualcomm DSP6 ELF",
+      "ok": true,
+      "detail": "QUALCOMM DSP6 Processor"
+    },
+    {
+      "case": "fast keeps vmemu vector load/store and a qf32 vector add",
+      "ok": true,
+      "detail": "{'vmemu': 3, 'qf32': 2, 'vadd': 1, 'sfadd': 0, 'call': 0, 'fma': 0, 'vmpy': 0, 'mpy': 0}"
+    },
+    {
+      "case": "fast has ZERO scalar-tail add (sfadd) and ZERO FMA",
+      "ok": true,
+      "detail": "{'vmemu': 3, 'qf32': 2, 'vadd': 1, 'sfadd': 0, 'call': 0, 'fma': 0, 'vmpy': 0, 'mpy': 0}"
+    },
+    {
+      "case": "fast calls no slow/fast_fake symbol -- computes in its own body",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "[n=31] PATH_FAST raises BackendUnsupported",
+      "ok": true,
+      "detail": "BackendUnsupported"
+    },
+    {
+      "case": "[n=31] the error names the masked-vector-tail limit",
+      "ok": true,
+      "detail": "Backend 'qualcomm' does not support: HVX: masked vector access (tail g"
+    },
+    {
+      "case": "[n=31] no route evidence claims PATH_FAST executed",
+      "ok": true,
+      "detail": "evidence unchanged by the refusal"
+    },
+    {
+      "case": "[n=31] slow/fast_fake/torch still four-way bit-identical",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "[n=33] PATH_FAST raises BackendUnsupported",
+      "ok": true,
+      "detail": "BackendUnsupported"
+    },
+    {
+      "case": "[n=33] the error names the masked-vector-tail limit",
+      "ok": true,
+      "detail": "Backend 'qualcomm' does not support: HVX: masked vector access (tail g"
+    },
+    {
+      "case": "[n=33] no route evidence claims PATH_FAST executed",
+      "ok": true,
+      "detail": "evidence unchanged by the refusal"
+    },
+    {
+      "case": "[n=33] slow/fast_fake/torch still four-way bit-identical",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "[n=127] PATH_FAST raises BackendUnsupported",
+      "ok": true,
+      "detail": "BackendUnsupported"
+    },
+    {
+      "case": "[n=127] the error names the masked-vector-tail limit",
+      "ok": true,
+      "detail": "Backend 'qualcomm' does not support: HVX: masked vector access (tail g"
+    },
+    {
+      "case": "[n=127] no route evidence claims PATH_FAST executed",
+      "ok": true,
+      "detail": "evidence unchanged by the refusal"
+    },
+    {
+      "case": "[n=127] slow/fast_fake/torch still four-way bit-identical",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "[n=129] PATH_FAST raises BackendUnsupported",
+      "ok": true,
+      "detail": "BackendUnsupported"
+    },
+    {
+      "case": "[n=129] the error names the masked-vector-tail limit",
+      "ok": true,
+      "detail": "Backend 'qualcomm' does not support: HVX: masked vector access (tail g"
+    },
+    {
+      "case": "[n=129] no route evidence claims PATH_FAST executed",
+      "ok": true,
+      "detail": "evidence unchanged by the refusal"
+    },
+    {
+      "case": "[n=129] slow/fast_fake/torch still four-way bit-identical",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "n=1 still refused by the frozen B1.0 contract (one block size)",
+      "ok": true,
+      "detail": "Backend 'qualcomm' does not support: C walker: expected exac"
+    },
+    {
+      "case": "102 fast rotations, request ids increasing within session",
+      "ok": true,
+      "detail": "102 calls, bad={}"
+    },
+    {
+      "case": "32 and 128 hit the SAME PATH_FAST build/cache id",
+      "ok": true,
+      "detail": "74e2e3610dfb3463 / 74e2e3610dfb3463"
+    },
+    {
+      "case": "fd count flat, rpcmem balanced across the rotations",
+      "ok": true,
+      "detail": "fds=[15]"
+    },
+    {
+      "case": "rotations reused the fast build/session, opened neither",
+      "ok": true,
+      "detail": "{'builds': 11, 'build_cache_hits': 107, 'sessions_opened': 11, 'session_reuses': 107, 'invocations': 118}"
+    },
+    {
+      "case": "a killed fast session fails loud, no transparent restart",
+      "ok": true,
+      "detail": "raised SessionInvalidatedError"
+    },
+    {
+      "case": "the dead session stays INVALIDATED under its own id",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "the next independent call opens a NEW session, still in envelope",
+      "ok": true,
+      "detail": "s3e52abd7be1d->s9f0cb7c575cf ulp=8"
+    },
+    {
+      "case": "negative control: a fast result equal to slow would mean slow ran under a fast label -- fast provably diverges",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "negative control: a fast result equal to fast_fake would mean fast_fake ran -- fast provably diverges from the scalar body",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "negative control: a fast build bound to scalar source has NO vmemu -- disasm gate rejects it",
+      "ok": true,
+      "detail": "vmemu=0 sfadd=1"
+    },
+    {
+      "case": "negative control: judge REJECTS a lane pushed to 65 ULP (outside the envelope)",
+      "ok": true,
+      "detail": "ulp=65"
+    },
+    {
+      "case": "negative control: judge ACCEPTS a single-ULP wobble (inside the envelope) -- it is not merely bit-exact in disguise",
+      "ok": true,
+      "detail": "ulp=8"
+    },
+    {
+      "case": "negative control: a tail PATH_FAST request does not fall back to host",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "negative control: a concurrent context is not rerouted by a fast path_scope",
+      "ok": true,
+      "detail": "[]"
+    }
+  ],
+  "sizes": {
+    "32": {
+      "fast_evidence": {
+        "source_origin": "helion_codegen",
+        "execution": "device",
+        "path": "fast",
+        "mode": 256,
+        "executed_mode": 256,
+        "symbol": "_helion_gap_b1_add",
+        "generated_source_sha256": "612a0a0b94a467d9b9c905147c105e55508967f5b89fc2e64fa622ca280cbacb",
+        "adapter_sha256": "c02c37ac86b236528f33f7368ee2cec1f43fd91657c65bc1725f6e02b3bfc14c",
+        "launch_spec_sha256": "604688666bf4f7105c9bf0bf11950fc368b3bc763de9e866ebd8717316f44f16",
+        "launch_spec": {
+          "abi_mapping": [
+            [
+              "in0",
+              "x"
+            ],
+            [
+              "in1",
+              "y"
+            ],
+            [
+              "in2",
+              "<must be empty>"
+            ],
+            [
+              "out0",
+              "out"
+            ]
+          ],
+          "block_size": 32,
+          "dtype": "float32",
+          "elem_bytes": 4,
+          "exact_numel": null,
+          "grid_rank": 1,
+          "input_count": 2,
+          "lowering_path": "fast",
+          "pid_param": "pid",
+          "rank": 1,
+          "shape_policy": "multiple_of_block",
+          "source_language": "c++",
+          "symbol": "_helion_gap_b1_add",
+          "tensor_arity": 3
+        },
+        "build_id": "74e2e3610dfb3463",
+        "build_cache_id": "d393cb2733226581f854820ef10e4408",
+        "build_cache": "miss",
+        "session_cache": "miss",
+        "session_id": "s3e52abd7be1d",
+        "request_id": 1,
+        "rpc_count": 1,
+        "rpc_rc": 0,
+        "grid": 1,
+        "numel": 32,
+        "invoke_us": 386.0,
+        "canary_ok": true,
+        "fd_count": 15,
+        "rpcmem_alloc": 4,
+        "rpcmem_free": 4,
+        "requested_path": "fast",
+        "host_grid": 1
+      },
+      "envelope": {
+        "max_ulp": 32,
+        "max_abs": 2.384185791015625e-07,
+        "max_rel": 2.2321029981607472e-06,
+        "mismatches": 16,
+        "ok": true
+      },
+      "wall_us": {
+        "host_slow": 66.45591929554939,
+        "dev_fast": 618288.7160684913
+      }
+    },
+    "128": {
+      "fast_evidence": {
+        "source_origin": "helion_codegen",
+        "execution": "device",
+        "path": "fast",
+        "mode": 256,
+        "executed_mode": 256,
+        "symbol": "_helion_gap_b1_add",
+        "generated_source_sha256": "612a0a0b94a467d9b9c905147c105e55508967f5b89fc2e64fa622ca280cbacb",
+        "adapter_sha256": "c02c37ac86b236528f33f7368ee2cec1f43fd91657c65bc1725f6e02b3bfc14c",
+        "launch_spec_sha256": "604688666bf4f7105c9bf0bf11950fc368b3bc763de9e866ebd8717316f44f16",
+        "launch_spec": {
+          "abi_mapping": [
+            [
+              "in0",
+              "x"
+            ],
+            [
+              "in1",
+              "y"
+            ],
+            [
+              "in2",
+              "<must be empty>"
+            ],
+            [
+              "out0",
+              "out"
+            ]
+          ],
+          "block_size": 32,
+          "dtype": "float32",
+          "elem_bytes": 4,
+          "exact_numel": null,
+          "grid_rank": 1,
+          "input_count": 2,
+          "lowering_path": "fast",
+          "pid_param": "pid",
+          "rank": 1,
+          "shape_policy": "multiple_of_block",
+          "source_language": "c++",
+          "symbol": "_helion_gap_b1_add",
+          "tensor_arity": 3
+        },
+        "build_id": "74e2e3610dfb3463",
+        "build_cache_id": "d393cb2733226581f854820ef10e4408",
+        "build_cache": "hit",
+        "session_cache": "hit",
+        "session_id": "s3e52abd7be1d",
+        "request_id": 2,
+        "rpc_count": 1,
+        "rpc_rc": 0,
+        "grid": 4,
+        "numel": 128,
+        "invoke_us": 393.0,
+        "canary_ok": true,
+        "fd_count": 15,
+        "rpcmem_alloc": 8,
+        "rpcmem_free": 8,
+        "requested_path": "fast",
+        "host_grid": 4
+      },
+      "envelope": {
+        "max_ulp": 8,
+        "max_abs": 4.76837158203125e-07,
+        "max_rel": 6.913148047139374e-07,
+        "mismatches": 62,
+        "ok": true
+      },
+      "wall_us": {
+        "host_slow": 108.95705781877041,
+        "dev_fast": 52897.58904837072
+      }
+    }
+  },
+  "negative": [
+    {
+      "case": "a fast result equal to slow would mean slow ran under a fast label -- fast provably diverges",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "a fast result equal to fast_fake would mean fast_fake ran -- fast provably diverges from the scalar body",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "a fast build bound to scalar source has NO vmemu -- disasm gate rejects it",
+      "ok": true,
+      "detail": "vmemu=0 sfadd=1"
+    },
+    {
+      "case": "judge REJECTS a lane pushed to 65 ULP (outside the envelope)",
+      "ok": true,
+      "detail": "ulp=65"
+    },
+    {
+      "case": "judge ACCEPTS a single-ULP wobble (inside the envelope) -- it is not merely bit-exact in disguise",
+      "ok": true,
+      "detail": "ulp=8"
+    },
+    {
+      "case": "a tail PATH_FAST request does not fall back to host",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "case": "a concurrent context is not rerouted by a fast path_scope",
+      "ok": true,
+      "detail": "[]"
+    }
+  ],
+  "perf": {
+    "invoke_us": {
+      "slow_32": 423.0,
+      "slow_128": 363.0,
+      "fast_fake_32": 370.0,
+      "fast_fake_128": 373.0,
+      "fast_32": 379.0,
+      "fast_128": 357.0
+    },
+    "compile_s": {
+      "fast_32": 0.28183627128601074,
+      "fast_128": 0.28183627128601074
+    },
+    "note": "no speed gate. fast is a single 32-lane HVX op vs a 32-iteration scalar loop; at this size the FastRPC and marshalling costs dominate and the arithmetic is not what is being timed."
+  },
+  "head": "920467787d29eed36153d9c0c9eb0b056b18cf2d",
+  "anchor": {
+    "max_ulp": 32,
+    "max_abs": 2.384185791015625e-07,
+    "max_rel": 2.7466792647688942e-06,
+    "mismatches": 64,
+    "ok": true
+  },
+  "fast_disassembly": "     ac0:\t03 c0 83 91\t9183c003 { \tr3 = memw(r3+#0x0) } \n     ac4:\te4 40 03 c4\tc40340e4 { \tr4 = addasl(r0,r3,#0x7)\n     ac8:\te5 c1 03 c4\tc403c1e5   \tr5 = addasl(r1,r3,#0x7) } \n     acc:\te2 c2 03 c4\tc403c2e2 { \tr2 = addasl(r2,r3,#0x7) } \n     ad0:\te0 c0 04 28\t2804c0e0 { \tv0 = vmemu(r4+#0x0) } \n     ad4:\te1 c0 05 28\t2805c0e1 { \tv1 = vmemu(r5+#0x0) } \n     ad8:\t22 e0 a1 1f\t1fa1e022 { \tv2.qf32 = vadd(v0.sf,v1.sf) } \n     adc:\t03 e2 04 1e\t1e04e203 { \tv3.sf = v2.qf32 } \n     ae0:\t00 40 9f 52\t529f4000 { \tjumpr r31\n     ae4:\te3 c0 22 28\t2822c0e3   \tvmemu(r2+#0x0) = v3 } \n\t\t...\n",
+  "fast_mnemonics": {
+    "vmemu": 3,
+    "qf32": 2,
+    "vadd": 1,
+    "sfadd": 0,
+    "call": 0,
+    "fma": 0,
+    "vmpy": 0,
+    "mpy": 0
+  },
+  "lifecycle": {
+    "calls": 102,
+    "sessions": {
+      "s3e52abd7be1d": 102
+    },
+    "fd_counts": [
+      15
+    ],
+    "stats_before": {
+      "builds": 11,
+      "build_cache_hits": 5,
+      "sessions_opened": 11,
+      "session_reuses": 5,
+      "invocations": 16
+    },
+    "stats_after": {
+      "builds": 11,
+      "build_cache_hits": 107,
+      "sessions_opened": 11,
+      "session_reuses": 107,
+      "invocations": 118
+    }
+  },
+  "all_green": true
+}

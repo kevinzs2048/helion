@@ -211,9 +211,12 @@ class TestThreePathContract(unittest.TestCase):
             ln for ln in t.splitlines() if not ln.strip().startswith("*"))
         self.assertEqual(strip(slow), strip(fast))
 
-    def test_only_slow_and_fast_fake_may_run_on_the_device(self):
-        self.assertEqual(hj.DEVICE_PATHS, (PATH_SLOW, PATH_FAST_FAKE))
-        self.assertNotIn(PATH_FAST, hj.DEVICE_PATHS)
+    def test_all_three_paths_may_run_on_the_device_after_b22b(self):
+        # B2.0 kept PATH_FAST off the device; B2.2b added it once its v73
+        # instruction sequence was audited and judged. The tail-refusal is a
+        # codegen fact, not a device-gate fact, so it is not encoded here.
+        self.assertEqual(hj.DEVICE_PATHS,
+                         (PATH_SLOW, PATH_FAST_FAKE, PATH_FAST))
 
 
 class TestFastPathAudit(unittest.TestCase):
@@ -269,18 +272,23 @@ class TestFastPathAudit(unittest.TestCase):
         self.assertIn("v3.sf = v2.qf32", doc)
 
 
-class TestDeviceJitRefusesFast(unittest.TestCase):
-    def test_launching_fast_on_the_device_is_refused_in_b2(self):
+class TestDeviceRejectsAnUnknownPath(unittest.TestCase):
+    """The device gate still refuses a path outside the three known ones.
+
+    (PATH_FAST is no longer among the refused -- B2.2b added it; this keeps a
+    negative control on the gate itself.)"""
+
+    def test_launching_an_unknown_path_on_the_device_is_refused(self):
         def _noop():
             return None
 
         k = hj.hexagon_jit(_noop)
-        k.path = PATH_FAST
+        k.path = "vector-ish"
         with hj.execution_scope("device"):
             with self.assertRaises(helion_exc.BackendUnsupported) as cm:
                 k.launch_on_device(1, torch.zeros(32), torch.zeros(32),
                                    torch.zeros(32))
-        self.assertIn("fast", str(cm.exception))
+        self.assertIn("vector-ish", str(cm.exception))
 
 
 if __name__ == "__main__":
