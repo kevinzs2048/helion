@@ -172,6 +172,11 @@ def build_fingerprint(
         "wrapper_sha256": _sha256_file(d / "skel_wrapper.c"),
         "skel_sha256": _sha256_file(d / "helion_hexagon_skel.c"),
         "abi_header_sha256": _sha256_file(d / "helion_hexagon_abi.h"),
+        # F-A2.2 resident entrypoint sources: the wrapper now links the resident
+        # resolver + kernels, so a change to either must invalidate the object.
+        "resident_h_sha256": _sha256_file(d / "helion_resident.h"),
+        "resident_c_sha256": _sha256_file(d / "helion_resident.c"),
+        "resident_kernels_sha256": _sha256_file(d / "helion_resident_kernels.c"),
         "compiler": str(toolchain.clang),
         "compiler_version": toolchain.version,
         "dsp_arch": toolchain.dsp_arch,
@@ -234,6 +239,11 @@ def cross_compile_skel(
     sources = [
         d / "helion_hexagon_skel.c",
         d / "skel_wrapper.c",
+        # F-A2.2: the fixed wrapper now implements the resident FD+offset
+        # entrypoint, which delegates to these two. They are part of the fixed
+        # per-ABI skel, compiled on every build like the wrapper itself.
+        d / "helion_resident.c",
+        d / "helion_resident_kernels.c",
     ]
     if not omit_adapter_c:
         sources.append(adapter_path)

@@ -102,6 +102,44 @@ class TestResidentResolverNative(unittest.TestCase):
         self.assertEqual(rc, 1104)  # desc_storage 128 != reg_size 64
 
 
+_SDK = os.environ.get("HEXAGON_SDK_ROOT")
+_NDK = os.environ.get("HELION_HEXAGON_NDK")
+
+
+@unittest.skipUnless(_SDK, "needs HEXAGON_SDK_ROOT (cross toolchain)")
+class TestResidentSkelCrossBuild(unittest.TestCase):
+    """The skel cross-compiles to a DSP6 object exposing the resident
+    entrypoint and both resident kernel symbols; the resident path references
+    the resident kernel entry, not the legacy pointer adapter."""
+
+    KERNEL = "/* resident kernels are fixed skel sources; kernel.c is empty */\n"
+
+    def _build(self):
+        from helion._compiler.qualcomm.device import hexagon_cross as hx
+        w = Path(tempfile.mkdtemp(prefix="helion_fa22_skel_"))
+        res = hx.cross_compile_skel(self.KERNEL, "", w, omit_adapter_c=True)
+        return hx, w, res
+
+    def test_dsp6_elf_and_three_symbols(self):
+        hx, _w, res = self._build()
+        self.assertIn("DSP6", hx.assert_hexagon_elf(res.so_path))
+        nm = subprocess.run(["nm", str(res.so_path)],
+                            capture_output=True, text=True).stdout
+        nm += subprocess.run(["nm", "-D", str(res.so_path)],
+                             capture_output=True, text=True).stdout
+        for sym in ("helion_hexagon_run_resident",
+                    "f_a1_k1_add_scalar", "f_a1_k2_mul_scalar"):
+            self.assertIn(sym, nm, f"missing symbol {sym}")
+
+    def test_resident_call_graph_references_resident_kernel_entry(self):
+        hx, _w, res = self._build()
+        dis = subprocess.run(["objdump", "-d", str(res.so_path)],
+                             capture_output=True, text=True).stdout
+        nm = subprocess.run(["nm", str(res.so_path)],
+                            capture_output=True, text=True).stdout
+        self.assertIn("helion_resident_kernel_entry", dis + nm)
+
+
 class TestResidentIdlClosure(unittest.TestCase):
     def test_idl_declares_run_resident(self):
         idl = (_DEVICE_DIR / "helion_hexagon.idl").read_text()
