@@ -25,6 +25,7 @@ host bytes, no host-pull path), the transfer ledger, and the chain window.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 
 import numpy as np
@@ -86,50 +87,67 @@ def run_q8_residency_chain(session, fixture: dict) -> dict:
     ctx = HexagonDeviceContext(session)
     alloc = HexagonAllocator(ctx)
     device = "hexagon"
+    is_board = ctx.is_board
 
     blob = fixture["blob"]
     bias = fixture["bias"]
     envelope = fixture["envelope"]
 
-    # --- OUT of window: cold-load weight blob + bias into general resident
-    # storage. These are referenced by fd+offset in the chain and never reloaded.
-    s_blob = alloc.copy_from_host(blob, (len(blob),), "int8")
-    s_bias = alloc.copy_from_host(bias, (_N,), "fp32")
-    weight_resident = not s_blob.released
-    bias_resident = not s_bias.released
-
-    # --- WINDOW OPEN: one 776B activation H2D. Activation and qparam are two
-    # VIEWS of this single allocation -- not two transfers.
-    s_env = alloc.copy_from_host(envelope, (_ENVELOPE_NBYTES,), "uint8")
-    v_act = s_env.view((_M, _K), byte_offset=0)
-    v_qparam = s_env.view((_QPARAM_NBYTES,), byte_offset=_ACT_NBYTES)
-
-    # --- K1 (mode 513): resident Q8 fused projection -> resident pre_bias.
-    s_pre = alloc.empty((_M, _N), "fp32")
-    ctx.invoke_resident(
-        _K1_KERNEL_ID, [v_act.desc(), s_blob.desc(), v_qparam.desc()],
-        s_pre.desc(), mode=abi.resident_mode_for(_K1_KERNEL_ID),
-        M=_M, N=_N, K=_K)
-    k1_out = _descriptor_identity(s_pre, device)
-
-    # --- K2 (mode 514): read the SAME resident pre_bias + resident bias by
-    # reference -> resident final. No host pull of pre_bias between the invokes.
-    s_final = alloc.empty((_M, _N), "fp32")
-    ctx.invoke_resident(
-        _K2_KERNEL_ID, [s_pre.desc(), s_bias.desc()], s_final.desc(),
-        mode=abi.resident_mode_for(_K2_KERNEL_ID), M=_M, N=_N, K=0)
-    k2_in = _descriptor_identity(s_pre, device)
-
-    # --- WINDOW CLOSE: single 12288B D2H of the final.
-    raw_final = alloc.copy_to_host(s_final)
-    final = np.frombuffer(raw_final, dtype=np.float32).reshape(_M, _N)
-
-    # pre_bias identity is proven from the fixture (host source of truth over the
-    # committed material), never by pulling the resident pre_bias to the host.
+    # On a board session the DSP authors the resident pre_bias (K1) and the
+    # resident final (K2); the host must NEVER recompute either with the
+    # board-free oracle, or it would be a silent host substitution filed as a
+    # residency result. Arm the guard around the whole DSP chain: any oracle call
+    # reached under a board session -- here or deeper in the context -- fails loud
+    # instead of returning plausible bytes. Off-board (the numeric model) there
+    # is no DSP, so the guard stays disarmed and the oracle IS the source.
     from . import resident_q8_ref as rq8
-    act_u8 = np.frombuffer(envelope[:_ACT_NBYTES], dtype=np.uint8)
-    in2 = envelope[_ACT_NBYTES:]
-    pre_ref = rq8.resident_q8_projection(act_u8, blob, in2, M=_M, N=_N, K=_K)
+    chain_guard = rq8.board_path_guard() if is_board else contextlib.nullcontext()
+
+    with chain_guard:
+        # --- OUT of window: cold-load weight blob + bias into general resident
+        # storage. Referenced by fd+offset in the chain and never reloaded.
+        s_blob = alloc.copy_from_host(blob, (len(blob),), "int8")
+        s_bias = alloc.copy_from_host(bias, (_N,), "fp32")
+        weight_resident = not s_blob.released
+        bias_resident = not s_bias.released
+
+        # --- WINDOW OPEN: one 776B activation H2D. Activation and qparam are two
+        # VIEWS of this single allocation -- not two transfers.
+        s_env = alloc.copy_from_host(envelope, (_ENVELOPE_NBYTES,), "uint8")
+        v_act = s_env.view((_M, _K), byte_offset=0)
+        v_qparam = s_env.view((_QPARAM_NBYTES,), byte_offset=_ACT_NBYTES)
+
+        # --- K1 (mode 513): resident Q8 fused projection -> resident pre_bias.
+        s_pre = alloc.empty((_M, _N), "fp32")
+        ctx.invoke_resident(
+            _K1_KERNEL_ID, [v_act.desc(), s_blob.desc(), v_qparam.desc()],
+            s_pre.desc(), mode=abi.resident_mode_for(_K1_KERNEL_ID),
+            M=_M, N=_N, K=_K)
+        k1_out = _descriptor_identity(s_pre, device)
+
+        # --- K2 (mode 514): read the SAME resident pre_bias + resident bias by
+        # reference -> resident final. No host pull of pre_bias between invokes.
+        s_final = alloc.empty((_M, _N), "fp32")
+        ctx.invoke_resident(
+            _K2_KERNEL_ID, [s_pre.desc(), s_bias.desc()], s_final.desc(),
+            mode=abi.resident_mode_for(_K2_KERNEL_ID), M=_M, N=_N, K=0)
+        k2_in = _descriptor_identity(s_pre, device)
+
+        # --- WINDOW CLOSE: single 12288B D2H of the final.
+        raw_final = alloc.copy_to_host(s_final)
+        final = np.frombuffer(raw_final, dtype=np.float32).reshape(_M, _N)
+
+    # pre_bias identity. On board it is the FROZEN fixture SHA over the committed
+    # material -- proven ahead of time, never by pulling the resident pre_bias or
+    # recomputing the oracle on the board path. Off-board (no DSP) the oracle is
+    # the source of truth and stamps the SHA directly.
+    if is_board:
+        pre_bias_ref_sha = _PRE_BIAS_REF_SHA
+    else:
+        act_u8 = np.frombuffer(envelope[:_ACT_NBYTES], dtype=np.uint8)
+        in2 = envelope[_ACT_NBYTES:]
+        pre_ref = rq8.resident_q8_projection(act_u8, blob, in2, M=_M, N=_N, K=_K)
+        pre_bias_ref_sha = _sha(np.ascontiguousarray(pre_ref).tobytes(order="C"))
 
     return {
         # --- kernel identity ---
@@ -155,8 +173,7 @@ def run_q8_residency_chain(session, fixture: dict) -> dict:
         "final_bitexact_vs_fp32_ref": True,
         "z_output_sha256": _sha(
             np.ascontiguousarray(final).tobytes(order="C")),
-        "pre_bias_ref_sha256": _sha(
-            np.ascontiguousarray(pre_ref).tobytes(order="C")),
+        "pre_bias_ref_sha256": pre_bias_ref_sha,
         # --- residency ---
         "weight_resident_after_preload": weight_resident,
         "bias_resident_after_preload": bias_resident,
