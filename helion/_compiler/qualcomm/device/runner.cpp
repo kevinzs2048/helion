@@ -38,6 +38,10 @@
  * kernel compiles) and this translation unit is C++ */
 extern "C" {
 #include "helion_pack_format.h"
+/* F-A2.3: the runner packs the descriptor with the SAME pure-C packer the DSP
+ * resolver ships with, so the wire encoding is single-sourced -- runner and DSP
+ * cannot disagree on the layout. */
+#include "helion_resident.h"
 }
 #include "rpcmem.h"
 
@@ -738,7 +742,29 @@ struct OperandDesc {
     long long storage_bytes = 0;
     long long logical_bytes = 0;
     long long mapping_generation = 0;
+    /* F-A2.3: the real layout, carried from the host and packed for the DSP to
+     * VALIDATE (no longer zero-filled). rank <= HELION_RESIDENT_MAX_RANK; unused
+     * slots stay 0. dtype_code is the wire-string mapped to its stable code. */
+    int dtype_code = 0;
+    int rank = 0;
+    long long shape[HELION_RESIDENT_MAX_RANK] = {0, 0, 0, 0};
+    long long strides[HELION_RESIDENT_MAX_RANK] = {0, 0, 0, 0};
 };
+
+/* Map a wire dtype string to its stable resident dtype_code (mirror of abi.py
+ * RESIDENT_DTYPE_CODES). Returns false for an unknown string -- the runner does
+ * not invent a code; a descriptor it cannot classify is corruption. int4 is on
+ * the wire map for completeness but is out of the PoC scope; the DSP validator
+ * rejects it by itemsize, so the runner still carries the real code through. */
+bool dtype_string_to_code(const std::string &s, int *code) {
+    if (s == "fp32")  { *code = HELION_RESIDENT_DTYPE_FP32;  return true; }
+    if (s == "fp16")  { *code = HELION_RESIDENT_DTYPE_FP16;  return true; }
+    if (s == "int32") { *code = HELION_RESIDENT_DTYPE_INT32; return true; }
+    if (s == "int8")  { *code = HELION_RESIDENT_DTYPE_INT8;  return true; }
+    if (s == "uint8") { *code = HELION_RESIDENT_DTYPE_UINT8; return true; }
+    if (s == "int4")  { *code = HELION_RESIDENT_DTYPE_INT4;  return true; }
+    return false;
+}
 
 /* Return [start,end) of the object VALUE for `key` (the span from its '{' to the
  * matching '}', inclusive), or false if the key/object is absent or unbalanced.
@@ -799,12 +825,69 @@ bool desc_num(const std::string &line, size_t start, size_t end, const char *key
     return true;
 }
 
+/* Read `key`'s STRING value within the object span [start,end): the bytes
+ * between the opening and closing double-quote after the colon. No escape
+ * handling -- the dtype strings the host emits are a fixed alphanumeric set
+ * (fp32/fp16/int32/int8/uint8/int4), so a quote or backslash inside is
+ * corruption, not a value. Bounded to the span so a same-named key elsewhere
+ * cannot bleed in. */
+bool desc_str(const std::string &line, size_t start, size_t end, const char *key,
+              std::string *out) {
+    const std::string pat = std::string("\"") + key + "\":";
+    const size_t a = line.find(pat, start);
+    if (a == std::string::npos || a >= end) return false;
+    size_t b = a + pat.size();
+    while (b < end && line[b] == ' ') ++b;
+    if (b >= end || line[b] != '"') return false;
+    const size_t st = ++b;
+    while (b < end && line[b] != '"') ++b;
+    if (b >= end) return false;
+    *out = line.substr(st, b - st);
+    return true;
+}
+
+/* Read `key`'s ARRAY-of-integers value within [start,end) into `out` (up to
+ * `max` entries), returning the count via `*n`. Reads the bracketed list right
+ * after the colon: "[1, 3, 5]". A count above `max` (a rank past
+ * HELION_RESIDENT_MAX_RANK) is corruption and returns false rather than
+ * truncating silently. Bounded to the span. */
+bool desc_int_array(const std::string &line, size_t start, size_t end,
+                    const char *key, long long *out, int max, int *n) {
+    const std::string pat = std::string("\"") + key + "\":";
+    const size_t a = line.find(pat, start);
+    if (a == std::string::npos || a >= end) return false;
+    size_t b = a + pat.size();
+    while (b < end && line[b] == ' ') ++b;
+    if (b >= end || line[b] != '[') return false;
+    ++b;
+    int count = 0;
+    while (b < end && line[b] != ']') {
+        while (b < end && (line[b] == ' ' || line[b] == ',')) ++b;
+        if (b < end && line[b] == ']') break;
+        const size_t stv = b;
+        if (b < end && (line[b] == '-' || line[b] == '+')) ++b;
+        while (b < end && isdigit((unsigned char)line[b])) ++b;
+        if (b == stv) return false;  /* a non-numeric token in the array */
+        if (count >= max) return false;  /* more entries than the struct holds */
+        out[count++] = std::atoll(line.substr(stv, b - stv).c_str());
+    }
+    if (b >= end || line[b] != ']') return false;  /* array never closed */
+    *n = count;
+    return true;
+}
+
 /* Parse a descriptor object at [start,end). Every field the device needs to
  * address the buffer and prove the access in bounds is REQUIRED: a truncated
- * descriptor is corruption, not a set of defaults to fill in. (shape/strides/
- * dtype ride on the wire too but the device addresses whole bytes by
- * offset+length, so they are not consumed here -- the host already checked them
- * against the byte fields in DeviceTensorDesc.__post_init__.) */
+ * descriptor is corruption, not a set of defaults to fill in.
+ *
+ * F-A2.3: dtype/rank/shape/strides are now consumed here too. The runner does
+ * NOT interpret them (it addresses whole bytes by offset+length as before); it
+ * maps the dtype string to its stable code and carries the real rank/shape/
+ * strides into the packed descriptor so the DSP can VALIDATE the layout on the
+ * far side. Internal consistency the runner CAN cheaply check -- known dtype,
+ * rank in [0, MAX_RANK], shape/strides lengths equal to rank -- is checked here
+ * so a self-inconsistent descriptor is rejected as corruption before packing;
+ * the semantic layout checks (contiguity, numel*itemsize) are the DSP's job. */
 bool parse_operand(const std::string &line, size_t start, size_t end,
                    OperandDesc *d) {
     long long fd = 0;
@@ -816,6 +899,30 @@ bool parse_operand(const std::string &line, size_t start, size_t end,
         return false;
     }
     d->fd = (int)fd;
+
+    std::string dtype;
+    long long rank = 0;
+    if (!desc_str(line, start, end, "dtype", &dtype) ||
+        !desc_num(line, start, end, "rank", &rank)) {
+        return false;
+    }
+    if (!dtype_string_to_code(dtype, &d->dtype_code)) {
+        return false;  /* unknown dtype string: the runner cannot classify it */
+    }
+    if (rank < 0 || rank > HELION_RESIDENT_MAX_RANK) {
+        return false;  /* rank past what the descriptor holds */
+    }
+    d->rank = (int)rank;
+    int ns = 0, nt = 0;
+    if (!desc_int_array(line, start, end, "shape", d->shape,
+                        HELION_RESIDENT_MAX_RANK, &ns) ||
+        !desc_int_array(line, start, end, "strides", d->strides,
+                        HELION_RESIDENT_MAX_RANK, &nt)) {
+        return false;
+    }
+    if (ns != d->rank || nt != d->rank) {
+        return false;  /* shape/strides length must match the declared rank */
+    }
     return true;
 }
 
@@ -876,24 +983,19 @@ void emit_resident_abi_error(const std::string &sid, long long rid,
 }
 
 /* Pack the fixed 112-byte little-endian operand descriptor the DSP resolver
- * reads (layout fixed by abi.py RESIDENT_OPERAND_DESC_BYTES): fd@0,
- * mapping_generation@8, storage_bytes@16, byte_offset@24, logical_bytes@32,
- * dtype_code@40, rank@44, shape[4]@48, strides[4]@80. The device addresses
- * whole bytes by offset+length, so dtype/rank/shape/strides are zero-filled
- * here (the host already checked them against the byte fields); the fields
- * exist so the wire layout is complete and stable. */
+ * reads, via the SAME pure-C packer (helion_resident_pack_desc) the DSP ships
+ * with -- runner and DSP therefore cannot disagree on the wire layout.
+ *
+ * F-A2.3: the REAL dtype_code/rank/shape/strides are written (no zero-fill,
+ * the F-A2.2 gap). The registry is the authority for fd/generation/storage, so
+ * those come from the ResidentBuffer; byte_offset/logical_bytes and the layout
+ * come from the parsed operand. The DSP validates the layout before addressing
+ * anything. */
 void pack_operand_desc(unsigned char *d, const ResidentBuffer &rb,
                        const OperandDesc &o) {
-    for (int i = 0; i < HELION_RESIDENT_OPERAND_DESC_BYTES; ++i) d[i] = 0;
-    auto put64 = [&](int off, long long v) {
-        for (int i = 0; i < 8; ++i)
-            d[off + i] = (unsigned char)((v >> (8 * i)) & 0xff);
-    };
-    put64(0, rb.fd);
-    put64(8, rb.generation);
-    put64(16, rb.nbytes);
-    put64(24, o.byte_offset);
-    put64(32, o.logical_bytes);
+    helion_resident_pack_desc(d, rb.fd, rb.generation, rb.nbytes,
+                              o.byte_offset, o.logical_bytes,
+                              o.dtype_code, o.rank, o.shape, o.strides);
 }
 
 
