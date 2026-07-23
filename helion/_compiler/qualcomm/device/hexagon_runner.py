@@ -138,6 +138,11 @@ def runner_fingerprint(tc: NdkToolchain, sdk_root: Path) -> dict[str, object]:
         # the runner links the blob validator now, so a validator change must
         # invalidate the runner binary like any other source change
         "blob_validator_sha256": _sha256_text(_pack_format().BLOB_CHECK_C),
+        # F-A2.3: the runner links the DSP's pure-C descriptor packer/validator.
+        # A change to either the source or the layout header must invalidate the
+        # runner binary, same as any other linked source.
+        "resident_c_sha256": _sha256_file(d / "helion_resident.c"),
+        "resident_h_sha256": _sha256_file(d / "helion_resident.h"),
         "ndk_version": tc.version,
         "cflags": list(RUNNER_CFLAGS),
         "ldflags": list(RUNNER_LDFLAGS),
@@ -179,14 +184,23 @@ def build_runner(
     hpk_c = workdir / "hpk_check.c"
     hpk_o = workdir / "hpk_check.o"
     hpk_c.write_text(_pack_format().BLOB_CHECK_C)
+    # F-A2.3: the runner packs the operand descriptor with the SAME pure-C
+    # packer the DSP resolver ships with (helion_resident.c), so the wire layout
+    # is single-sourced -- a runner/DSP disagreement on the descriptor is a build
+    # error, not a silent skew. Compiled as C (it is the DSP's C source) and
+    # linked into the C++ runner via extern "C".
+    res_o = workdir / "helion_resident.o"
     steps = [
         # stub as C -- it is C, and a C++ compiler mis-handles it
         [str(tc.cc), *RUNNER_CFLAGS, *inc, "-c", str(d / "helion_hexagon_stub.c"),
          "-o", str(stub_o)],
         [str(tc.cc), *RUNNER_CFLAGS, *inc, "-c", str(hpk_c), "-o", str(hpk_o)],
+        [str(tc.cc), *RUNNER_CFLAGS, *inc, "-c", str(d / "helion_resident.c"),
+         "-o", str(res_o)],
         [str(tc.cxx), *RUNNER_CFLAGS, "-std=c++17", *inc, "-c", str(d / "runner.cpp"),
          "-o", str(runner_o)],
         [str(tc.cxx), *RUNNER_LDFLAGS, str(runner_o), str(stub_o), str(hpk_o),
+         str(res_o),
          f"-L{root}/ipc/fastrpc/remote/ship/android_aarch64", "-lcdsprpc", "-llog",
          "-o", str(exe)],
     ]
@@ -206,6 +220,7 @@ def build_runner(
     stub_o.unlink(missing_ok=True)
     runner_o.unlink(missing_ok=True)
     hpk_o.unlink(missing_ok=True)
+    res_o.unlink(missing_ok=True)
     return RunnerBuild(path=exe, manifest_path=manifest, fingerprint=fp)
 
 
