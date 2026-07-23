@@ -1,0 +1,41 @@
+{
+  "note": "Phase F-A3 real GPT-2 layer-0 mlp.c_fc Q8 residency material. Bytes are opaque; reconstructible via generate.py from the cached checkpoint + the frozen torchao recipe + pack_format.",
+  "schema": "phase_f.a3.fixture.v1",
+  "model_case": "gpt2.layer0.mlp.c_fc",
+  "shape": {
+    "M": 1,
+    "K": 768,
+    "N": 3072,
+    "k_block": 256
+  },
+  "layout_name": "LAYOUT_HELION_Q8X4X2_KBLOCK_V1",
+  "prompt": "The DSP runs the projections.",
+  "files": {
+    "blob": "cfc_blob.bin",
+    "bias": "cfc_bias.bin",
+    "envelope": "cfc_envelope.bin"
+  },
+  "nbytes": {
+    "blob": 2433152,
+    "bias": 12288,
+    "envelope": 776
+  },
+  "sha256": {
+    "blob": "3dd6ca66ad7da9cca1d0247093f1ca29bcbbb582affdb8ee6f6e187f867e209f",
+    "bias": "d71a74a230d32edd0a3e2562ba65a4cbc8ca1d1ff918a5f53468b0d096ad0086",
+    "envelope": "b58f209917e0c9d433aedac642a993304151d6e6b865201de60a405f3bd6f337",
+    "pre_bias": "fa00950724fb110b0701f2ad7aa1ece51ef2c464abef1d2f0b21c015e26353fe",
+    "final": "6c26bf5a9db3bfcdf380d4aec901242301acc86f287779135db1164765cfc00c"
+  },
+  "provenance": {
+    "model_id": "openai-community/gpt2",
+    "model_revision": "607a30d783dfa663caf39e06633721c8d4cfcd7e",
+    "checkpoint_sha256": "248dfc3911869ec493c76e65bf2fcf7f615828b0254c12b473182f0f81d3a707",
+    "weight_state_key": "transformer.h.0.mlp.c_fc.weight",
+    "bias_state_key": "transformer.h.0.mlp.c_fc.bias",
+    "helion_commit": "cc21f9a42d7e2437a9dfee7fc2ce1f019d7def8a",
+    "helion_pack_format_sha256": "996e14ff3a67cda4b08269ced2d3c7127fc44479b8180998bf2d9ef4b66a4457",
+    "helion_weight_pack_sha256": "0b7c68da040b5282c2c78daf041360f1d731f7220c548f828980a5319bc3de0a",
+    "resident_q8_ref_sha256": "cf7e78e1f2ab6074baa06e2041985f64265db0f8bfdf663e32c269d52970d3b5"
+  }
+}
