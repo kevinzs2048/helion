@@ -10,10 +10,17 @@ cross-build, and the symbol/call-graph evidence are all proven here.
 
 from __future__ import annotations
 
+import ctypes
 import os
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 
 from helion._compiler.qualcomm.device import abi
+
+_DEVICE_DIR = Path(__file__).resolve().parents[1] / \
+    "helion/_compiler/qualcomm/device"
 
 
 class TestResidentEntrypointABI(unittest.TestCase):
@@ -39,6 +46,60 @@ class TestResidentEntrypointABI(unittest.TestCase):
         self.assertIn("HELION_RESIDENT_ENTRY_ABI_VERSION 2", h)
         self.assertIn("HELION_RESIDENT_OPERAND_DESC_BYTES 112", h)
         self.assertIn("HEX_ERR_RES_MAP_FAILED", h)
+
+
+def _build_resident_native():
+    """Compile helion_resident.c with the host compiler into a .so for ctypes.
+    Proves the resolver arithmetic board-free; the DSP compiles the same file."""
+    td = Path(tempfile.mkdtemp(prefix="helion_res_native_"))
+    so = td / "libhelion_resident.so"
+    src = _DEVICE_DIR / "helion_resident.c"
+    r = subprocess.run(
+        ["cc", "-fPIC", "-shared", "-I", str(_DEVICE_DIR), str(src), "-o", str(so)],
+        capture_output=True, text=True)
+    if r.returncode != 0:
+        raise AssertionError(f"native build failed:\n{r.stderr}")
+    return ctypes.CDLL(str(so))
+
+
+class TestResidentResolverNative(unittest.TestCase):
+    def setUp(self):
+        self.lib = _build_resident_native()
+
+    def _resolve(self, reg_base, reg_size, reg_gen, byte_offset, logical_bytes,
+                 desc_gen, desc_storage):
+        # int helion_resident_resolve(long long reg_base,long long reg_size,
+        #   long long reg_gen,long long byte_offset,long long logical_bytes,
+        #   long long desc_gen,long long desc_storage,long long* out_addr)
+        out = ctypes.c_longlong(0)
+        rc = self.lib.helion_resident_resolve(
+            ctypes.c_longlong(reg_base), ctypes.c_longlong(reg_size),
+            ctypes.c_longlong(reg_gen), ctypes.c_longlong(byte_offset),
+            ctypes.c_longlong(logical_bytes), ctypes.c_longlong(desc_gen),
+            ctypes.c_longlong(desc_storage), ctypes.byref(out))
+        return rc, out.value
+
+    def test_offset_zero_addresses_base(self):
+        rc, addr = self._resolve(0x10000, 64, 7, 0, 16, 7, 64)
+        self.assertEqual(rc, 0)  # HEX_OK
+        self.assertEqual(addr, 0x10000)
+
+    def test_nonzero_offset_addresses_base_plus_offset(self):
+        rc, addr = self._resolve(0x10000, 64, 7, 8, 16, 7, 64)
+        self.assertEqual(rc, 0)
+        self.assertEqual(addr, 0x10000 + 8)
+
+    def test_stale_generation_rejected(self):
+        rc, _ = self._resolve(0x10000, 64, 7, 0, 16, 6, 64)
+        self.assertEqual(rc, 1102)  # HEX_ERR_RES_STALE_GEN
+
+    def test_out_of_bounds_rejected(self):
+        rc, _ = self._resolve(0x10000, 64, 7, 56, 16, 7, 64)
+        self.assertEqual(rc, 1103)  # 56+16 > 64
+
+    def test_storage_skew_rejected(self):
+        rc, _ = self._resolve(0x10000, 64, 7, 0, 16, 7, 128)
+        self.assertEqual(rc, 1104)  # desc_storage 128 != reg_size 64
 
 
 if __name__ == "__main__":
