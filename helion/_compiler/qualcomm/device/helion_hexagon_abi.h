@@ -22,11 +22,45 @@
 #define HELION_RESIDENT_ENTRY_ABI_VERSION 2
 #define HELION_RESIDENT_OPERAND_DESC_BYTES 112
 #define HELION_RESIDENT_MAX_RANK 4
-#define HEX_ERR_RES_UNKNOWN_FD   1101    /* resident operand fd not registered */
-#define HEX_ERR_RES_STALE_GEN    1102    /* resident descriptor generation is stale */
-#define HEX_ERR_RES_OOB          1103    /* resident operand range exceeds storage */
-#define HEX_ERR_RES_STORAGE_SKEW 1104    /* resident storage size disagrees with registry */
-#define HEX_ERR_RES_MAP_FAILED   1105    /* resident fd could not be mapped on the DSP */
-#define HEX_ERR_RES_BAD_STRIDES  1106    /* resident operand strides are not contiguous */
+#define HEX_ERR_RES_UNKNOWN_FD     1101    /* resident operand fd not registered */
+#define HEX_ERR_RES_STALE_GEN      1102    /* resident descriptor generation is stale */
+#define HEX_ERR_RES_OOB            1103    /* resident operand range exceeds storage */
+#define HEX_ERR_RES_STORAGE_SKEW   1104    /* resident storage size disagrees with registry */
+#define HEX_ERR_RES_MAP_FAILED     1105    /* resident fd could not be mapped on the DSP */
+#define HEX_ERR_RES_BAD_STRIDES    1106    /* resident operand strides are not contiguous */
+#define HEX_ERR_RES_BAD_DTYPE      1107    /* resident operand dtype unknown or unsupported */
+#define HEX_ERR_RES_BAD_RANK       1108    /* resident operand rank outside supported range */
+#define HEX_ERR_RES_BAD_SHAPE      1109    /* resident operand shape disagrees with byte length */
+#define HEX_ERR_RES_MISALIGNED     1110    /* resident byte fields not aligned to element size */
+
+/* resident descriptor: dtype codes (runner writes, DSP validates) */
+#define HELION_RESIDENT_DTYPE_FP32   0
+#define HELION_RESIDENT_DTYPE_FP16   1
+#define HELION_RESIDENT_DTYPE_INT32  2
+#define HELION_RESIDENT_DTYPE_INT8   3
+#define HELION_RESIDENT_DTYPE_UINT8  4
+#define HELION_RESIDENT_DTYPE_INT4   5
+
+/* resident descriptor: itemsize by dtype_code (0 = unsupported dtype). Indexed
+ * by the dtype_code read off the descriptor. */
+#define HELION_RESIDENT_DTYPE_ITEMSIZE_TABLE { \
+    4, /* code 0 = fp32 */ \
+    2, /* code 1 = fp16 */ \
+    4, /* code 2 = int32 */ \
+    1, /* code 3 = int8 */ \
+    1, /* code 4 = uint8 */ \
+    0, /* code 5 = int4 */ \
+}
+
+/* resident descriptor: field byte offsets (little-endian, 112-byte struct) */
+#define HELION_RESIDENT_DESC_OFF_FD        0
+#define HELION_RESIDENT_DESC_OFF_GENERATION 8
+#define HELION_RESIDENT_DESC_OFF_STORAGE_BYTES 16
+#define HELION_RESIDENT_DESC_OFF_BYTE_OFFSET 24
+#define HELION_RESIDENT_DESC_OFF_LOGICAL_BYTES 32
+#define HELION_RESIDENT_DESC_OFF_DTYPE_CODE 40
+#define HELION_RESIDENT_DESC_OFF_RANK      44
+#define HELION_RESIDENT_DESC_OFF_SHAPE     48
+#define HELION_RESIDENT_DESC_OFF_STRIDES   80
 
 #endif /* HELION_HEXAGON_ABI_H */

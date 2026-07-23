@@ -97,6 +97,19 @@ RESIDENT_DTYPE_CODES = {
     "int4": 5,
 }
 
+# dtype_code -> element size in bytes, for the DSP-side layout validator. int4 is
+# sub-byte (two nibbles per byte) and is NOT part of the F-A2.3 PoC scope, so it
+# has no whole-byte itemsize here; a descriptor carrying it is rejected as an
+# unsupported dtype rather than silently mis-sized. Keyed by CODE (not name) so
+# the C mirror can index it by the dtype_code it just read off the descriptor.
+RESIDENT_DTYPE_ITEMSIZE = {
+    RESIDENT_DTYPE_CODES["fp32"]: 4,
+    RESIDENT_DTYPE_CODES["fp16"]: 2,
+    RESIDENT_DTYPE_CODES["int32"]: 4,
+    RESIDENT_DTYPE_CODES["int8"]: 1,
+    RESIDENT_DTYPE_CODES["uint8"]: 1,
+}
+
 # resident abi-error codes (1000..1999 band, so rc_band -> "abi_error" and the
 # host raises DeviceTensorABIError; the kernel never ran, the session survives).
 HEX_ERR_RES_UNKNOWN_FD = 1101  # operand fd not registered in this domain
@@ -105,6 +118,10 @@ HEX_ERR_RES_OOB = 1103  # [byte_offset, +logical_bytes) exceeds storage_bytes
 HEX_ERR_RES_STORAGE_SKEW = 1104  # descriptor storage_bytes != registered size
 HEX_ERR_RES_MAP_FAILED = 1105  # HAP_mmap_get failed for the fd
 HEX_ERR_RES_BAD_STRIDES = 1106  # non-contiguous / negative strides (unsupported)
+HEX_ERR_RES_BAD_DTYPE = 1107  # dtype_code unknown or unsupported for this PoC
+HEX_ERR_RES_BAD_RANK = 1108  # rank outside [1, RESIDENT_MAX_RANK]
+HEX_ERR_RES_BAD_SHAPE = 1109  # numel*itemsize != logical_bytes, or a negative dim
+HEX_ERR_RES_MISALIGNED = 1110  # byte_offset / logical_bytes not a multiple of itemsize
 
 ERROR_NAMES = {
     HEX_ERR_ABI_VERSION: "ABI version mismatch (host vs skel)",
@@ -118,6 +135,10 @@ ERROR_NAMES = {
     HEX_ERR_RES_STORAGE_SKEW: "resident storage size disagrees with registry",
     HEX_ERR_RES_MAP_FAILED: "resident fd could not be mapped on the DSP",
     HEX_ERR_RES_BAD_STRIDES: "resident operand strides are not contiguous",
+    HEX_ERR_RES_BAD_DTYPE: "resident operand dtype unknown or unsupported",
+    HEX_ERR_RES_BAD_RANK: "resident operand rank outside supported range",
+    HEX_ERR_RES_BAD_SHAPE: "resident operand shape disagrees with byte length",
+    HEX_ERR_RES_MISALIGNED: "resident byte fields not aligned to element size",
 }
 
 # --- dtype rules -------------------------------------------------------------
@@ -192,7 +213,7 @@ def render_c_header() -> str:
         )
     )
     res_errs = "\n".join(
-        f"#define {name:<24} {value:<7} /* {ERROR_NAMES[value]} */"
+        f"#define {name:<26} {value:<7} /* {ERROR_NAMES[value]} */"
         for name, value in (
             ("HEX_ERR_RES_UNKNOWN_FD", HEX_ERR_RES_UNKNOWN_FD),
             ("HEX_ERR_RES_STALE_GEN", HEX_ERR_RES_STALE_GEN),
@@ -200,6 +221,40 @@ def render_c_header() -> str:
             ("HEX_ERR_RES_STORAGE_SKEW", HEX_ERR_RES_STORAGE_SKEW),
             ("HEX_ERR_RES_MAP_FAILED", HEX_ERR_RES_MAP_FAILED),
             ("HEX_ERR_RES_BAD_STRIDES", HEX_ERR_RES_BAD_STRIDES),
+            ("HEX_ERR_RES_BAD_DTYPE", HEX_ERR_RES_BAD_DTYPE),
+            ("HEX_ERR_RES_BAD_RANK", HEX_ERR_RES_BAD_RANK),
+            ("HEX_ERR_RES_BAD_SHAPE", HEX_ERR_RES_BAD_SHAPE),
+            ("HEX_ERR_RES_MISALIGNED", HEX_ERR_RES_MISALIGNED),
+        )
+    )
+    # dtype_code defines: the runner maps a wire dtype string to one of these,
+    # the DSP validator switches on it. Rendered from RESIDENT_DTYPE_CODES so the
+    # C names cannot drift from the Python source of truth.
+    dtype_codes = "\n".join(
+        f"#define HELION_RESIDENT_DTYPE_{name.upper():<6} {code}"
+        for name, code in RESIDENT_DTYPE_CODES.items()
+    )
+    # itemsize mirror, keyed by dtype_code, for the layout validator. int4 is
+    # deliberately absent (sub-byte, out of PoC scope): 0 means "no whole-byte
+    # itemsize -> unsupported dtype", which the validator rejects.
+    itemsize_rows = " \\\n".join(
+        f"    {RESIDENT_DTYPE_ITEMSIZE.get(code, 0)}, /* code {code} = {name} */"
+        for name, code in sorted(RESIDENT_DTYPE_CODES.items(), key=lambda kv: kv[1])
+    )
+    # descriptor field byte offsets: one source for runner pack, DSP resolve, DSP
+    # validate. Magic numbers in three files was the F-A2.2 foot-gun.
+    offsets = "\n".join(
+        f"#define {name:<34} {off}"
+        for name, off in (
+            ("HELION_RESIDENT_DESC_OFF_FD", 0),
+            ("HELION_RESIDENT_DESC_OFF_GENERATION", 8),
+            ("HELION_RESIDENT_DESC_OFF_STORAGE_BYTES", 16),
+            ("HELION_RESIDENT_DESC_OFF_BYTE_OFFSET", 24),
+            ("HELION_RESIDENT_DESC_OFF_LOGICAL_BYTES", 32),
+            ("HELION_RESIDENT_DESC_OFF_DTYPE_CODE", 40),
+            ("HELION_RESIDENT_DESC_OFF_RANK", 44),
+            ("HELION_RESIDENT_DESC_OFF_SHAPE", 48),
+            ("HELION_RESIDENT_DESC_OFF_STRIDES", 80),
         )
     )
     return f"""/* GENERATED from helion/_compiler/qualcomm/device/abi.py -- DO NOT EDIT.
@@ -223,6 +278,18 @@ def render_c_header() -> str:
 #define HELION_RESIDENT_OPERAND_DESC_BYTES {RESIDENT_OPERAND_DESC_BYTES}
 #define HELION_RESIDENT_MAX_RANK {RESIDENT_MAX_RANK}
 {res_errs}
+
+/* resident descriptor: dtype codes (runner writes, DSP validates) */
+{dtype_codes}
+
+/* resident descriptor: itemsize by dtype_code (0 = unsupported dtype). Indexed
+ * by the dtype_code read off the descriptor. */
+#define HELION_RESIDENT_DTYPE_ITEMSIZE_TABLE {{ \\
+{itemsize_rows} \\
+}}
+
+/* resident descriptor: field byte offsets (little-endian, 112-byte struct) */
+{offsets}
 
 #endif /* HELION_HEXAGON_ABI_H */
 """
