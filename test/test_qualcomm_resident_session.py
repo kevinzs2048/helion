@@ -8,10 +8,13 @@ reaching for the transport, and that nothing silently resurrects it.
 
 from __future__ import annotations
 
+import json
 import unittest
 from pathlib import Path
 
+from helion._compiler.qualcomm.device import hexagon_runner as hr
 from helion._compiler.qualcomm.device.hexagon_runner import ResidentSession
+from helion._compiler.qualcomm.device.hexagon_runner import RUNNER_PROTOCOL_VERSION
 from helion._compiler.qualcomm.device.hexagon_runner import SessionState
 from helion._compiler.qualcomm.hexagon_device import DeviceDispatchError
 from helion._compiler.qualcomm.hexagon_device import SessionInvalidatedError
@@ -85,6 +88,117 @@ class TestStateMachine(unittest.TestCase):
         s._request_id += 1
         s._request_id += 1
         self.assertEqual(s._request_id, 2)
+
+
+class _ScriptedProc:
+    """A stand-in for the adb Popen: it hands `open()` exactly one READY line
+    and swallows the kill. No device, no adb, no subprocess -- the READY the
+    host parses is the one the test wrote, so the host's protocol gate is what
+    is under test, not the transport."""
+
+    def __init__(self, ready_line: str) -> None:
+        import io
+
+        self.stdout = io.StringIO(ready_line + "\n")
+        self._alive = True
+
+    def poll(self):
+        return None if self._alive else 0
+
+    def kill(self):
+        self._alive = False
+
+    def wait(self, timeout=None):
+        return 0
+
+
+class _open_over_ready:
+    """Run the REAL ResidentSession.open() gate against a scripted READY.
+
+    Everything open() does before reading READY is device I/O (mkdir/push/chmod
+    /Popen); we replace exactly those with no-ops and feed a fixed READY line,
+    so the code path that runs is the host's version check at open()'s READY
+    handling -- unchanged."""
+
+    def __init__(self, ready: dict) -> None:
+        self._ready = ready
+
+    def __enter__(self):
+        self._session = _session()
+        self._session.session_id = "sess0"
+        proc = _ScriptedProc(json.dumps({**self._ready}))
+
+        self._saved = {
+            "_sh": hr._sh,
+            "Popen": hr.subprocess.Popen,
+            "run": hr.subprocess.run,
+            "select": hr.select.select,
+        }
+        hr._sh = lambda *a, **k: ""
+        hr.subprocess.Popen = lambda *a, **k: proc
+        # a rejected handshake calls _kill(), which would shell out to adb to
+        # reap the remote pid; there is no device here, so no-op the reap.
+        hr.subprocess.run = lambda *a, **k: None
+        hr.select.select = lambda *a, **k: ([proc.stdout], [], [])
+        return self._session
+
+    def __exit__(self, *exc):
+        hr._sh = self._saved["_sh"]
+        hr.subprocess.Popen = self._saved["Popen"]
+        hr.subprocess.run = self._saved["run"]
+        hr.select.select = self._saved["select"]
+        return False
+
+
+class TestControlProtocolV5(unittest.TestCase):
+    """F-A2.4: the runner control-protocol is pinned to 5 -- lockstep with host,
+    reported by the off-board READY model, accepted at 5 and refused at 4.
+
+    5 exists because v5 added the resident FD+descriptor invoke path
+    (invoke_resident) and the DSP-authored evidence a v4 runner never emits; a
+    v4 runner talking to a v5 host is a silent contract skew, so the handshake
+    is exact-match with no downgrade.
+    """
+
+    def _ready(self, version: int) -> dict:
+        return {"event": "ready", "session_id": "sess0",
+                "protocol_version": version, "pid": 4321}
+
+    def test_host_constant_is_5(self):
+        self.assertEqual(RUNNER_PROTOCOL_VERSION, 5)
+
+    def test_runner_source_defines_the_same_version(self):
+        src = (Path(hr.__file__).parent / "runner.cpp").read_text()
+        self.assertIn(
+            f"#define HELION_RUNNER_PROTOCOL_VERSION {RUNNER_PROTOCOL_VERSION}", src)
+        self.assertNotIn("#define HELION_RUNNER_PROTOCOL_VERSION 4", src)
+
+    def test_offboard_ready_model_reports_5(self):
+        # the board-free READY the host parses advertises protocol 5
+        with _open_over_ready(self._ready(5)) as s:
+            ready = s.open()
+        self.assertEqual(ready["protocol_version"], 5)
+        self.assertIs(s.state, SessionState.OPEN)
+
+    def test_host_accepts_5(self):
+        with _open_over_ready(self._ready(5)) as s:
+            s.open()  # no raise
+            self.assertIs(s.state, SessionState.OPEN)
+
+    def test_host_refuses_4(self):
+        # the exact skew B hit at preflight: a v4 runner against a v5 host
+        with _open_over_ready(self._ready(4)) as s:
+            with self.assertRaises(DeviceDispatchError) as cm:
+                s.open()
+        self.assertIn("control-protocol", str(cm.exception))
+        self.assertIsNot(s.state, SessionState.OPEN)
+
+    def test_host_refuses_other_versions(self):
+        for bad in (0, 3, 6, "5", None):
+            with _open_over_ready(self._ready(bad)) as s:
+                with self.assertRaises(DeviceDispatchError):
+                    s.open()
+            self.assertIsNot(s.state, SessionState.OPEN)
 
 
 class TestReturnCodeBands(unittest.TestCase):

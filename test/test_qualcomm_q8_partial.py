@@ -268,16 +268,57 @@ class TestRunnerControlProtocol(unittest.TestCase):
         self.assertEqual(hr.invoke_us(status), 7.0)
         self.assertIs(hr.canary_ok(status), True)
 
+    def _invoke_timing_intervals(self, src):
+        """Every monotonic invoke-timing window in runner.cpp, as source text.
+
+        Each handler stamps its own ``t0_us``/``invoke_us`` pair around exactly
+        the FastRPC call it dispatches; we return one string per window so a
+        handler can be checked against ITS OWN interval, not the union."""
+        open_m = "const long long t0_us = now_us();"
+        close_m = "const long long invoke_us = now_us() - t0_us;"
+        spans = []
+        pos = 0
+        while True:
+            i = src.find(open_m, pos)
+            if i < 0:
+                break
+            j = src.index(close_m, i)
+            spans.append(src[i:j])
+            pos = j + len(close_m)
+        return spans
+
     def test_invoke_us_uses_a_monotonic_clock(self):
+        # F-A2.4 note: this assertion was RED at parent 856ef4d2 -- F-A2.2
+        # introduced the resident handler (helion_hexagon_run_resident) but the
+        # test still recognized only the legacy call name. There are now two
+        # independent invoke handlers, each with its own monotonic-timing
+        # interval, and each must be verified in its OWN interval so fixing the
+        # resident coverage cannot silently drop the legacy regression coverage.
         src = (Path(hr.__file__).parent / "runner.cpp").read_text()
         self.assertIn("CLOCK_MONOTONIC", src)
-        # measured around the FastRPC call only -- not around push/pull/open
-        i = src.index("const long long t0_us = now_us();")
-        j = src.index("const long long invoke_us = now_us() - t0_us;")
-        between = src[i:j]
-        self.assertIn("helion_hexagon_run(", between)
-        for outside in ("adb", "rpcmem_alloc", "fopen", "helion_hexagon_open"):
-            self.assertNotIn(outside, between)
+        intervals = self._invoke_timing_intervals(src)
+
+        # legacy pointer-entry handler: helion_hexagon_run( -- note the resident
+        # call is helion_hexagon_run_resident(, so "run(" does not match it.
+        legacy = [b for b in intervals if "helion_hexagon_run(" in b]
+        self.assertEqual(
+            len(legacy), 1,
+            "exactly one timing interval must wrap the legacy helion_hexagon_run(")
+
+        # resident FD+descriptor handler: helion_hexagon_run_resident(
+        resident = [b for b in intervals if "helion_hexagon_run_resident(" in b]
+        self.assertEqual(
+            len(resident), 1,
+            "exactly one timing interval must wrap helion_hexagon_run_resident(")
+
+        # the two handlers are distinct intervals -- not the same window matched
+        # twice by a substring relation.
+        self.assertIsNot(legacy[0], resident[0])
+
+        # each interval measures the FastRPC call ONLY -- not push/pull/open.
+        for between in (legacy[0], resident[0]):
+            for outside in ("adb", "rpcmem_alloc", "fopen", "helion_hexagon_open"):
+                self.assertNotIn(outside, between)
 
     def test_canary_is_beyond_the_declared_length(self):
         """The RPC must still receive the EXACT logical byte count."""

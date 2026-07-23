@@ -133,7 +133,13 @@ long long now_us() {
  * it is a version bump with an exact-match handshake and no downgrade: a v3
  * host assumes one slot and would read a hit as proof the previous put was
  * still resident. */
-#define HELION_RUNNER_PROTOCOL_VERSION 4
+/* v5 adds the resident FD+descriptor invoke path (`invoke_resident`,
+ * F-A2.2/F-A2.3): a reply now carries the DSP-authored residency evidence and
+ * the fd/offset/generation/span the host pairs K1.out against K2.in on. A v4
+ * host has no invoke_resident contract and no evidence re-check, so this is a
+ * version bump with an exact-match handshake and no downgrade -- the host
+ * (RUNNER_PROTOCOL_VERSION 5) rejects any runner that does not report 5. */
+#define HELION_RUNNER_PROTOCOL_VERSION 5
 
 /* Inline payloads are bounded: the JSON line is read into memory, so an
  * unbounded field is a denial of service and a silent truncation risk.
