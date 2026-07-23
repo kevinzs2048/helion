@@ -58,6 +58,18 @@ def _unpack_qparam(in2: bytes, M: int):
     return azp, ascale
 
 
+def logical_weight_from_blob(blob: bytes, K: int, N: int) -> np.ndarray:
+    """The logical int8 [K,N] weight recovered FROM the packed blob.
+
+    This is the single packed source's view of the weight material -- the tensor
+    whose content SHA is the frozen F-B3 ``q8_weight_logical`` identity. Exposed
+    so identity checks hash the same recovered weight the projection consumes,
+    never a separately threaded copy.
+    """
+    w_logical, _wscale, _sumw = _unpack_blob(blob, K, N)
+    return w_logical.astype(np.int8)
+
+
 def resident_q8_projection(act_u8: np.ndarray, blob: bytes, in2: bytes, *,
                            M: int, N: int, K: int) -> np.ndarray:
     """Mode 513 K1: pre-bias fp32 [M,N] from the resident Q8 fused projection.
