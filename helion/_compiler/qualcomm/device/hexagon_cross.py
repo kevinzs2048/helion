@@ -178,6 +178,10 @@ def build_fingerprint(
         "resident_h_sha256": _sha256_file(d / "helion_resident.h"),
         "resident_c_sha256": _sha256_file(d / "helion_resident.c"),
         "resident_kernels_sha256": _sha256_file(d / "helion_resident_kernels.c"),
+        # F-A3.4b: the native resident Q8 projection + bias-add source links into
+        # every resident skel; a change to it must invalidate the object.
+        "resident_q8_native_sha256": _sha256_file(
+            d / "helion_resident_q8_native.c"),
         "compiler": str(toolchain.clang),
         "compiler_version": toolchain.version,
         "dsp_arch": toolchain.dsp_arch,
@@ -260,6 +264,10 @@ def cross_compile_skel(
         # per-ABI skel, compiled on every build like the wrapper itself.
         d / "helion_resident.c",
         d / "helion_resident_kernels.c",
+        # F-A3.4b: the dispatcher routes modes 513/514 into the native resident
+        # Q8 projection + bias-add, rendered from the proven cores. It links into
+        # every resident skel beside the dispatcher.
+        d / "helion_resident_q8_native.c",
     ]
     if not omit_adapter_c:
         sources.append(adapter_path)

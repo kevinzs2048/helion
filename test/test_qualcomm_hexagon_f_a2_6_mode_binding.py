@@ -298,13 +298,16 @@ class TestHostReverifiesEvidenceMode(unittest.TestCase):
 def _build_kernels_native():
     """Compile the REAL helion_resident_kernels.c (mode dispatcher + K1/K2) with
     the host compiler so the mode->kernel selection is proven on the same source
-    the DSP builds. The header supplies the mode defines it switches on."""
+    the DSP builds. The header supplies the mode defines it switches on. Since
+    F-A3.4 the dispatcher routes modes 513/514 into helion_resident_q8_native.c,
+    so that source is linked in too -- the same pair the resident skel builds."""
     td = Path(tempfile.mkdtemp(prefix="helion_kentry_native_"))
     so = td / "libhelion_kernels.so"
-    src = _DEVICE_DIR / "helion_resident_kernels.c"
+    srcs = [_DEVICE_DIR / "helion_resident_kernels.c",
+            _DEVICE_DIR / "helion_resident_q8_native.c"]
     r = subprocess.run(
-        ["cc", "-fPIC", "-shared", "-I", str(_DEVICE_DIR), str(src),
-         "-o", str(so)],
+        ["cc", "-fPIC", "-shared", "-ffp-contract=off",
+         "-I", str(_DEVICE_DIR), *[str(s) for s in srcs], "-o", str(so)],
         capture_output=True, text=True)
     if r.returncode != 0:
         raise AssertionError(f"native build failed:\n{r.stderr}")
@@ -322,11 +325,14 @@ class TestNativeKernelEntryDispatchesByMode(unittest.TestCase):
         n = len(vals)
         in_buf = (ctypes.c_float * n)(*vals)
         out_buf = (ctypes.c_float * n)(*([0.0] * n))
+        null = ctypes.POINTER(ctypes.c_ubyte)()
         rc = self.lib.helion_resident_kernel_entry(
             ctypes.c_int(mode),
+            ctypes.c_int(0), ctypes.c_int(0), ctypes.c_int(0),  # M, N, K
+            ctypes.c_float(eps),
             ctypes.cast(in_buf, ctypes.POINTER(ctypes.c_ubyte)), ctypes.c_int(n),
-            ctypes.cast(out_buf, ctypes.POINTER(ctypes.c_ubyte)), ctypes.c_int(n),
-            ctypes.c_float(eps))
+            null, ctypes.c_int(0), null, ctypes.c_int(0),  # in1, in2 unused
+            ctypes.cast(out_buf, ctypes.POINTER(ctypes.c_ubyte)), ctypes.c_int(n))
         return rc, list(out_buf)
 
     def test_mode_1_adds_the_scalar(self):

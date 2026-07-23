@@ -49,12 +49,16 @@ int helion_kernel_entry(int mode, int M, int N, int K, float eps,
                         unsigned char *out0, int out0Len);
 #endif
 
-/* Provided by the resident kernels support source (F-A2.2/F-A2.3). Selects
- * K1/K2 by mode over already-resolved DSP pointers; the element counts are the
- * numel parsed from the descriptor, not re-derived from byte lengths. */
-int helion_resident_kernel_entry(int mode, const unsigned char *in0,
-                                 int in0_elements, unsigned char *out0,
-                                 int out0_elements, float eps);
+/* Provided by the resident kernels support source (F-A2.2/F-A2.3, widened for
+ * F-A3.4). Selects K1/K2/513/514 by mode over already-resolved DSP pointers;
+ * the element counts are the numel parsed from the descriptor, not re-derived
+ * from byte lengths. Carries up to three inputs and the shape triple (M,N,K):
+ * the scalar modes read only in0; the Q8 modes read all inputs. */
+int helion_resident_kernel_entry(int mode, int M, int N, int K, float eps,
+                                 const unsigned char *in0, int in0_elements,
+                                 const unsigned char *in1, int in1_elements,
+                                 const unsigned char *in2, int in2_elements,
+                                 unsigned char *out0, int out0_elements);
 
 int helion_hexagon_open(const char *uri, remote_handle64 *h) {
     (void)uri;
@@ -154,7 +158,7 @@ int helion_hexagon_run_resident(
         int fd2, const unsigned char *desc2, int desc2Len,
         int fdOut, const unsigned char *descOut, int descOutLen,
         unsigned char *evidence, int evidenceLen) {
-    (void)_h; (void)M; (void)N; (void)K;
+    (void)_h;
     (void)fd1; (void)desc1; (void)desc1Len;
     (void)fd2; (void)desc2; (void)desc2Len;
 
@@ -267,8 +271,10 @@ int helion_hexagon_run_resident(
         for (int i = 0; i < rank0; ++i) n0 *= sh0[i];
         for (int i = 0; i < rankO; ++i) nO *= shO[i];
         rc = helion_resident_kernel_entry(
-            mode, (const unsigned char *)ptr0, (int)n0,
-            (unsigned char *)ptrOut, (int)nO, eps);
+            mode, M, N, K, eps,
+            (const unsigned char *)ptr0, (int)n0,
+            (const unsigned char *)0, 0, (const unsigned char *)0, 0,
+            (unsigned char *)ptrOut, (int)nO);
     }
 
     HAP_mmap_put(fd0);
