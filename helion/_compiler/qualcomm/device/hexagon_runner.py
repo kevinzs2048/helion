@@ -39,12 +39,18 @@ RUNNER_NAME = "helion_runner"
 # and they change for unrelated reasons. Bump when a field's MEANING changes or a
 # required field is added/removed -- purely ADDITIVE optional fields do not need
 # a bump, because every parser here ignores keys it does not know.
-RUNNER_PROTOCOL_VERSION = 4
+RUNNER_PROTOCOL_VERSION = 5
 # v2: activation, activation scale and the output travel INLINE as base64 in the
 # existing stdin/stdout JSON. That is a transport-semantics change, not a new
 # optional field, so it is a version bump and the handshake requires an exact
 # match -- there is no negotiated downgrade, because a host that quietly fell
 # back to v1 would push files the runner never reads.
+# v5: invoke_resident changed from the pointer-ABI call (helion_hexagon_run over
+# allocation bases) to the FD+offset call (helion_hexagon_run_resident: each
+# operand fd registered with fastrpc_mmap, addressed on the DSP as
+# dsp_base + byte_offset). The reply now carries abi_path=fd_offset_dsp_map and
+# the resolved fd/offset/generation/span; a v4 host reading a v5 reply would
+# misreport the transport, so exact match, no downgrade.
 # v4: the single resident slot becomes a BOUNDED LRU of many weights. That
 # changes cache lifetime and the meaning of every hit/miss/eviction field, so a
 # v3 host talking to a v4 runner would read a hit as proof its one previous put

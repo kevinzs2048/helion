@@ -140,6 +140,44 @@ class TestResidentSkelCrossBuild(unittest.TestCase):
         self.assertIn("helion_resident_kernel_entry", dis + nm)
 
 
+@unittest.skipUnless(_SDK and _NDK, "needs HEXAGON_SDK_ROOT + HELION_HEXAGON_NDK")
+class TestResidentRunnerBuild(unittest.TestCase):
+    def test_runner_builds_aarch64(self):
+        from helion._compiler.qualcomm.device import hexagon_runner as hr
+        w = Path(tempfile.mkdtemp(prefix="helion_fa22_runner_"))
+        b = hr.build_runner(w)
+        self.assertIn("AArch64", hr.assert_aarch64_elf(b.path))
+
+    def test_runner_binary_references_run_resident(self):
+        from helion._compiler.qualcomm.device import hexagon_runner as hr
+        w = Path(tempfile.mkdtemp(prefix="helion_fa22_runner_sym_"))
+        b = hr.build_runner(w)
+        nm = subprocess.run(["nm", str(b.path)], capture_output=True,
+                            text=True).stdout
+        self.assertIn("helion_hexagon_run_resident", nm)
+
+
+class TestResidentPathSourceGuard(unittest.TestCase):
+    """The invoke_resident handler must call run_resident, register fds via
+    fastrpc_mmap, and NOT call the legacy pointer entry."""
+
+    def _invoke_resident_block(self):
+        src = (_DEVICE_DIR / "runner.cpp").read_text()
+        start = src.index('if (op == "invoke_resident")')
+        return src[start:src.index('if (op != "invoke")', start)]
+
+    def test_invoke_resident_uses_run_resident_and_fastrpc_mmap(self):
+        block = self._invoke_resident_block()
+        self.assertIn("helion_hexagon_run_resident", block)
+        self.assertIn("fastrpc_mmap", block)
+        self.assertNotIn("helion_hexagon_run(", block)
+        self.assertIn("fd_offset_dsp_map", block)
+
+    def test_resident_tensor_abi_bumped_to_2(self):
+        src = (_DEVICE_DIR / "runner.cpp").read_text()
+        self.assertIn("#define HELION_RESIDENT_TENSOR_ABI 2", src)
+
+
 class TestResidentIdlClosure(unittest.TestCase):
     def test_idl_declares_run_resident(self):
         idl = (_DEVICE_DIR / "helion_hexagon.idl").read_text()

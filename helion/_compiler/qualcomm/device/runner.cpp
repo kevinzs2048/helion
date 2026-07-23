@@ -156,8 +156,15 @@ long long now_us() {
  * VERSION) requires an exact match with no negotiated downgrade. Bumping this,
  * not the protocol version, is what a resident-op change costs, so a session
  * handshake that predates these ops still works and only the first buffer_alloc
- * against an old runner fails -- loud, up front, not as wrong numbers later. */
-#define HELION_RESIDENT_TENSOR_ABI 1
+ * against an old runner fails -- loud, up front, not as wrong numbers later.
+ *
+ * v2 (F-A2.2): invoke_resident stopped calling the legacy pointer entrypoint
+ * (helion_hexagon_run) and now calls the resident FD+offset entrypoint
+ * (helion_hexagon_run_resident): each operand fd is registered with
+ * fastrpc_mmap, the operand is addressed on the DSP as dsp_base + byte_offset,
+ * and the reply carries abi_path=fd_offset_dsp_map. A v1 host reading a v2
+ * reply would misreport the transport, so exact match, no downgrade. */
+#define HELION_RESIDENT_TENSOR_ABI 2
 
 /* Guard suffix after EVERY rpcmem allocation. A kernel that writes one element
  * past its declared output does not crash -- it quietly corrupts whatever the
@@ -774,6 +781,7 @@ bool next_object_span(const std::string &line, size_t from, size_t limit,
     return false;
 }
 
+/* Read `key`'s numeric value within the object span [start,end). Same parsing
  * tolerance as json_num (whitespace after the colon), but bounded to the object
  * span so a same-named key elsewhere on the line cannot bleed in. */
 bool desc_num(const std::string &line, size_t start, size_t end, const char *key,
@@ -865,6 +873,27 @@ void emit_resident_abi_error(const std::string &sid, long long rid,
         "\"rpc_rc\":%d,\"detail\":\"%s\"}\n",
         op, sid.c_str(), rid, abi_rc, why.c_str());
     emit_done();
+}
+
+/* Pack the fixed 112-byte little-endian operand descriptor the DSP resolver
+ * reads (layout fixed by abi.py RESIDENT_OPERAND_DESC_BYTES): fd@0,
+ * mapping_generation@8, storage_bytes@16, byte_offset@24, logical_bytes@32,
+ * dtype_code@40, rank@44, shape[4]@48, strides[4]@80. The device addresses
+ * whole bytes by offset+length, so dtype/rank/shape/strides are zero-filled
+ * here (the host already checked them against the byte fields); the fields
+ * exist so the wire layout is complete and stable. */
+void pack_operand_desc(unsigned char *d, const ResidentBuffer &rb,
+                       const OperandDesc &o) {
+    for (int i = 0; i < HELION_RESIDENT_OPERAND_DESC_BYTES; ++i) d[i] = 0;
+    auto put64 = [&](int off, long long v) {
+        for (int i = 0; i < 8; ++i)
+            d[off + i] = (unsigned char)((v >> (8 * i)) & 0xff);
+    };
+    put64(0, rb.fd);
+    put64(8, rb.generation);
+    put64(16, rb.nbytes);
+    put64(24, o.byte_offset);
+    put64(32, o.logical_bytes);
 }
 
 
@@ -1397,24 +1426,49 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
             }
 
             {
-                /* The RPC receives allocation BASES with LOGICAL lengths, as the
-                 * one-shot path does -- the byte_offset is a kernel concern
-                 * (passed via M/N/K addressing), never a sub-range pointer whose
-                 * canary the callee could not see. in1/in2 that the kernel does
-                 * not use arrive as the aligned dummy the one-shot path uses. */
-                unsigned char dummy[1] = {0};
-                unsigned char *m0 = ins[0]->mem;
-                int b0 = (int)in_desc[0].logical_bytes;
-                unsigned char *m1 = n_inputs > 1 ? ins[1]->mem : dummy;
-                int b1 = n_inputs > 1 ? (int)in_desc[1].logical_bytes : 0;
-                unsigned char *m2 = n_inputs > 2 ? ins[2]->mem : dummy;
-                int b2 = n_inputs > 2 ? (int)in_desc[2].logical_bytes : 0;
+                (void)abiv;
+                /* F-A2.2: the resident path uses the FD+offset entrypoint, NOT
+                 * the legacy pointer helion_hexagon_run. Each operand fd is
+                 * registered with fastrpc_mmap so the DSP can HAP_mmap it, and
+                 * the operand is addressed on the DSP as dsp_base + byte_offset.
+                 * The packed descriptor carries fd/generation/storage/offset/
+                 * length. K1/K2 use only in0; in1/in2 pass fd = -1 + empty desc.
+                 * NOTHING is freed here: outb stays registered so the next
+                 * kernel reads it by fd -- that is residency. The fastrpc_mmap
+                 * registration is per-invoke and released with fastrpc_munmap
+                 * after the call; the underlying rpcmem buffer stays resident. */
+                unsigned char d_in0[HELION_RESIDENT_OPERAND_DESC_BYTES];
+                unsigned char d_out[HELION_RESIDENT_OPERAND_DESC_BYTES];
+                pack_operand_desc(d_in0, *ins[0], in_desc[0]);
+                pack_operand_desc(d_out, *outb, out_desc);
+
+                const int m_in0 = fastrpc_mmap(
+                    CDSP_DOMAIN_ID, ins[0]->fd, ins[0]->mem, 0,
+                    (size_t)ins[0]->nbytes, FASTRPC_MAP_FD);
+                const int m_out = fastrpc_mmap(
+                    CDSP_DOMAIN_ID, outb->fd, outb->mem, 0,
+                    (size_t)outb->nbytes, FASTRPC_MAP_FD);
+                const char *mapping =
+                    (m_in0 == 0 && m_out == 0) ? "hit" : "miss";
+
                 const long long t0_us = now_us();
-                const int rc = helion_hexagon_run(
-                    h, (int)abiv, (int)mode, (int)M, (int)N, (int)K, (float)eps,
-                    m0, b0, m1, b1, m2, b2,
-                    outb->mem, (int)out_desc.logical_bytes);
+                int rc;
+                if (m_in0 != 0 || m_out != 0) {
+                    /* the fd could not be registered: the kernel never runs,
+                     * the reply is an abi-band map failure, the session lives. */
+                    rc = HEX_ERR_RES_MAP_FAILED;
+                } else {
+                    rc = helion_hexagon_run_resident(
+                        h, HELION_RESIDENT_ENTRY_ABI_VERSION, (int)mode,
+                        (int)M, (int)N, (int)K, (float)eps,
+                        ins[0]->fd, d_in0, HELION_RESIDENT_OPERAND_DESC_BYTES,
+                        -1, nullptr, 0,
+                        -1, nullptr, 0,
+                        outb->fd, d_out, HELION_RESIDENT_OPERAND_DESC_BYTES);
+                }
                 const long long invoke_us = now_us() - t0_us;
+                if (m_in0 == 0) fastrpc_munmap(CDSP_DOMAIN_ID, ins[0]->fd, nullptr, 0);
+                if (m_out == 0) fastrpc_munmap(CDSP_DOMAIN_ID, outb->fd, nullptr, 0);
                 if (rc == HEX_OK) ++g_invoke_ok; else ++g_invoke_fail;
                 ++g_res_invokes;
 
@@ -1424,16 +1478,19 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
                 for (int i = 0; i < n_inputs; ++i) {
                     if (!canary_intact(ins[i]->mem, ins[i]->nbytes)) canary_ok = 0;
                 }
-                /* NOTHING is freed here: outb stays registered so the next
-                 * kernel reads it by fd -- that is residency. */
                 std::printf(
                     "{\"op\":\"invoke_resident\",\"session_id\":\"%s\","
                     "\"request_id\":%lld,\"kernel_id\":\"%s\",\"rpc_rc\":%d,"
                     "\"mode\":%d,\"invoke_us\":%lld,\"canary_ok\":%d,"
+                    "\"abi_path\":\"fd_offset_dsp_map\",\"mapping\":\"%s\","
+                    "\"resolved_fd\":%d,\"resolved_offset\":%lld,"
+                    "\"resolved_generation\":%lld,\"resolved_span\":%lld,"
                     "\"output_fd\":%d,\"output_byte_offset\":%lld,"
                     "\"resident_invokes\":%ld,\"fd_count\":%d}\n",
                     session_id.c_str(), rid, kid.c_str(), rc, (int)mode,
-                    invoke_us, canary_ok, outb->fd, out_desc.byte_offset,
+                    invoke_us, canary_ok, mapping, outb->fd,
+                    out_desc.byte_offset, outb->generation,
+                    out_desc.logical_bytes, outb->fd, out_desc.byte_offset,
                     g_res_invokes, fd_count());
                 emit_done();
                 t_reply_done = now_us();
