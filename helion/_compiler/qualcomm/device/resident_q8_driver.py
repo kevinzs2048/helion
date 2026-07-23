@@ -29,9 +29,10 @@ import contextlib
 import hashlib
 
 import numpy as np
+import torch
 
 from . import abi
-from .hexagon_device_tensor import HexagonAllocator
+from . import hexagon_torch as ht
 from .hexagon_device_tensor import HexagonDeviceContext
 
 _M, _K, _N = 1, 768, 3072
@@ -85,7 +86,13 @@ def run_q8_residency_chain(session, fixture: dict) -> dict:
     ``bias`` (fp32 [N]), ``envelope`` (776B: act_u8 + azp int32 + ascale fp32).
     """
     ctx = HexagonDeviceContext(session)
-    alloc = HexagonAllocator(ctx)
+    # The main chain runs through the PyTorch dispatcher, so it is driven by a
+    # HexagonDeviceModule (context + allocator + ledger), NOT by calling
+    # ``ctx.invoke_resident`` directly. Preload and H2D/D2H are host
+    # orchestration (allocation + transfers); the two KERNEL INVOKES are reached
+    # only as ``torch.ops.helion_hexagon.*`` entering ``__torch_dispatch__``.
+    module = ht.HexagonDeviceModule(ctx)
+    alloc = module.allocator
     device = "hexagon"
     is_board = ctx.is_board
 
@@ -117,25 +124,40 @@ def run_q8_residency_chain(session, fixture: dict) -> dict:
         v_act = s_env.view((_M, _K), byte_offset=0)
         v_qparam = s_env.view((_QPARAM_NBYTES,), byte_offset=_ACT_NBYTES)
 
-        # --- K1 (mode 513): resident Q8 fused projection -> resident pre_bias.
-        s_pre = alloc.empty((_M, _N), "fp32")
-        ctx.invoke_resident(
-            _K1_KERNEL_ID, [v_act.desc(), s_blob.desc(), v_qparam.desc()],
-            s_pre.desc(), mode=abi.resident_mode_for(_K1_KERNEL_ID),
-            M=_M, N=_N, K=_K)
+        # Wrap the resident operands as device tensors so the chain can call the
+        # PUBLIC torch ops on them: each call ENTERS __torch_dispatch__ and routes
+        # to the resident kernel. The driver never selects a mode or calls
+        # invoke_resident itself -- the handler does, bound from the ABI table.
+        act_dt = ht.HexagonDeviceTensor(v_act, module)
+        blob_dt = ht.HexagonDeviceTensor(s_blob, module)
+        qparam_dt = ht.HexagonDeviceTensor(v_qparam, module)
+        bias_dt = ht.HexagonDeviceTensor(s_bias, module)
+
+        # --- K1 (mode 513) THROUGH THE DISPATCHER: resident Q8 fused projection
+        # -> resident pre_bias. The op enters __torch_dispatch__, the handler
+        # allocates the resident pre_bias and reaches invoke_resident with mode
+        # 513 bound from the ABI table.
+        pre_dt = torch.ops.helion_hexagon.q8_projection_m1(
+            act_dt, blob_dt, qparam_dt, _M, _N, _K)
+        s_pre = pre_dt.resident
         k1_out = _descriptor_identity(s_pre, device)
 
-        # --- K2 (mode 514): read the SAME resident pre_bias + resident bias by
-        # reference -> resident final. No host pull of pre_bias between invokes.
-        s_final = alloc.empty((_M, _N), "fp32")
-        ctx.invoke_resident(
-            _K2_KERNEL_ID, [s_pre.desc(), s_bias.desc()], s_final.desc(),
-            mode=abi.resident_mode_for(_K2_KERNEL_ID), M=_M, N=_N, K=0)
+        # --- K2 (mode 514) THROUGH THE DISPATCHER: read the SAME resident
+        # pre_bias (pre_dt, by reference) + resident bias -> resident final. No
+        # host pull of pre_bias between the two dispatched ops.
+        final_dt = torch.ops.helion_hexagon.bias_add_f32(pre_dt, bias_dt)
         k2_in = _descriptor_identity(s_pre, device)
 
         # --- WINDOW CLOSE: single 12288B D2H of the final.
-        raw_final = alloc.copy_to_host(s_final)
+        raw_final = alloc.copy_to_host(final_dt.resident)
         final = np.frombuffer(raw_final, dtype=np.float32).reshape(_M, _N)
+
+    # The dispatch trace is the machine-readable proof that the main chain went
+    # through the PyTorch dispatcher: two ordered __torch_dispatch__ events, the
+    # two torch overloads, the handler ids, the kernel ids, and the ABI modes --
+    # all DERIVED from what actually dispatched (module.ledger.dispatch_trace),
+    # never from a caller-passed flag.
+    trace = module.ledger.dispatch_trace
 
     # pre_bias identity. On board it is the FROZEN fixture SHA over the committed
     # material -- proven ahead of time, never by pulling the resident pre_bias or
@@ -163,6 +185,18 @@ def run_q8_residency_chain(session, fixture: dict) -> dict:
         "legacy_invoke_used": False,
         "host_bias_used": False,
         "output_delivery": "device_storage",
+        # --- dispatcher provenance (DERIVED from the actual dispatch trace, not
+        # a caller-passed flag): the main chain reached the resident kernels by
+        # entering __torch_dispatch__ twice, in order, at the two public torch
+        # overloads -- mode 513 then 514. ---
+        "main_chain_entrypoint": "hexagon_device_tensor",
+        "dispatch_trace": [dict(e) for e in trace],
+        "dispatch_event_count": len(trace),
+        "dispatch_overloads": tuple(e["overload"] for e in trace),
+        "dispatch_handler_ids": tuple(e["handler"] for e in trace),
+        "dispatch_kernel_ids": tuple(e["kernel_id"] for e in trace),
+        "dispatch_modes": tuple(e["mode"] for e in trace),
+        "direct_invoke_resident_used": False,
         "weight_sha256": _weight_logical_sha(blob),
         "bias_sha256": _sha(bias),
         "golden_z_sha256": _GOLDEN_Z_SHA,

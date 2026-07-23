@@ -53,10 +53,24 @@ _ATEN = torch.ops.aten
 K1_KERNEL_ID = "f_a1_k1_add_scalar"
 K2_KERNEL_ID = "f_a1_k2_mul_scalar"
 
+# F-A3 resident Q8 chain kernel ids (modes 513 / 514, bound in abi.py). These
+# are the kernels the two PUBLIC torch ops below route to through the dispatcher:
+# the projection produces a resident pre_bias, the bias-add reads it by reference
+# and writes the resident final -- the path B found missing.
+F_A3_PROJECTION_KERNEL_ID = "f_a3_q8_projection_m1"
+F_A3_BIAS_ADD_KERNEL_ID = "f_a3_bias_add_f32"
+
 _BACKEND_NAME = "hexagon"
 _backend_registered = False
 
-_TORCH_TO_ABI = {torch.float32: "fp32"}
+# The dtypes the resident Q8 chain moves: fp32 for activations-scale/pre_bias/
+# bias/final, uint8 for the quantized activation + the packed qparam record,
+# int8 for the packed weight blob. Anything else fails loud in ``_abi_dtype``.
+_TORCH_TO_ABI = {
+    torch.float32: "fp32",
+    torch.uint8: "uint8",
+    torch.int8: "int8",
+}
 _ABI_TO_TORCH = {v: k for k, v in _TORCH_TO_ABI.items()}
 _ABI_STRUCT = {"fp32": "f"}
 
@@ -101,6 +115,12 @@ class ResidencyLedger:
     k1_invokes: int = 0
     k2_invokes: int = 0
     view_creations: int = 0
+    # A machine-readable record of every resident op that entered
+    # ``__torch_dispatch__`` and reached a kernel: the torch overload, the
+    # handler, the kernel-id, and the ABI mode -- in dispatch order. F-A3.5
+    # provenance is DERIVED from this trace (what actually dispatched), never
+    # asserted by a caller-passed flag.
+    dispatch_trace: list[dict] = field(default_factory=list)
     # the forbidden set -- each is a way a lazy implementation could smuggle a
     # device tensor back to the host mid-chain. They stay 0 by construction; the
     # ledger makes "by construction" checkable.
@@ -117,6 +137,7 @@ class ResidencyLedger:
             "k1_invokes": self.k1_invokes,
             "k2_invokes": self.k2_invokes,
             "view_creations": self.view_creations,
+            "dispatch_trace": [dict(e) for e in self.dispatch_trace],
             "host_materializations": self.host_materializations,
             "cpu_fallbacks": self.cpu_fallbacks,
             "unsupported_ops": list(self.unsupported_ops),
@@ -316,6 +337,159 @@ def _handle_as_strided(func, args, kwargs):
     return _wrap(view, x._module)
 
 
+# --- F-A3 resident Q8 chain handlers (modes 513 / 514) -----------------------
+#
+# These are the handlers the two PUBLIC torch ops route to. Each validates its
+# operand set strictly (device, dtype, contiguity, shared context), allocates a
+# resident output, reaches the frozen ``invoke_resident`` with the ABI-bound
+# mode, and records the dispatch in the ledger's trace. No CPU fallback, no host
+# tensor backing: an unsupported operand set fails loud before the wire.
+
+
+def _require_same_module(tensors, what: str) -> HexagonDeviceModule:
+    """Every operand must be a hexagon tensor sharing ONE residency context.
+
+    Two device tensors from different modules name fds in different mapping
+    tables; letting them meet in one kernel would address the wrong memory. A
+    mixed CPU/device operand set has no implicit promotion. Both fail loud.
+    """
+    module = None
+    for t, name in tensors:
+        ht_t = _require_hexagon(t, f"{what} operand {name}")
+        if module is None:
+            module = ht_t._module
+        elif ht_t._module is not module:
+            raise DeviceDispatchError(
+                "mixed-context", 0,
+                f"{what} operand {name} belongs to a different hexagon context; "
+                "resident operands must share one context (one mapping table)")
+    return module
+
+
+def _require_dtype(t: HexagonDeviceTensor, dtype: str, what: str) -> None:
+    if t._resident.dtype != dtype:
+        raise DeviceDispatchError(
+            "torch-dtype", 0,
+            f"{what} must be a {dtype} operand, got {t._resident.dtype}")
+
+
+def _record_dispatch(module, func, *, kernel_id, mode, handler) -> None:
+    module.ledger.dispatch_trace.append({
+        "overload": str(func),
+        "handler": handler,
+        "kernel_id": kernel_id,
+        "mode": mode,
+    })
+
+
+def _handle_q8_projection(func, args, kwargs):
+    """Mode 513: resident Q8 fused projection -> resident pre_bias.
+
+    Operands: activation uint8 ``[M, K]``, packed weight int8 ``[blob]``, qparam
+    uint8 ``[azp int32[M] ++ ascale fp32[M]]``. Output: resident fp32 ``[M, N]``.
+    """
+    act, blob, qparam = args[0], args[1], args[2]
+    M, N, K = int(args[3]), int(args[4]), int(args[5])
+    module = _require_same_module(
+        [(act, "activation"), (blob, "weight_blob"), (qparam, "qparam")],
+        str(func))
+    a, b, q = act._resident, blob._resident, qparam._resident
+    _require_dtype(act, "uint8", f"{func} activation")
+    _require_dtype(blob, "int8", f"{func} weight_blob")
+    _require_dtype(qparam, "uint8", f"{func} qparam")
+    if tuple(a.shape) != (M, K):
+        raise DeviceDispatchError(
+            "shape", 0,
+            f"{func} activation shape {tuple(a.shape)} != declared (M,K)=({M},{K})")
+    out = module.allocator.empty((M, N), "fp32")
+    mode = abi.resident_mode_for(F_A3_PROJECTION_KERNEL_ID)
+    module.context.invoke_resident(
+        F_A3_PROJECTION_KERNEL_ID, [a.desc(), b.desc(), q.desc()], out.desc(),
+        mode=mode, M=M, N=N, K=K)
+    module.ledger.k1_invokes += 1
+    _record_dispatch(module, func, kernel_id=F_A3_PROJECTION_KERNEL_ID,
+                     mode=mode, handler="q8_projection_m1")
+    return _wrap(out, module)
+
+
+def _handle_bias_add(func, args, kwargs):
+    """Mode 514: resident per-column bias-add -> resident final.
+
+    Operands: pre_bias fp32 ``[M, N]`` (K1's resident output, by reference),
+    bias fp32 ``[N]``. Output: resident fp32 ``[M, N]``.
+    """
+    pre, bias = args[0], args[1]
+    module = _require_same_module(
+        [(pre, "pre_bias"), (bias, "bias")], str(func))
+    p, bvec = pre._resident, bias._resident
+    _require_dtype(pre, "fp32", f"{func} pre_bias")
+    _require_dtype(bias, "fp32", f"{func} bias")
+    if len(p.shape) != 2:
+        raise DeviceDispatchError(
+            "shape", 0, f"{func} pre_bias must be 2-D [M,N], got {tuple(p.shape)}")
+    M, N = int(p.shape[0]), int(p.shape[1])
+    if tuple(bvec.shape) != (N,):
+        raise DeviceDispatchError(
+            "shape", 0,
+            f"{func} bias shape {tuple(bvec.shape)} != (N,)=({N},)")
+    out = module.allocator.empty((M, N), "fp32")
+    mode = abi.resident_mode_for(F_A3_BIAS_ADD_KERNEL_ID)
+    module.context.invoke_resident(
+        F_A3_BIAS_ADD_KERNEL_ID, [p.desc(), bvec.desc()], out.desc(),
+        mode=mode, M=M, N=N, K=0)
+    module.ledger.k2_invokes += 1
+    _record_dispatch(module, func, kernel_id=F_A3_BIAS_ADD_KERNEL_ID,
+                     mode=mode, handler="bias_add_f32")
+    return _wrap(out, module)
+
+
+# --- the two PUBLIC torch custom ops (the dispatcher entrypoint) -------------
+#
+# Registering these under ``helion_hexagon`` is what gives a real model something
+# to call: ``torch.ops.helion_hexagon.q8_projection_m1(...)`` on hexagon device
+# tensors ENTERS ``HexagonDeviceTensor.__torch_dispatch__`` and routes to the
+# handlers above. The op BODY here is only reached for non-subclass (e.g. CPU)
+# inputs -- for which the residency layer has no honest answer, so it fails loud
+# rather than silently computing on the host.
+
+OP_NAMESPACE = "helion_hexagon"
+_PROJECTION_OP = f"{OP_NAMESPACE}::q8_projection_m1"
+_BIAS_ADD_OP = f"{OP_NAMESPACE}::bias_add_f32"
+
+
+@torch.library.custom_op(_PROJECTION_OP, mutates_args=())
+def q8_projection_m1(activation: torch.Tensor, weight_blob: torch.Tensor,
+                     qparam: torch.Tensor, M: int, N: int, K: int
+                     ) -> torch.Tensor:
+    # Reached only for non-hexagon inputs (a subclass routes via
+    # __torch_dispatch__ and never runs this body). The Q8 projection is a
+    # resident-only kernel; there is no host path.
+    raise DeviceDispatchError(
+        "unsupported-op", 0,
+        "helion_hexagon::q8_projection_m1 is a resident hexagon kernel; it must "
+        "be called on hexagon device tensors (routing through __torch_dispatch__)"
+        " -- there is no CPU/host implementation")
+
+
+@q8_projection_m1.register_fake
+def _q8_projection_m1_fake(activation, weight_blob, qparam, M, N, K):
+    return activation.new_empty((M, N), dtype=torch.float32)
+
+
+@torch.library.custom_op(_BIAS_ADD_OP, mutates_args=())
+def bias_add_f32(pre_bias: torch.Tensor, bias: torch.Tensor) -> torch.Tensor:
+    raise DeviceDispatchError(
+        "unsupported-op", 0,
+        "helion_hexagon::bias_add_f32 is a resident hexagon kernel; it must be "
+        "called on hexagon device tensors (routing through __torch_dispatch__) "
+        "-- there is no CPU/host implementation")
+
+
+@bias_add_f32.register_fake
+def _bias_add_f32_fake(pre_bias, bias):
+    return pre_bias.new_empty(tuple(pre_bias.shape), dtype=torch.float32)
+
+
 # The table is keyed by BOTH the exact overload and its packet, so a lookup
 # matches whether PyTorch handed us aten.add.Tensor or the aten.add packet.
 _DISPATCH = {
@@ -325,6 +499,10 @@ _DISPATCH = {
     _ATEN.mul: _handle_mul,
     _ATEN.as_strided.default: _handle_as_strided,
     _ATEN.as_strided: _handle_as_strided,
+    torch.ops.helion_hexagon.q8_projection_m1.default: _handle_q8_projection,
+    torch.ops.helion_hexagon.q8_projection_m1: _handle_q8_projection,
+    torch.ops.helion_hexagon.bias_add_f32.default: _handle_bias_add,
+    torch.ops.helion_hexagon.bias_add_f32: _handle_bias_add,
 }
 
 

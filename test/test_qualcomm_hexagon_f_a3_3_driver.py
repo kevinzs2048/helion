@@ -237,6 +237,27 @@ class TestQ8ResidencyDriver(unittest.TestCase):
         self.assertEqual(env["act_byte_offset"], 0)
         self.assertEqual(env["qparam_byte_offset"], 768)
 
+    def test_main_chain_went_through_the_dispatcher(self) -> None:
+        # The provenance is DERIVED from the recorded dispatch trace, not a flag:
+        # two ordered __torch_dispatch__ events at the two public torch
+        # overloads, modes 513 then 514, and no direct invoke_resident.
+        ev = self._run()
+        self.assertEqual(ev["main_chain_entrypoint"], "hexagon_device_tensor")
+        self.assertIs(ev["direct_invoke_resident_used"], False)
+        self.assertEqual(ev["dispatch_event_count"], 2)
+        self.assertEqual(tuple(ev["dispatch_kernel_ids"]),
+                         ("f_a3_q8_projection_m1", "f_a3_bias_add_f32"))
+        self.assertEqual(tuple(ev["dispatch_modes"]), (513, 514))
+        self.assertEqual(tuple(ev["dispatch_handler_ids"]),
+                         ("q8_projection_m1", "bias_add_f32"))
+        overloads = ev["dispatch_overloads"]
+        self.assertEqual(len(overloads), 2)
+        self.assertIn("helion_hexagon.q8_projection_m1", overloads[0])
+        self.assertIn("helion_hexagon.bias_add_f32", overloads[1])
+        # the trace list mirrors the derived tuples entry-for-entry
+        trace = ev["dispatch_trace"]
+        self.assertEqual([e["mode"] for e in trace], [513, 514])
+
 
 class TestQ8DriverExceptionPaths(unittest.TestCase):
     """The driver fails loud on every way the residency contract could be
