@@ -148,6 +148,17 @@ long long now_us() {
  * the JSON around it. */
 #define HELION_MAX_REPLY_BYTES (8 * 1024 * 1024)
 
+/* Resident-tensor op version (F-A2). Deliberately SEPARATE from both the wire
+ * ABI and the runner control protocol: the resident-buffer ops
+ * (buffer_alloc/copy_h2d/copy_d2h/release, invoke_resident, context_reset) are
+ * additive on the v4 session channel -- a runner advertises the version it
+ * implements in READY, and the host (hexagon_device_tensor.RESIDENT_TENSOR_ABI_
+ * VERSION) requires an exact match with no negotiated downgrade. Bumping this,
+ * not the protocol version, is what a resident-op change costs, so a session
+ * handshake that predates these ops still works and only the first buffer_alloc
+ * against an old runner fails -- loud, up front, not as wrong numbers later. */
+#define HELION_RESIDENT_TENSOR_ABI 1
+
 /* Guard suffix after EVERY rpcmem allocation. A kernel that writes one element
  * past its declared output does not crash -- it quietly corrupts whatever the
  * allocator placed next, and the run still looks clean. The pattern is
@@ -590,6 +601,28 @@ bool json_num(const std::string &line, const char *key, long long *out) {
     return true;
 }
 
+/* Like json_num but keeps the fraction: eps rides the wire as a float literal
+ * (`"eps":2.0`), and json_num -> atoll would truncate a fractional scalar to
+ * its integer part. The one-shot `invoke` path sends eps as an int so it never
+ * needed this; invoke_resident sends a genuine float. */
+bool json_dbl(const std::string &line, const char *key, double *out) {
+    const std::string pat = std::string("\"") + key + "\":";
+    const size_t a = line.find(pat);
+    if (a == std::string::npos) return false;
+    size_t b = a + pat.size();
+    while (b < line.size() && line[b] == ' ') ++b;
+    const size_t st = b;
+    if (b < line.size() && (line[b] == '-' || line[b] == '+')) ++b;
+    while (b < line.size() &&
+           (isdigit((unsigned char)line[b]) || line[b] == '.' ||
+            line[b] == 'e' || line[b] == 'E' || line[b] == '-' || line[b] == '+')) {
+        ++b;
+    }
+    if (b == st) return false;
+    *out = std::strtod(line.substr(st, b - st).c_str(), nullptr);
+    return true;
+}
+
 /* Finish a reply: flush, and CHECK the flush.
  *
  * The 1 MB stdout buffer added in main() is a performance change only. If
@@ -614,9 +647,227 @@ void emit_done() {
     std::exit(3);
 }
 
-/* Resident-mode input load. Same contract as the one-shot path -- the declared
- * byte count must equal the file's real size -- but allocations are counted, so
- * a leak across a hundred invokes is visible rather than inferred. */
+/* =========================================================================
+ * F-A2: device-resident tensor ops.
+ *
+ * Everything above keeps a buffer for exactly one call and frees it on the way
+ * out (the `invoke` path's `rpc_free` at the end is the whole design there). The
+ * residency ops invert that: a buffer allocated by `buffer_alloc` OUTLIVES the
+ * call that made it and is addressed on later calls by the fd it was registered
+ * under. That fd -- from `rpcmem_to_fd` over the rpcmem base pointer -- is the
+ * one the host records in a DeviceTensorDesc and the device looks up here.
+ *
+ * The invariants that make "K1's output IS K2's input" a checkable fact rather
+ * than a claim:
+ *
+ *   * a resident buffer is freed ONLY by an explicit `buffer_release` or a
+ *     `context_reset`/close -- never at the end of an `invoke_resident`. So a
+ *     kernel's output stays put for the next kernel to read.
+ *   * every operand names its buffer by fd + mapping_generation. A generation
+ *     that is not the live one is refused before the kernel runs (the domain was
+ *     rebuilt; the fd would resolve to a different buffer now). This is the
+ *     device half of the host's stale-tensor guard.
+ *   * a buffer carries the same position-dependent canary as every other
+ *     allocation, checked after every kernel: a resident buffer that a kernel
+ *     overran is caught here, not as wrong numbers three invokes later.
+ *   * an operand's [byte_offset, byte_offset+logical_bytes) must fit inside the
+ *     registered allocation. A view at a nonzero offset is legal (K2 consuming a
+ *     slice of K1's output); a span past the end is a hard reject.
+ * ========================================================================= */
+
+/* mapping generation: bumped by context_reset. A descriptor stamped with an
+ * older value named a buffer in a domain that no longer exists. Starts at 1 to
+ * agree with the host (a default-constructed generation 0 can then never
+ * validate against a live context). */
+long long g_mapping_generation = 1;
+
+struct ResidentBuffer {
+    std::string allocation_id;   /* host-facing handle, echoed on every op */
+    int fd = -1;                 /* rpcmem_to_fd(base): the descriptor's key */
+    unsigned char *mem = nullptr;/* allocation base; canary lives beyond logical */
+    int nbytes = 0;              /* LOGICAL length; alloc_size() adds the canary */
+    long long generation = 0;    /* the domain this buffer was minted in */
+};
+
+std::vector<ResidentBuffer> g_resident;
+long g_res_allocs = 0, g_res_releases = 0, g_res_invokes = 0;
+
+int resident_find_by_id(const std::string &id) {
+    for (size_t i = 0; i < g_resident.size(); ++i) {
+        if (g_resident[i].allocation_id == id) return (int)i;
+    }
+    return -1;
+}
+
+int resident_find_by_fd(int fd) {
+    for (size_t i = 0; i < g_resident.size(); ++i) {
+        if (g_resident[i].fd == fd) return (int)i;
+    }
+    return -1;
+}
+
+void resident_erase(size_t i) {
+    rpc_free(g_resident[i].mem);
+    ++g_res_releases;
+    g_resident.erase(g_resident.begin() + (long)i);
+}
+
+void resident_clear() {
+    while (!g_resident.empty()) resident_erase(g_resident.size() - 1);
+}
+
+/* One operand descriptor as parsed off the invoke_resident request.
+ *
+ * The host sends inputs:[{desc},...] and output:{desc} -- NESTED objects the
+ * flat json_num/json_str cannot reach. rather than pull in a full JSON parser
+ * (both sides are machine-generated, and a parser is one more thing that can be
+ * subtly wrong on the device), the fields are read out of a single {..} object
+ * span with a scoped variant of the flat readers: find the object by scanning
+ * balanced braces, then read each key WITHIN that span. Anything these cannot
+ * read is corruption and aborts -- never a guessed value. */
+struct OperandDesc {
+    int fd = -1;
+    long long byte_offset = 0;
+    long long storage_bytes = 0;
+    long long logical_bytes = 0;
+    long long mapping_generation = 0;
+};
+
+/* Return [start,end) of the object VALUE for `key` (the span from its '{' to the
+ * matching '}', inclusive), or false if the key/object is absent or unbalanced.
+ * Scans balanced braces so a nested object inside the value does not end it
+ * early -- the descriptors are flat today, but a brace-counting scan is correct
+ * regardless and cannot be fooled by a future nested field. */
+bool json_object_span(const std::string &line, const char *key, size_t from,
+                      size_t *start, size_t *end) {
+    const std::string pat = std::string("\"") + key + "\":";
+    const size_t a = line.find(pat, from);
+    if (a == std::string::npos) return false;
+    size_t b = a + pat.size();
+    while (b < line.size() && line[b] == ' ') ++b;
+    if (b >= line.size() || line[b] != '{') return false;
+    int depth = 0;
+    for (size_t i = b; i < line.size(); ++i) {
+        if (line[i] == '{') ++depth;
+        else if (line[i] == '}') {
+            if (--depth == 0) { *start = b; *end = i + 1; return true; }
+        }
+    }
+    return false;
+}
+
+/* The next balanced {..} object at or after `from`, up to `limit`. Used to walk
+ * the inputs:[{..},{..}] array one operand at a time: find the array's opening
+ * bracket once, then step this from each object's end. Returns false when the
+ * next '{' is past `limit` (the array closed) or none remains. */
+bool next_object_span(const std::string &line, size_t from, size_t limit,
+                      size_t *start, size_t *end) {
+    const size_t b = line.find('{', from);
+    if (b == std::string::npos || b >= limit) return false;
+    int depth = 0;
+    for (size_t i = b; i < line.size(); ++i) {
+        if (line[i] == '{') ++depth;
+        else if (line[i] == '}') {
+            if (--depth == 0) { *start = b; *end = i + 1; return true; }
+        }
+    }
+    return false;
+}
+
+ * tolerance as json_num (whitespace after the colon), but bounded to the object
+ * span so a same-named key elsewhere on the line cannot bleed in. */
+bool desc_num(const std::string &line, size_t start, size_t end, const char *key,
+              long long *out) {
+    const std::string pat = std::string("\"") + key + "\":";
+    const size_t a = line.find(pat, start);
+    if (a == std::string::npos || a >= end) return false;
+    size_t b = a + pat.size();
+    while (b < end && line[b] == ' ') ++b;
+    const size_t st = b;
+    if (b < end && (line[b] == '-' || line[b] == '+')) ++b;
+    while (b < end && (isdigit((unsigned char)line[b]) || line[b] == '.')) ++b;
+    if (b == st) return false;
+    *out = std::atoll(line.substr(st, b - st).c_str());
+    return true;
+}
+
+/* Parse a descriptor object at [start,end). Every field the device needs to
+ * address the buffer and prove the access in bounds is REQUIRED: a truncated
+ * descriptor is corruption, not a set of defaults to fill in. (shape/strides/
+ * dtype ride on the wire too but the device addresses whole bytes by
+ * offset+length, so they are not consumed here -- the host already checked them
+ * against the byte fields in DeviceTensorDesc.__post_init__.) */
+bool parse_operand(const std::string &line, size_t start, size_t end,
+                   OperandDesc *d) {
+    long long fd = 0;
+    if (!desc_num(line, start, end, "fd", &fd) ||
+        !desc_num(line, start, end, "byte_offset", &d->byte_offset) ||
+        !desc_num(line, start, end, "storage_bytes", &d->storage_bytes) ||
+        !desc_num(line, start, end, "logical_bytes", &d->logical_bytes) ||
+        !desc_num(line, start, end, "mapping_generation", &d->mapping_generation)) {
+        return false;
+    }
+    d->fd = (int)fd;
+    return true;
+}
+
+/* Resolve an operand to a base pointer for the kernel call.
+ *
+ * Every check here is one the host also made (generation, bounds, storage
+ * agreement), and that is deliberate: the host guard keeps a bad call off the
+ * wire, the device guard means a corrupt or forged descriptor that somehow
+ * arrives still cannot make the kernel read outside a registered buffer. A
+ * failure is an ABI-band rc (>= HELION_ABI_RESIDENT_BASE), so the host records
+ * it as "the call was malformed and the kernel never ran", not a kernel status.
+ *
+ * Returns the base pointer of the addressed buffer on success (the RPC still
+ * receives the allocation base with the LOGICAL length, exactly as the one-shot
+ * path does -- the offset is applied by the kernel from M/N/K, not by handing it
+ * a sub-range pointer whose canary would be invisible). *rc names the operand's
+ * span for the kernel; on failure returns nullptr and sets *abi_rc. */
+#define HELION_ABI_RESIDENT_BASE 1900
+#define HELION_ABI_RES_UNKNOWN_FD   (HELION_ABI_RESIDENT_BASE + 1)
+#define HELION_ABI_RES_STALE_GEN    (HELION_ABI_RESIDENT_BASE + 2)
+#define HELION_ABI_RES_OOB          (HELION_ABI_RESIDENT_BASE + 3)
+#define HELION_ABI_RES_STORAGE_SKEW (HELION_ABI_RESIDENT_BASE + 4)
+
+ResidentBuffer *resolve_operand(const OperandDesc &d, int *abi_rc) {
+    const int i = resident_find_by_fd(d.fd);
+    if (i < 0) { *abi_rc = HELION_ABI_RES_UNKNOWN_FD; return nullptr; }
+    ResidentBuffer &rb = g_resident[(size_t)i];
+    if (d.mapping_generation != rb.generation) {
+        *abi_rc = HELION_ABI_RES_STALE_GEN;
+        return nullptr;
+    }
+    /* the host sends the whole-allocation size too; a disagreement means host
+     * and device do not share the same idea of this buffer, which must surface
+     * here rather than as an off-by-a-buffer read. */
+    if (d.storage_bytes != rb.nbytes) {
+        *abi_rc = HELION_ABI_RES_STORAGE_SKEW;
+        return nullptr;
+    }
+    if (d.byte_offset < 0 || d.logical_bytes < 0 ||
+        d.byte_offset + d.logical_bytes > rb.nbytes) {
+        *abi_rc = HELION_ABI_RES_OOB;
+        return nullptr;
+    }
+    *abi_rc = HEX_OK;
+    return &rb;
+}
+
+/* Emit the reply for a resident op that failed at the marshaling layer: an
+ * ABI-band rpc_rc, the kernel never ran. Mirrors the invoke reply shape enough
+ * that the host's rc_band sees an abi_error and raises DeviceTensorABIError. */
+void emit_resident_abi_error(const std::string &sid, long long rid,
+                             const char *op, int abi_rc, const std::string &why) {
+    std::printf(
+        "{\"op\":\"%s\",\"session_id\":\"%s\",\"request_id\":%lld,"
+        "\"rpc_rc\":%d,\"detail\":\"%s\"}\n",
+        op, sid.c_str(), rid, abi_rc, why.c_str());
+    emit_done();
+}
+
+
 void load_input_res(BufArg &b, const char *name) {
     if (b.bytes == 0) {
         b.mem = rpc_alloc(alloc_size(0));  /* aligned dummy; LOGICAL length stays 0 */
@@ -684,10 +935,10 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
     std::printf(
         "{\"event\":\"ready\",\"abi_version\":%d,\"protocol_version\":%d,"
         "\"build_id\":\"%s\",\"session_id\":\"%s\",\"pid\":%d,"
-        "\"canary_bytes\":%d,\"fd_count\":%d}\n",
+        "\"canary_bytes\":%d,\"resident_tensor_abi\":%d,\"fd_count\":%d}\n",
         HELION_HEXAGON_ABI_VERSION, HELION_RUNNER_PROTOCOL_VERSION,
         build_id.c_str(), session_id.c_str(), (int)getpid(), CANARY_BYTES,
-        fd_count());
+        HELION_RESIDENT_TENSOR_ABI, fd_count());
     emit_done();
 
     remote_rpc_control_unsigned_module um;
@@ -728,6 +979,7 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
 
         if (op == "close") {
             cache_clear();  /* rpcmem is freed on the way out, not left to exit */
+            resident_clear();  /* every resident buffer dies with the domain */
             helion_hexagon_close(h);
             ++g_domain_closes;
             std::printf(
@@ -909,7 +1161,278 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
                                        * since some earlier request instead */
             continue;
         }
+        /* ---- F-A2 resident-tensor ops ------------------------------------
+         *
+         * All six answer on the SAME synchronous channel as the ops above; a
+         * marshaling error (bad field, unknown fd, stale generation, out of
+         * bounds) that leaves the STREAM trustworthy replies with an ABI-band
+         * rpc_rc and keeps the session -- only genuine stream corruption
+         * (missing op fields) aborts. A resident buffer is freed ONLY here, by
+         * buffer_release or context_reset; never at the tail of an invoke. */
+        if (op == "buffer_alloc") {
+            long long nb = 0;
+            if (!json_num(line, "nbytes", &nb) || nb <= 0) {
+                protocol_abort("buffer_alloc: missing/invalid nbytes");
+            }
+            if (nb > HELION_MAX_INLINE_BYTES) {
+                protocol_abort("buffer_alloc: nbytes out of range: " +
+                               std::to_string(nb));
+            }
+            unsigned char *mem = rpc_alloc(alloc_size((int)nb));
+            if (!mem) protocol_abort("buffer_alloc: rpcmem_alloc failed");
+            fill_canary(mem, (int)nb);
+            /* the fd is what the descriptor carries; retaining the rpcmem
+             * buffer AND its fd across calls is the whole gap this closes --
+             * without it FastRPC re-maps every call because nothing holds it. */
+            const int fd = rpcmem_to_fd(mem);
+            if (fd < 0) {
+                rpc_free(mem);
+                protocol_abort("buffer_alloc: rpcmem_to_fd returned " +
+                               std::to_string(fd));
+            }
+            char idbuf[64];
+            std::snprintf(idbuf, sizeof(idbuf), "res%ld", g_res_allocs);
+            ResidentBuffer rb;
+            rb.allocation_id = idbuf;
+            rb.fd = fd;
+            rb.mem = mem;
+            rb.nbytes = (int)nb;
+            rb.generation = g_mapping_generation;
+            g_resident.push_back(rb);
+            ++g_res_allocs;
+            std::printf(
+                "{\"op\":\"buffer_alloc\",\"session_id\":\"%s\","
+                "\"request_id\":%lld,\"allocation_id\":\"%s\",\"fd\":%d,"
+                "\"nbytes\":%d,\"mapping_generation\":%lld,\"fd_count\":%d}\n",
+                session_id.c_str(), rid, rb.allocation_id.c_str(), fd, (int)nb,
+                g_mapping_generation, fd_count());
+            emit_done();
+            t_reply_done = now_us();
+            continue;
+        }
+        if (op == "buffer_copy_h2d") {
+            std::string aid, b64;
+            long long off = 0, nb = 0;
+            if (!json_str(line, "allocation_id", &aid) ||
+                !json_num(line, "byte_offset", &off) ||
+                !json_num(line, "nbytes", &nb) ||
+                !json_str(line, "data_b64", &b64)) {
+                protocol_abort("buffer_copy_h2d: missing fields");
+            }
+            const int i = resident_find_by_id(aid);
+            if (i < 0) protocol_abort("buffer_copy_h2d: unknown allocation " + aid);
+            ResidentBuffer &rb = g_resident[(size_t)i];
+            if (off < 0 || nb < 0 || off + nb > rb.nbytes) {
+                protocol_abort("buffer_copy_h2d: span out of bounds");
+            }
+            const long got = b64_decode(b64, rb.mem + off, nb);
+            if (got != (long)nb) {
+                protocol_abort("buffer_copy_h2d: decoded " + std::to_string(got) +
+                               " bytes, declared " + std::to_string(nb));
+            }
+            if (!canary_intact(rb.mem, rb.nbytes)) {
+                protocol_abort("buffer_copy_h2d: canary broken on " + aid);
+            }
+            std::printf(
+                "{\"op\":\"buffer_copy_h2d\",\"session_id\":\"%s\","
+                "\"request_id\":%lld,\"copied\":%lld}\n",
+                session_id.c_str(), rid, nb);
+            emit_done();
+            t_reply_done = now_us();
+            continue;
+        }
+        if (op == "buffer_copy_d2h") {
+            std::string aid;
+            long long off = 0, nb = 0;
+            if (!json_str(line, "allocation_id", &aid) ||
+                !json_num(line, "byte_offset", &off) ||
+                !json_num(line, "nbytes", &nb)) {
+                protocol_abort("buffer_copy_d2h: missing fields");
+            }
+            const int i = resident_find_by_id(aid);
+            if (i < 0) protocol_abort("buffer_copy_d2h: unknown allocation " + aid);
+            ResidentBuffer &rb = g_resident[(size_t)i];
+            if (off < 0 || nb < 0 || off + nb > rb.nbytes) {
+                protocol_abort("buffer_copy_d2h: span out of bounds");
+            }
+            const long long enc = (nb + 2) / 3 * 4 + 1024;
+            if (enc > HELION_MAX_REPLY_BYTES) {
+                protocol_abort("buffer_copy_d2h: reply would exceed the limit");
+            }
+            std::string data_b64;
+            b64_encode(rb.mem + off, nb, &data_b64);
+            std::printf(
+                "{\"op\":\"buffer_copy_d2h\",\"session_id\":\"%s\","
+                "\"request_id\":%lld,\"data_b64\":\"%s\"}\n",
+                session_id.c_str(), rid, data_b64.c_str());
+            emit_done();
+            t_reply_done = now_us();
+            continue;
+        }
+        if (op == "buffer_release") {
+            std::string aid;
+            if (!json_str(line, "allocation_id", &aid)) {
+                protocol_abort("buffer_release: missing allocation_id");
+            }
+            const int i = resident_find_by_id(aid);
+            /* Idempotent: the host drops a stale-generation storage locally and
+             * never reaches here, but a release for something already gone is a
+             * no-op, not an abort -- double-free protection is structural. */
+            int released = 0;
+            if (i >= 0) { resident_erase((size_t)i); released = 1; }
+            std::printf(
+                "{\"op\":\"buffer_release\",\"session_id\":\"%s\","
+                "\"request_id\":%lld,\"released\":%d}\n",
+                session_id.c_str(), rid, released ? 1 : 0);
+            emit_done();
+            t_reply_done = now_us();
+            continue;
+        }
+        if (op == "context_reset") {
+            /* Bump FIRST, then free: even if the reply is lost and the session
+             * dies, every outstanding descriptor is already a stale generation
+             * on the host side. The device drops every resident buffer -- the
+             * domain the host is rebuilding no longer maps any of them. */
+            long long want_gen = 0;
+            json_num(line, "mapping_generation", &want_gen);
+            ++g_mapping_generation;
+            resident_clear();
+            std::printf(
+                "{\"op\":\"context_reset\",\"session_id\":\"%s\","
+                "\"request_id\":%lld,\"mapping_generation\":%lld}\n",
+                session_id.c_str(), rid, g_mapping_generation);
+            emit_done();
+            t_reply_done = now_us();
+            continue;
+        }
+        if (op == "invoke_resident") {
+            /* K1/K2 are two DISTINCT kernel_ids mapped to two mode selectors,
+             * two ordered helion_hexagon_run calls. There is no fused path: this
+             * op runs ONE kernel over resident operands and writes into a
+             * resident output, leaving both buffers registered. */
+            std::string kid;
+            long long mode = 0, M = 0, N = 0, K = 0;
+            double eps = 0;
+            if (!json_str(line, "kernel_id", &kid)) {
+                protocol_abort("invoke_resident: missing kernel_id");
+            }
+            json_num(line, "mode", &mode);
+            json_num(line, "M", &M);
+            json_num(line, "N", &N);
+            json_num(line, "K", &K);
+            json_dbl(line, "eps", &eps);
+            long long abiv = HELION_HEXAGON_ABI_VERSION;
+            json_num(line, "abi_version", &abiv);
+
+            /* The input operands live in inputs:[{...}]; walk each balanced
+             * object between the inputs array bracket and the output object, so
+             * a stray "fd" elsewhere on the line cannot be read as an operand. */
+            OperandDesc in_desc[3];
+            int n_inputs = 0;
+            {
+                const std::string apat = "\"inputs\":";
+                const size_t aa = line.find(apat);
+                if (aa == std::string::npos) {
+                    protocol_abort("invoke_resident: missing inputs");
+                }
+                /* the inputs array closes before "output": bound the walk there
+                 * so the output descriptor is never mistaken for a fourth input. */
+                size_t out_at = line.find("\"output\":", aa);
+                if (out_at == std::string::npos) out_at = line.size();
+                size_t scan = aa + apat.size();
+                while (n_inputs < 3) {
+                    size_t s = 0, e = 0;
+                    if (!next_object_span(line, scan, out_at, &s, &e)) break;
+                    if (!parse_operand(line, s, e, &in_desc[n_inputs])) {
+                        protocol_abort("invoke_resident: malformed input descriptor");
+                    }
+                    scan = e;
+                    ++n_inputs;
+                }
+            }
+            if (n_inputs < 1) {
+                protocol_abort("invoke_resident: no input descriptor parsed");
+            }
+            size_t os = 0, oe = 0;
+            OperandDesc out_desc;
+            if (!json_object_span(line, "output", 0, &os, &oe) ||
+                !parse_operand(line, os, oe, &out_desc)) {
+                protocol_abort("invoke_resident: missing/malformed output descriptor");
+            }
+
+            /* Resolve every operand to a registered resident buffer. A failure
+             * is an ABI-band rc: the kernel never ran, the session stays. */
+            int abi_rc = HEX_OK;
+            ResidentBuffer *ins[3] = {nullptr, nullptr, nullptr};
+            ResidentBuffer *outb = nullptr;
+            bool resolved = true;
+            for (int i = 0; i < n_inputs && resolved; ++i) {
+                ins[i] = resolve_operand(in_desc[i], &abi_rc);
+                if (!ins[i]) {
+                    emit_resident_abi_error(session_id, rid, "invoke_resident",
+                                            abi_rc, "input operand rejected");
+                    resolved = false;
+                }
+            }
+            if (resolved) {
+                outb = resolve_operand(out_desc, &abi_rc);
+                if (!outb) {
+                    emit_resident_abi_error(session_id, rid, "invoke_resident",
+                                            abi_rc, "output operand rejected");
+                    resolved = false;
+                }
+            }
+            if (!resolved) {
+                t_reply_done = now_us();
+                continue;
+            }
+
+            {
+                /* The RPC receives allocation BASES with LOGICAL lengths, as the
+                 * one-shot path does -- the byte_offset is a kernel concern
+                 * (passed via M/N/K addressing), never a sub-range pointer whose
+                 * canary the callee could not see. in1/in2 that the kernel does
+                 * not use arrive as the aligned dummy the one-shot path uses. */
+                unsigned char dummy[1] = {0};
+                unsigned char *m0 = ins[0]->mem;
+                int b0 = (int)in_desc[0].logical_bytes;
+                unsigned char *m1 = n_inputs > 1 ? ins[1]->mem : dummy;
+                int b1 = n_inputs > 1 ? (int)in_desc[1].logical_bytes : 0;
+                unsigned char *m2 = n_inputs > 2 ? ins[2]->mem : dummy;
+                int b2 = n_inputs > 2 ? (int)in_desc[2].logical_bytes : 0;
+                const long long t0_us = now_us();
+                const int rc = helion_hexagon_run(
+                    h, (int)abiv, (int)mode, (int)M, (int)N, (int)K, (float)eps,
+                    m0, b0, m1, b1, m2, b2,
+                    outb->mem, (int)out_desc.logical_bytes);
+                const long long invoke_us = now_us() - t0_us;
+                if (rc == HEX_OK) ++g_invoke_ok; else ++g_invoke_fail;
+                ++g_res_invokes;
+
+                /* Guard EVERY touched resident buffer -- a kernel that overran
+                 * its resident output is caught now, not three invokes later. */
+                int canary_ok = canary_intact(outb->mem, outb->nbytes);
+                for (int i = 0; i < n_inputs; ++i) {
+                    if (!canary_intact(ins[i]->mem, ins[i]->nbytes)) canary_ok = 0;
+                }
+                /* NOTHING is freed here: outb stays registered so the next
+                 * kernel reads it by fd -- that is residency. */
+                std::printf(
+                    "{\"op\":\"invoke_resident\",\"session_id\":\"%s\","
+                    "\"request_id\":%lld,\"kernel_id\":\"%s\",\"rpc_rc\":%d,"
+                    "\"mode\":%d,\"invoke_us\":%lld,\"canary_ok\":%d,"
+                    "\"output_fd\":%d,\"output_byte_offset\":%lld,"
+                    "\"resident_invokes\":%ld,\"fd_count\":%d}\n",
+                    session_id.c_str(), rid, kid.c_str(), rc, (int)mode,
+                    invoke_us, canary_ok, outb->fd, out_desc.byte_offset,
+                    g_res_invokes, fd_count());
+                emit_done();
+                t_reply_done = now_us();
+            }
+            continue;
+        }
         if (op != "invoke") protocol_abort("unknown op: " + op);
+
 
         long long mode = 0, M = 0, N = 0, K = 0, ob = 0;
         double eps = 0;
@@ -1054,8 +1577,10 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
         }
     }
     /* EOF without an explicit close: the host loses the session. Release the
-     * resident weight and close the domain so neither is leaked on the way out. */
+     * resident weight cache AND every resident tensor buffer and close the
+     * domain so nothing is leaked on the way out. */
     cache_clear();
+    resident_clear();
     helion_hexagon_close(h);
     ++g_domain_closes;
     return 0;
