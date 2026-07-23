@@ -164,7 +164,9 @@ class _ResidentRunnerModel:
             if rb is not None:
                 self._by_fd.pop(rb["fd"], None)
                 return {"released": 1}
-            return {"released": 0}
+            # an unknown id is corruption, as the runner now aborts on it; the
+            # host never sends a stale/second release, so reaching here is a bug.
+            raise AssertionError("buffer_release: unknown allocation")
         if op == "invoke_resident":
             src = payload["inputs"][0]
             dst = payload["output"]

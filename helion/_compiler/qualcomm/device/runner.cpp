@@ -1275,15 +1275,24 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
                 protocol_abort("buffer_release: missing allocation_id");
             }
             const int i = resident_find_by_id(aid);
-            /* Idempotent: the host drops a stale-generation storage locally and
-             * never reaches here, but a release for something already gone is a
-             * no-op, not an abort -- double-free protection is structural. */
-            int released = 0;
-            if (i >= 0) { resident_erase((size_t)i); released = 1; }
+            /* An unknown allocation id is NOT a silent no-op: the host already
+             * drops a stale-generation storage locally and never reaches here,
+             * and its per-storage released flag stops any second send, so a
+             * release the device does not recognize is genuine corruption -- a
+             * double free, a wrong id, or a release racing a reset. Abort loud,
+             * exactly as every other op does for an unknown id (see
+             * buffer_copy_d2h). A quiet released:0 would let a double-free pass
+             * for success. */
+            if (i < 0) {
+                protocol_abort("buffer_release: unknown allocation " + aid +
+                               " (double free or wrong id -- residency holds " +
+                               std::to_string(g_resident.size()) + " buffers)");
+            }
+            resident_erase((size_t)i);
             std::printf(
                 "{\"op\":\"buffer_release\",\"session_id\":\"%s\","
-                "\"request_id\":%lld,\"released\":%d}\n",
-                session_id.c_str(), rid, released ? 1 : 0);
+                "\"request_id\":%lld,\"released\":1}\n",
+                session_id.c_str(), rid);
             emit_done();
             t_reply_done = now_us();
             continue;

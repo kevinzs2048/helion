@@ -102,6 +102,20 @@ class DeviceTensorABIError(DeviceDispatchError):
         super().__init__("tensor-abi", 0, detail)
 
 
+class DeviceKernelError(DeviceDispatchError):
+    """A kernel RAN on the device and reported a non-zero status (1..999).
+
+    Distinct from :class:`DeviceTensorABIError`: the marshaling succeeded and the
+    kernel executed -- it is the kernel's own outcome that failed (e.g. a VTCM
+    acquire). The session is still usable, so this does NOT invalidate it, but it
+    is never swallowed: a residency chain that silently continued past a failed
+    kernel would carry forward whatever garbage the output buffer held.
+    """
+
+    def __init__(self, rc: int, detail: str) -> None:
+        super().__init__("kernel-status", rc, detail)
+
+
 def dtype_nbytes(dtype: str) -> int:
     """Bytes one element of ``dtype`` occupies, or fail loud.
 
@@ -466,12 +480,36 @@ class HexagonDeviceContext:
             "inputs": [d.to_wire() for d in inputs],
             "output": output.to_wire(),
         })
-        band = abi.rc_band(int(resp.get("rpc_rc", -1)))
+        # rc bands are the whole "did my kernel run?" contract. Only rc == 0 is
+        # success; every other outcome fails loud in its own band, and none of
+        # them retries, retransmits, or falls back to the CPU.
+        raw = resp.get("rpc_rc")
+        # A reply whose rc is absent or not an integer is protocol corruption,
+        # not a kernel outcome -- a dead protocol has no rc to trust, so the
+        # session is invalidated rather than the number guessed.
+        if not isinstance(raw, int) or isinstance(raw, bool):
+            raise self._session._invalidate(
+                f"invoke_resident[{kernel_id}] reply has no integer rpc_rc: "
+                f"{resp!r}")
+        band = abi.rc_band(raw)
+        if band == "ok":
+            return resp
+        if band == "kernel_status":
+            # the kernel ran and reported failure; the session survives.
+            raise DeviceKernelError(
+                raw,
+                f"invoke_resident[{kernel_id}] kernel returned status {raw} "
+                "(the kernel ran and failed; session stays open)")
         if band == "abi_error":
             raise DeviceTensorABIError(
-                f"invoke_resident[{kernel_id}] rejected rc={resp.get('rpc_rc')} "
-                f"({abi.ERROR_NAMES.get(int(resp['rpc_rc']), 'unknown')})")
-        return resp
+                f"invoke_resident[{kernel_id}] rejected rc={raw} "
+                f"({abi.ERROR_NAMES.get(raw, 'unknown')})")
+        # unknown band (negative, or above every defined band): the reply cannot
+        # be filed, so the protocol itself is corrupt -- invalidate the session.
+        raise self._session._invalidate(
+            f"invoke_resident[{kernel_id}] rpc_rc={raw} is outside every "
+            "defined band (0 ok / 1..999 kernel / 1000..1999 abi); the reply "
+            "is corrupt")
 
     def context_reset(self) -> None:
         """Drop every resident buffer and rebuild the domain; bump generation.
