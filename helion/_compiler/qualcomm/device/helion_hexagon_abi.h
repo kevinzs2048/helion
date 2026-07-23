@@ -20,7 +20,7 @@
 #define HEX_ERR_LEGACY_UNSUPPORTED 1006    /* legacy pointer path invoked in a resident-only skel */
 
 /* resident FD+offset entrypoint (F-A2.2) */
-#define HELION_RESIDENT_ENTRY_ABI_VERSION 2
+#define HELION_RESIDENT_ENTRY_ABI_VERSION 3
 #define HELION_RESIDENT_OPERAND_DESC_BYTES 112
 #define HELION_RESIDENT_MAX_RANK 4
 #define HEX_ERR_RES_UNKNOWN_FD     1101    /* resident operand fd not registered */
@@ -41,6 +41,8 @@
 #define HELION_RESIDENT_MODE_UNSET 0
 #define HELION_RESIDENT_MODE_F_A1_K1_ADD_SCALAR   1
 #define HELION_RESIDENT_MODE_F_A1_K2_MUL_SCALAR   2
+#define HELION_RESIDENT_MODE_F_A3_Q8_PROJECTION_M1 513
+#define HELION_RESIDENT_MODE_F_A3_BIAS_ADD_F32    514
 
 /* resident descriptor: dtype codes (runner writes, DSP validates) */
 #define HELION_RESIDENT_DTYPE_FP32   0

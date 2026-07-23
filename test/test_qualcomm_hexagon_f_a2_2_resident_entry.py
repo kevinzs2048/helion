@@ -24,8 +24,11 @@ _DEVICE_DIR = Path(__file__).resolve().parents[1] / \
 
 
 class TestResidentEntrypointABI(unittest.TestCase):
-    def test_resident_abi_version_is_2(self):
-        self.assertEqual(abi.RESIDENT_ENTRY_ABI_VERSION, 2)
+    def test_resident_abi_version_is_3(self):
+        # F-A3 bumped the resident-entry contract to v3 (it now consumes
+        # in0/in1/in2 + M/N/K). The tensor-transport handshake below is a
+        # separate version and stays at 2.
+        self.assertEqual(abi.RESIDENT_ENTRY_ABI_VERSION, 3)
 
     def test_operand_desc_layout_is_112_bytes(self):
         self.assertEqual(abi.RESIDENT_OPERAND_DESC_BYTES, 112)
@@ -43,7 +46,7 @@ class TestResidentEntrypointABI(unittest.TestCase):
 
     def test_header_renderer_includes_resident_block(self):
         h = abi.render_c_header()
-        self.assertIn("HELION_RESIDENT_ENTRY_ABI_VERSION 2", h)
+        self.assertIn("HELION_RESIDENT_ENTRY_ABI_VERSION 3", h)
         self.assertIn("HELION_RESIDENT_OPERAND_DESC_BYTES 112", h)
         self.assertIn("HEX_ERR_RES_MAP_FAILED", h)
 

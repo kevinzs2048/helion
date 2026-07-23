@@ -72,7 +72,13 @@ HEX_ERR_LEGACY_UNSUPPORTED = 1006  # legacy pointer path invoked in a resident-o
 # FDs + a packed descriptor, mapped on the DSP via HAP_mmap and addressed
 # strictly as dsp_base + byte_offset. Versioned independently of the wire ABI:
 # a runner/skel that speaks the pointer ABI but not this one is a distinct skew.
-RESIDENT_ENTRY_ABI_VERSION = 2
+#
+# v3 (F-A3): the entrypoint now genuinely consumes in0/in1/in2 (activation,
+# packed weight blob, qparam / bias) plus the M/N/K projection extents, so the
+# real Q8 projection (mode 513) and fp32 bias-add (mode 514) run resident. The
+# scalar F-A1 kernels (mode 1/2) run under the same v3 contract with in1/in2
+# carrying logical length 0, so a single entrypoint version covers both.
+RESIDENT_ENTRY_ABI_VERSION = 3
 
 # Packed operand descriptor, little-endian, C-struct compatible. The ARM runner
 # writes it; the DSP resolver reads it. Fixed layout so neither side guesses.
@@ -128,6 +134,9 @@ RESIDENT_MODE_UNSET = 0  # reserved "unset"; never a valid selector
 RESIDENT_KERNEL_MODES = {
     "f_a1_k1_add_scalar": 1,  # K1: out = x + c
     "f_a1_k2_mul_scalar": 2,  # K2: out = x * c
+    # F-A3 real GPT-2 layer-0 mlp.c_fc residency chain (resident ABI v3):
+    "f_a3_q8_projection_m1": 513,  # K1: resident Q8 fused projection -> pre-bias
+    "f_a3_bias_add_f32": 514,  # K2: resident fp32 per-column bias-add -> final
 }
 # the set of selectors the DSP dispatcher actually honors (0 is not among them).
 RESIDENT_VALID_MODES = frozenset(RESIDENT_KERNEL_MODES.values())
