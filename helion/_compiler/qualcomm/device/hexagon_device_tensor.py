@@ -48,7 +48,7 @@ from ..hexagon_device import DeviceDispatchError
 # protocol: they change for their own reasons, and a runner advertises the
 # version it implements in its READY line. An exact match is required -- there is
 # no negotiated downgrade, for the same reason the session protocol has none.
-RESIDENT_TENSOR_ABI_VERSION = 1
+RESIDENT_TENSOR_ABI_VERSION = 2
 
 OP_BUFFER_ALLOC = "buffer_alloc"
 OP_BUFFER_COPY_H2D = "buffer_copy_h2d"
@@ -493,6 +493,16 @@ class HexagonDeviceContext:
                 f"{resp!r}")
         band = abi.rc_band(raw)
         if band == "ok":
+            # F-A2.2: a success must have travelled the FD+offset DSP-map path.
+            # A runner that silently fell back to the legacy pointer entrypoint
+            # (or omits the marker) is a protocol regression, not a valid
+            # result -- fail loud rather than record a residency claim the
+            # transport did not actually honor.
+            if resp.get("abi_path") != "fd_offset_dsp_map":
+                raise self._session._invalidate(
+                    f"invoke_resident[{kernel_id}] returned rc=0 but abi_path="
+                    f"{resp.get('abi_path')!r}, not 'fd_offset_dsp_map'; the "
+                    "runner did not use the resident FD+offset entrypoint")
             return resp
         if band == "kernel_status":
             # the kernel ran and reported failure; the session survives.

@@ -58,7 +58,8 @@ class _ForgeSession:
     def __init__(self) -> None:
         self.ready = {"resident_tensor_abi": RESIDENT_TENSOR_ABI_VERSION}
         self.invalidated: str | None = None
-        self.invoke_reply: dict = {"rpc_rc": abi.HEX_OK}
+        self.invoke_reply: dict = {
+            "rpc_rc": abi.HEX_OK, "abi_path": "fd_offset_dsp_map"}
         self.release_reply: dict = {"released": 1}
         self._n = 0
         self._fd = 500
@@ -119,7 +120,8 @@ class TestInvokeResidentRcBands(unittest.TestCase):
 
     def test_rc_zero_is_the_only_success(self):
         ctx, session, storage = _ctx_with_one_storage()
-        session.invoke_reply = {"rpc_rc": abi.HEX_OK}
+        session.invoke_reply = {
+            "rpc_rc": abi.HEX_OK, "abi_path": "fd_offset_dsp_map"}
         resp = self._invoke(session, ctx, storage)
         self.assertEqual(resp["rpc_rc"], abi.HEX_OK)
         self.assertIsNone(session.invalidated)

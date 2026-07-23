@@ -173,7 +173,18 @@ class _ResidentRunnerModel:
             self._resolve(src)
             self._resolve(dst)
             self._apply_kernel(payload["kernel_id"], payload["eps"], src, dst)
-            return {"rpc_rc": 0}
+            # F-A2.2: the runner reaches the kernel through the FD+offset DSP-map
+            # entrypoint, so a success reply names that path and echoes the
+            # resolved addressing the host records as residency evidence.
+            return {
+                "rpc_rc": 0,
+                "abi_path": "fd_offset_dsp_map",
+                "mapping": "hit",
+                "resolved_fd": dst["fd"],
+                "resolved_offset": dst["byte_offset"],
+                "resolved_generation": dst["mapping_generation"],
+                "resolved_span": dst["logical_bytes"],
+            }
         if op == "context_reset":
             self._generation += 1
             self._by_id.clear()

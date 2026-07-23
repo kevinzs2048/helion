@@ -48,6 +48,61 @@ class TestResidentEntrypointABI(unittest.TestCase):
         self.assertIn("HEX_ERR_RES_MAP_FAILED", h)
 
 
+class TestHostResidentAbiV2(unittest.TestCase):
+    def test_host_requires_resident_abi_2(self):
+        from helion._compiler.qualcomm.device.hexagon_device_tensor import (
+            RESIDENT_TENSOR_ABI_VERSION,
+        )
+        self.assertEqual(RESIDENT_TENSOR_ABI_VERSION, 2)
+
+    def test_rc0_without_abi_path_marker_invalidates_session(self):
+        # counter-example: a runner returns success but did NOT travel the
+        # FD+offset DSP-map path (marker absent). The host must not record that
+        # as a valid resident result -- it invalidates the session.
+        from helion._compiler.qualcomm.device import abi as abi_mod
+        from helion._compiler.qualcomm.device.hexagon_device_tensor import (
+            DeviceTensorDesc,
+            HexagonDeviceContext,
+            RESIDENT_TENSOR_ABI_VERSION,
+        )
+        from helion._compiler.qualcomm.hexagon_device import (
+            SessionInvalidatedError,
+        )
+
+        class _NoMarkerSession:
+            def __init__(self):
+                self.ready = {"resident_tensor_abi": RESIDENT_TENSOR_ABI_VERSION}
+                self.invalidated = None
+                self._fd = 900
+
+            def _invalidate(self, why):
+                self.invalidated = why
+                return SessionInvalidatedError("session", 0, why)
+
+            def _request(self, payload, timeout):
+                op = payload["op"]
+                if op == "buffer_alloc":
+                    fd = self._fd
+                    self._fd += 1
+                    return {"allocation_id": "r0", "fd": fd,
+                            "nbytes": payload["nbytes"]}
+                if op == "invoke_resident":
+                    return {"rpc_rc": abi_mod.HEX_OK}  # no abi_path marker
+                raise AssertionError(op)
+
+        session = _NoMarkerSession()
+        ctx = HexagonDeviceContext(session)
+        storage = ctx.buffer_alloc(16)
+        storage.incref()
+        d = DeviceTensorDesc(
+            fd=storage.fd, byte_offset=0, storage_bytes=storage.nbytes,
+            logical_bytes=16, dtype="fp32", rank=1, shape=(4,), strides=(1,),
+            mapping_generation=ctx.mapping_generation)
+        with self.assertRaises(SessionInvalidatedError):
+            ctx.invoke_resident("f_a1_k1_add_scalar", [d], d)
+        self.assertIsNotNone(session.invalidated)
+
+
 def _build_resident_native():
     """Compile helion_resident.c with the host compiler into a .so for ctypes.
     Proves the resolver arithmetic board-free; the DSP compiles the same file."""
