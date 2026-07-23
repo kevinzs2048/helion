@@ -159,143 +159,183 @@ int helion_hexagon_run_resident(
         int fdOut, const unsigned char *descOut, int descOutLen,
         unsigned char *evidence, int evidenceLen) {
     (void)_h;
-    (void)fd1; (void)desc1; (void)desc1Len;
-    (void)fd2; (void)desc2; (void)desc2Len;
+
+    /* F-A3.4c: the resident entry now threads EVERY present input, not just
+     * in0. K1 (mode 513) arrives with three inputs (activation, packed blob,
+     * qparam); K2 (mode 514) with two (resident pre-bias, resident bias); the
+     * F-A1 scalar modes with one. Inputs are dense from index 0 -- an absent
+     * slot arrives as fd = -1 with a null descriptor (the runner no longer
+     * fills placeholders past the real operand count). */
+    const int in_fds[3] = { fd0, fd1, fd2 };
+    const unsigned char *const in_descs[3] = { desc0, desc1, desc2 };
+    const int in_desc_lens[3] = { desc0Len, desc1Len, desc2Len };
 
     /* F-A2.3 item 2: the DSP -- not the runner -- authors the residency record.
      * We stamp it from the values THIS function actually addressed (fd,
      * generation, byte_offset, span, resolved dsp_addr), so a reply the DSP
-     * never produced carries a zero magic tag and the host rejects it. Local
-     * accumulators are filled as the entry progresses; the record is packed once
-     * at the single return point below. mapping_status starts "not mapped" and
-     * is cleared to HEX_OK only after both fds map. */
-    long long e_in0_fd = fd0, e_in0_gen = 0, e_in0_off = 0, e_in0_span = 0,
-              e_in0_addr = 0;
-    long long e_out_fd = fdOut, e_out_gen = 0, e_out_off = 0, e_out_span = 0,
-              e_out_addr = 0;
+     * never produced carries a zero magic tag and the host rejects it. The
+     * indexed accumulators hold [inputs..., out]; the record is packed once at
+     * the single return point below. mapping_status starts "not mapped" and is
+     * cleared to HEX_OK only after every present fd maps. */
+    long long e_fds[HELION_RESIDENT_EVIDENCE_MAX_OPERANDS];
+    long long e_gens[HELION_RESIDENT_EVIDENCE_MAX_OPERANDS];
+    long long e_offs[HELION_RESIDENT_EVIDENCE_MAX_OPERANDS];
+    long long e_spans[HELION_RESIDENT_EVIDENCE_MAX_OPERANDS];
+    long long e_addrs[HELION_RESIDENT_EVIDENCE_MAX_OPERANDS];
+    for (int i = 0; i < HELION_RESIDENT_EVIDENCE_MAX_OPERANDS; ++i) {
+        e_fds[i] = -1; e_gens[i] = 0; e_offs[i] = 0; e_spans[i] = 0;
+        e_addrs[i] = 0;
+    }
     int mapping_status = HEX_ERR_RES_MAP_FAILED;
 
     if (abi_version != HELION_RESIDENT_ENTRY_ABI_VERSION) {
         return HEX_ERR_ABI_VERSION;
     }
-    if (desc0Len < HELION_RESIDENT_OPERAND_DESC_BYTES ||
-        descOutLen < HELION_RESIDENT_OPERAND_DESC_BYTES) {
+
+    /* Count the dense input operands. An input is present when its fd is valid
+     * and its descriptor is long enough to parse; the first absent slot ends
+     * the list (in1/in2 are never sparse on this ABI). */
+    int n_inputs = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (in_fds[i] >= 0 && in_descs[i] &&
+            in_desc_lens[i] >= HELION_RESIDENT_OPERAND_DESC_BYTES) {
+            n_inputs = i + 1;
+        } else {
+            break;
+        }
+    }
+    if (n_inputs < 1 || descOutLen < HELION_RESIDENT_OPERAND_DESC_BYTES) {
         return HEX_ERR_IN_TOO_SHORT;
     }
+    int n_operands = n_inputs + 1;  /* inputs..., then out (the last operand) */
 
-    void *addr0 = 0, *addrOut = 0;
-    uint64 phys0 = 0, physOut = 0;
-    if (HAP_mmap_get(fd0, &addr0, &phys0) != 0) {
-        return HEX_ERR_RES_MAP_FAILED;
+    /* Map every present input fd (+ the output) on the DSP. On any failure we
+     * release the mappings taken so far and fail loud -- a partially mapped
+     * operand set must never reach the kernel. */
+    void *in_addr[3] = { 0, 0, 0 };
+    for (int i = 0; i < n_inputs; ++i) {
+        uint64 phys = 0;
+        if (HAP_mmap_get(in_fds[i], &in_addr[i], &phys) != 0) {
+            for (int j = 0; j < i; ++j) HAP_mmap_put(in_fds[j]);
+            return HEX_ERR_RES_MAP_FAILED;
+        }
     }
+    void *addrOut = 0;
+    uint64 physOut = 0;
     if (HAP_mmap_get(fdOut, &addrOut, &physOut) != 0) {
-        HAP_mmap_put(fd0);
+        for (int j = 0; j < n_inputs; ++j) HAP_mmap_put(in_fds[j]);
         return HEX_ERR_RES_MAP_FAILED;
     }
     mapping_status = HEX_OK;
 
-    /* record the fd/generation/byte_offset/span the DSP is about to address:
-     * these are read straight from the descriptors the host packed, and are the
-     * identity the host pairs K1.out against K2.in on. dsp_addr (resolved base +
-     * offset) is filled after the resolver runs; it is liveness, not identity. */
-    e_in0_gen = _desc_i64(desc0, HELION_RESIDENT_DESC_OFF_GENERATION);
-    e_in0_off = _desc_i64(desc0, HELION_RESIDENT_DESC_OFF_BYTE_OFFSET);
-    e_in0_span = _desc_i64(desc0, HELION_RESIDENT_DESC_OFF_LOGICAL_BYTES);
-    e_out_gen = _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_GENERATION);
-    e_out_off = _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_BYTE_OFFSET);
-    e_out_span = _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_LOGICAL_BYTES);
+    /* Record identity (fd/generation/byte_offset/span) for each input and the
+     * output straight from the descriptors the host packed; these are the
+     * identity the host pairs K1.out against K2.in on. dsp_addr (resolved base
+     * + offset) is filled after the resolver runs -- it is liveness, not
+     * identity. Output identity lands in the LAST operand slot. */
+    for (int i = 0; i < n_inputs; ++i) {
+        e_fds[i]  = in_fds[i];
+        e_gens[i] = _desc_i64(in_descs[i], HELION_RESIDENT_DESC_OFF_GENERATION);
+        e_offs[i] = _desc_i64(in_descs[i], HELION_RESIDENT_DESC_OFF_BYTE_OFFSET);
+        e_spans[i] =
+            _desc_i64(in_descs[i], HELION_RESIDENT_DESC_OFF_LOGICAL_BYTES);
+    }
+    e_fds[n_inputs]  = fdOut;
+    e_gens[n_inputs] = _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_GENERATION);
+    e_offs[n_inputs] = _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_BYTE_OFFSET);
+    e_spans[n_inputs] =
+        _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_LOGICAL_BYTES);
 
     /* F-A2.3: validate the DECLARED LAYOUT of each operand before forming any
      * address -- dtype in scope, rank in range, contiguous strides, numel *
      * itemsize == logical_bytes, offset/bytes aligned. The real dtype_code/rank/
      * shape/strides travelled from the host in the descriptor; here they are
      * CHECKED on the far side, not trusted. A violation is an abi-band rc: the
-     * kernel never runs, the mappings are released, the session survives. */
-    long long sh0[HELION_RESIDENT_MAX_RANK], st0[HELION_RESIDENT_MAX_RANK];
-    long long shO[HELION_RESIDENT_MAX_RANK], stO[HELION_RESIDENT_MAX_RANK];
-    _desc_dims(desc0, sh0, st0);
-    _desc_dims(descOut, shO, stO);
-    int rc = helion_resident_validate_layout(
-        _desc_i32(desc0, HELION_RESIDENT_DESC_OFF_DTYPE_CODE),
-        _desc_i32(desc0, HELION_RESIDENT_DESC_OFF_RANK), sh0, st0,
-        _desc_i64(desc0, HELION_RESIDENT_DESC_OFF_BYTE_OFFSET),
-        _desc_i64(desc0, HELION_RESIDENT_DESC_OFF_LOGICAL_BYTES));
+     * kernel never runs, the mappings are released, the session survives. Each
+     * input is resolved strictly as mapped_base + byte_offset and its numel is
+     * the product of shape[0..rank-1] -- exactly what the kernel loops over. */
+    int rc = HEX_OK;
+    long long in_ptr[3] = { 0, 0, 0 };
+    long long in_numel[3] = { 0, 0, 0 };
+    for (int i = 0; i < n_inputs && rc == HEX_OK; ++i) {
+        long long sh[HELION_RESIDENT_MAX_RANK], st[HELION_RESIDENT_MAX_RANK];
+        _desc_dims(in_descs[i], sh, st);
+        rc = helion_resident_validate_layout(
+            _desc_i32(in_descs[i], HELION_RESIDENT_DESC_OFF_DTYPE_CODE),
+            _desc_i32(in_descs[i], HELION_RESIDENT_DESC_OFF_RANK), sh, st,
+            _desc_i64(in_descs[i], HELION_RESIDENT_DESC_OFF_BYTE_OFFSET),
+            _desc_i64(in_descs[i], HELION_RESIDENT_DESC_OFF_LOGICAL_BYTES));
+        if (rc == HEX_OK) {
+            rc = helion_resident_resolve(
+                (long long)in_addr[i],
+                _desc_i64(in_descs[i], HELION_RESIDENT_DESC_OFF_STORAGE_BYTES),
+                _desc_i64(in_descs[i], HELION_RESIDENT_DESC_OFF_GENERATION),
+                _desc_i64(in_descs[i], HELION_RESIDENT_DESC_OFF_BYTE_OFFSET),
+                _desc_i64(in_descs[i], HELION_RESIDENT_DESC_OFF_LOGICAL_BYTES),
+                _desc_i64(in_descs[i], HELION_RESIDENT_DESC_OFF_GENERATION),
+                _desc_i64(in_descs[i], HELION_RESIDENT_DESC_OFF_STORAGE_BYTES),
+                &in_ptr[i]);
+        }
+        if (rc == HEX_OK) {
+            int rank = _desc_i32(in_descs[i], HELION_RESIDENT_DESC_OFF_RANK);
+            long long numel = 1;
+            for (int d = 0; d < rank; ++d) numel *= sh[d];
+            in_numel[i] = numel;
+            e_addrs[i] = in_ptr[i];  /* resolved dsp_addr = base + offset */
+        }
+    }
+
+    long long ptrOut = 0, nO = 1;
     if (rc == HEX_OK) {
+        long long shO[HELION_RESIDENT_MAX_RANK], stO[HELION_RESIDENT_MAX_RANK];
+        _desc_dims(descOut, shO, stO);
         rc = helion_resident_validate_layout(
             _desc_i32(descOut, HELION_RESIDENT_DESC_OFF_DTYPE_CODE),
             _desc_i32(descOut, HELION_RESIDENT_DESC_OFF_RANK), shO, stO,
             _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_BYTE_OFFSET),
             _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_LOGICAL_BYTES));
+        if (rc == HEX_OK) {
+            rc = helion_resident_resolve(
+                (long long)addrOut,
+                _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_STORAGE_BYTES),
+                _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_GENERATION),
+                _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_BYTE_OFFSET),
+                _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_LOGICAL_BYTES),
+                _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_GENERATION),
+                _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_STORAGE_BYTES),
+                &ptrOut);
+        }
+        if (rc == HEX_OK) {
+            int rankO = _desc_i32(descOut, HELION_RESIDENT_DESC_OFF_RANK);
+            for (int d = 0; d < rankO; ++d) nO *= shO[d];
+            e_addrs[n_inputs] = ptrOut;
+        }
     }
 
-    /* Resolve strictly as mapped_base + byte_offset, re-checking the same
-     * generation / storage / range the host and runner already checked. The
-     * descriptor is self-consistent (the ARM runner is the registry authority
-     * and stamps matching gen/storage), so reg_gen/reg_size are read from the
-     * same descriptor -- the arithmetic still runs on the REAL mapped base. */
-    long long ptr0 = 0, ptrOut = 0;
     if (rc == HEX_OK) {
-        rc = helion_resident_resolve(
-            (long long)addr0,
-            _desc_i64(desc0, HELION_RESIDENT_DESC_OFF_STORAGE_BYTES),
-            _desc_i64(desc0, HELION_RESIDENT_DESC_OFF_GENERATION),
-            _desc_i64(desc0, HELION_RESIDENT_DESC_OFF_BYTE_OFFSET),
-            _desc_i64(desc0, HELION_RESIDENT_DESC_OFF_LOGICAL_BYTES),
-            _desc_i64(desc0, HELION_RESIDENT_DESC_OFF_GENERATION),
-            _desc_i64(desc0, HELION_RESIDENT_DESC_OFF_STORAGE_BYTES), &ptr0);
-        if (rc == HEX_OK) {
-            e_in0_addr = ptr0;  /* resolved dsp_addr = mapped base + offset */
-        }
-    }
-    if (rc == HEX_OK) {
-        rc = helion_resident_resolve(
-            (long long)addrOut,
-            _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_STORAGE_BYTES),
-            _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_GENERATION),
-            _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_BYTE_OFFSET),
-            _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_LOGICAL_BYTES),
-            _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_GENERATION),
-            _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_STORAGE_BYTES), &ptrOut);
-        if (rc == HEX_OK) {
-            e_out_addr = ptrOut;
-        }
-    }
-    if (rc == HEX_OK) {
-        /* element count is numel from the (validated) descriptor: product of
-         * shape[0..rank-1]. logical_bytes / itemsize would also work, but numel
-         * is exactly what the kernel loops over and what validate just proved
-         * consistent, so pass it directly. */
-        int rank0 = _desc_i32(desc0, HELION_RESIDENT_DESC_OFF_RANK);
-        int rankO = _desc_i32(descOut, HELION_RESIDENT_DESC_OFF_RANK);
-        long long n0 = 1, nO = 1;
-        for (int i = 0; i < rank0; ++i) n0 *= sh0[i];
-        for (int i = 0; i < rankO; ++i) nO *= shO[i];
+        /* Pass every resolved input pointer + its descriptor numel into the
+         * dispatcher. Absent inputs stay null/0 -- the scalar modes read only
+         * in0, the Q8 modes read all three. */
         rc = helion_resident_kernel_entry(
             mode, M, N, K, eps,
-            (const unsigned char *)ptr0, (int)n0,
-            (const unsigned char *)0, 0, (const unsigned char *)0, 0,
+            (const unsigned char *)in_ptr[0], (int)in_numel[0],
+            (const unsigned char *)in_ptr[1], (int)in_numel[1],
+            (const unsigned char *)in_ptr[2], (int)in_numel[2],
             (unsigned char *)ptrOut, (int)nO);
     }
 
-    HAP_mmap_put(fd0);
+    for (int i = 0; i < n_inputs; ++i) HAP_mmap_put(in_fds[i]);
     HAP_mmap_put(fdOut);
 
     /* Author the residency evidence from the DSP side. The runner will only
-     * transcribe these bytes; it never fabricates them. Pack only if the rout
-     * buffer the host provided is large enough -- a short buffer leaves the
-     * record absent (zero magic), which the host treats as "no DSP evidence". */
+     * transcribe these bytes; it never fabricates them. Pack only if the
+     * evidence buffer the host provided is large enough -- a short buffer
+     * leaves the record absent (zero magic), read by the host as "no DSP
+     * evidence". The output is always the last operand. */
     if (evidence && evidenceLen >= HELION_RESIDENT_EVIDENCE_BYTES) {
-        /* two operands on this path: in0 (the single input) then out (the
-         * output, always the last operand). The indexed arrays are what the
-         * widened F-A3.4 packer consumes. */
-        const long long e_fds[2]  = { e_in0_fd,  e_out_fd  };
-        const long long e_gens[2] = { e_in0_gen, e_out_gen };
-        const long long e_offs[2] = { e_in0_off, e_out_off };
-        const long long e_spans[2] = { e_in0_span, e_out_span };
-        const long long e_addrs[2] = { e_in0_addr, e_out_addr };
         helion_resident_pack_evidence(
             evidence, HELION_RESIDENT_ENTRY_ABI_VERSION, rc, mapping_status,
-            (long long)mode, /*n_inputs=*/1, /*n_operands=*/2,
+            (long long)mode, n_inputs, n_operands,
             e_fds, e_gens, e_offs, e_spans, e_addrs);
     }
     return rc;

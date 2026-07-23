@@ -1551,19 +1551,23 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
 
             {
                 (void)abiv;
-                /* F-A2.2: the resident path uses the FD+offset entrypoint, NOT
-                 * the legacy pointer helion_hexagon_run. Each operand fd is
-                 * registered with fastrpc_mmap so the DSP can HAP_mmap it, and
-                 * the operand is addressed on the DSP as dsp_base + byte_offset.
-                 * The packed descriptor carries fd/generation/storage/offset/
-                 * length. K1/K2 use only in0; in1/in2 pass fd = -1 + empty desc.
-                 * NOTHING is freed here: outb stays registered so the next
-                 * kernel reads it by fd -- that is residency. The fastrpc_mmap
-                 * registration is per-invoke and released with fastrpc_munmap
-                 * after the call; the underlying rpcmem buffer stays resident. */
-                unsigned char d_in0[HELION_RESIDENT_OPERAND_DESC_BYTES];
+                /* F-A2.2/F-A3.4c: the resident path uses the FD+offset
+                 * entrypoint, NOT the legacy pointer helion_hexagon_run. Each
+                 * PRESENT operand fd is registered with fastrpc_mmap so the DSP
+                 * can HAP_mmap it, and the operand is addressed on the DSP as
+                 * dsp_base + byte_offset. The packed descriptor carries fd/
+                 * generation/storage/offset/length. Every parsed input is mapped
+                 * and passed (K1: three inputs; K2: two; scalar modes: one) --
+                 * in1/in2 are NO LONGER fd = -1 placeholders. NOTHING is freed
+                 * here: outb stays registered so the next kernel reads it by fd
+                 * -- that is residency. The fastrpc_mmap registration is
+                 * per-invoke and released with fastrpc_munmap after the call;
+                 * the underlying rpcmem buffer stays resident. */
+                unsigned char d_in[3][HELION_RESIDENT_OPERAND_DESC_BYTES];
                 unsigned char d_out[HELION_RESIDENT_OPERAND_DESC_BYTES];
-                pack_operand_desc(d_in0, *ins[0], in_desc[0]);
+                for (int i = 0; i < n_inputs; ++i) {
+                    pack_operand_desc(d_in[i], *ins[i], in_desc[i]);
+                }
                 pack_operand_desc(d_out, *outb, out_desc);
 
                 /* rout evidence buffer: the DSP fills it via
@@ -1574,33 +1578,51 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
                  * reads it as "no DSP evidence". */
                 unsigned char evidence[HELION_RESIDENT_EVIDENCE_BYTES] = {0};
 
-                const int m_in0 = fastrpc_mmap(
-                    CDSP_DOMAIN_ID, ins[0]->fd, ins[0]->mem, 0,
-                    (size_t)ins[0]->nbytes, FASTRPC_MAP_FD);
+                /* Map every present input fd + the output. mapped[i] tracks
+                 * which registrations succeeded so each is released exactly
+                 * once, whatever the map outcome. */
+                int m_in[3] = {0, 0, 0};
+                bool all_mapped = true;
+                for (int i = 0; i < n_inputs; ++i) {
+                    m_in[i] = fastrpc_mmap(
+                        CDSP_DOMAIN_ID, ins[i]->fd, ins[i]->mem, 0,
+                        (size_t)ins[i]->nbytes, FASTRPC_MAP_FD);
+                    if (m_in[i] != 0) all_mapped = false;
+                }
                 const int m_out = fastrpc_mmap(
                     CDSP_DOMAIN_ID, outb->fd, outb->mem, 0,
                     (size_t)outb->nbytes, FASTRPC_MAP_FD);
-                const char *mapping =
-                    (m_in0 == 0 && m_out == 0) ? "hit" : "miss";
+                if (m_out != 0) all_mapped = false;
+                const char *mapping = all_mapped ? "hit" : "miss";
 
                 const long long t0_us = now_us();
                 int rc;
-                if (m_in0 != 0 || m_out != 0) {
-                    /* the fd could not be registered: the kernel never runs,
+                if (!all_mapped) {
+                    /* an fd could not be registered: the kernel never runs,
                      * the reply is an abi-band map failure, the session lives. */
                     rc = HEX_ERR_RES_MAP_FAILED;
                 } else {
+                    /* Absent inputs (past n_inputs) pass fd = -1 + null desc:
+                     * the DSP entry counts the dense present operands and never
+                     * dereferences a slot it did not map. */
                     rc = helion_hexagon_run_resident(
                         h, HELION_RESIDENT_ENTRY_ABI_VERSION, (int)mode,
                         (int)M, (int)N, (int)K, (float)eps,
-                        ins[0]->fd, d_in0, HELION_RESIDENT_OPERAND_DESC_BYTES,
-                        -1, nullptr, 0,
-                        -1, nullptr, 0,
+                        ins[0]->fd, d_in[0], HELION_RESIDENT_OPERAND_DESC_BYTES,
+                        n_inputs > 1 ? ins[1]->fd : -1,
+                        n_inputs > 1 ? d_in[1] : nullptr,
+                        n_inputs > 1 ? HELION_RESIDENT_OPERAND_DESC_BYTES : 0,
+                        n_inputs > 2 ? ins[2]->fd : -1,
+                        n_inputs > 2 ? d_in[2] : nullptr,
+                        n_inputs > 2 ? HELION_RESIDENT_OPERAND_DESC_BYTES : 0,
                         outb->fd, d_out, HELION_RESIDENT_OPERAND_DESC_BYTES,
                         evidence, HELION_RESIDENT_EVIDENCE_BYTES);
                 }
                 const long long invoke_us = now_us() - t0_us;
-                if (m_in0 == 0) fastrpc_munmap(CDSP_DOMAIN_ID, ins[0]->fd, nullptr, 0);
+                for (int i = 0; i < n_inputs; ++i) {
+                    if (m_in[i] == 0)
+                        fastrpc_munmap(CDSP_DOMAIN_ID, ins[i]->fd, nullptr, 0);
+                }
                 if (m_out == 0) fastrpc_munmap(CDSP_DOMAIN_ID, outb->fd, nullptr, 0);
                 if (rc == HEX_OK) ++g_invoke_ok; else ++g_invoke_fail;
                 ++g_res_invokes;
