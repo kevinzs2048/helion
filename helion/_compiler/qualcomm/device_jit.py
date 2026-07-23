@@ -306,6 +306,40 @@ def _sha_text(s: str) -> str:
     return hashlib.sha256(s.encode()).hexdigest()
 
 
+# The legacy mode-512 fused / mode-256 partial translation units compile against
+# the BASE region of ``helion_hexagon_abi.h`` only (version / in-out counts /
+# HEX_ERR_* codes) -- everything below this marker is the F-A2.2+ resident
+# FD+offset entrypoint and the F-A3 resident-kernel modes / resident evidence,
+# which no legacy TU references. Folding the whole header into the build-cache
+# deps hash drifted the mode-512 runtime cid / session-pool key on every
+# additive resident-side edit (B's Gate 2 ``legacy_mode512_runtime_identity_drift``).
+# We scope the legacy deps hash to the region the legacy TU actually depends on;
+# the cross_compile_skel ``dependencies=`` list still declares the whole header
+# for build/include correctness, and the resident skel fingerprint in
+# hexagon_cross still folds the whole abi.h so resident-Q8 keeps an independent
+# identity that includes the new evidence content.
+_ABI_RESIDENT_MARKER = b"/* resident FD+offset entrypoint (F-A2.2) */"
+
+
+def _legacy_dep_digest(path: Path) -> str:
+    """SHA over a legacy build's real dependency on ``path``. For the shared
+    ABI header, only the base region (bytes before the resident marker) counts;
+    every other header is hashed whole."""
+    data = path.read_bytes()
+    if path.name == "helion_hexagon_abi.h":
+        idx = data.find(_ABI_RESIDENT_MARKER)
+        if idx != -1:
+            data = data[:idx]
+    return hashlib.sha256(data).hexdigest()
+
+
+def _legacy_deps_sha(deps: "list[Path]") -> str:
+    """The legacy fused/partial build-cache deps hash, scoped so a resident-side
+    abi.h edit cannot drift it (see ``_legacy_dep_digest``)."""
+    return _sha_text("|".join(
+        f"{p.name}:{_legacy_dep_digest(p)}" for p in deps))
+
+
 _Q8_SYMBOL_RE = re.compile(r"\bint\s+(_hexkl_q8_partial_\w+)\s*\(")
 
 
@@ -586,9 +620,7 @@ class HelionDeviceJitRunner:
         dev = hx.device_dir()
         deps = [dev / "helion_hexagon_abi.h", dev / "helion_pack_format.h",
                 dev / "helion_q8_partial.h"]
-        deps_sha = _sha_text("|".join(
-            f"{p.name}:{hashlib.sha256(p.read_bytes()).hexdigest()}"
-            for p in deps))
+        deps_sha = _legacy_deps_sha(deps)
         # Path-INDEPENDENT toolchain identity (version + arch + flags, not the
         # absolute compiler path): the build id must reproduce across a fresh
         # build even if the SDK lives at a different path, per the A->B contract.
@@ -767,9 +799,7 @@ class HelionDeviceJitRunner:
         dev = hx.device_dir()
         deps = [dev / "helion_hexagon_abi.h", dev / "helion_pack_format.h",
                 dev / "helion_q8_partial.h", dev / "helion_f32_epilogue.h"]
-        deps_sha = _sha_text("|".join(
-            f"{p.name}:{hashlib.sha256(p.read_bytes()).hexdigest()}"
-            for p in deps))
+        deps_sha = _legacy_deps_sha(deps)
         tool_sha = _sha_text("|".join([
             tc.version, tc.dsp_arch, spec.source_language,
             str(hx.CODEGEN_FLAGS)]))
