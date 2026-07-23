@@ -50,6 +50,27 @@ from ..hexagon_device import DeviceDispatchError
 # no negotiated downgrade, for the same reason the session protocol has none.
 RESIDENT_TENSOR_ABI_VERSION = 2
 
+# Executor provenance. A resident success must declare WHICH executor produced
+# it, and the two executors are not interchangeable:
+#
+#   * ABI_PATH_BOARD ("fd_offset_dsp_map") is DSP-sourced -- the runner only
+#     transcribes it after the far side actually mapped every fd and resolved
+#     dsp_base+byte_offset. A real board session (is_board=True) accepts ONLY
+#     this marker; a missing/other marker means the runner did not travel the
+#     FD+offset entrypoint and the result is not a residency claim we record.
+#   * ABI_PATH_MODEL ("in_process_model") is the off-board numeric model
+#     (is_board=False): it computes on host bytearrays addressed by
+#     fd+byte_offset for correctness coverage, but there is no DSP, so it may
+#     NEVER present the board marker. An off-board reply that carries the board
+#     marker is provenance forgery and invalidates the session.
+#
+# Same descriptor structure travels both paths; provenance is what keeps them
+# from being confused for one another.
+ABI_PATH_BOARD = "fd_offset_dsp_map"
+ABI_PATH_MODEL = "in_process_model"
+EXECUTOR_KIND_BOARD = "dsp_board"
+EXECUTOR_KIND_MODEL = "off_board_model"
+
 OP_BUFFER_ALLOC = "buffer_alloc"
 OP_BUFFER_COPY_H2D = "buffer_copy_h2d"
 OP_BUFFER_COPY_D2H = "buffer_copy_d2h"
@@ -265,6 +286,21 @@ class HexagonDeviceContext:
     @property
     def session(self):
         return self._session
+
+    @property
+    def is_board(self) -> bool:
+        """Whether this context drives a real DSP over FastRPC.
+
+        Authoritative property of the SESSION object, not a fact read off a
+        reply: the real ``ResidentSession`` sets ``is_board = True`` because it
+        owns an adb/FastRPC transport; an in-process model has no transport and
+        does not set it. Provenance therefore cannot be spoofed by the reply --
+        an off-board model cannot make itself the board by returning the board
+        marker, because the marker is only trusted on a session that IS the
+        board. A session that does not declare the attribute is off-board by
+        default; nothing becomes the board by omission.
+        """
+        return bool(getattr(self._session, "is_board", False))
 
     def live_allocation_ids(self) -> tuple[str, ...]:
         """Allocation ids the registry currently holds (test/introspection)."""
@@ -493,16 +529,34 @@ class HexagonDeviceContext:
                 f"{resp!r}")
         band = abi.rc_band(raw)
         if band == "ok":
-            # F-A2.2: a success must have travelled the FD+offset DSP-map path.
-            # A runner that silently fell back to the legacy pointer entrypoint
-            # (or omits the marker) is a protocol regression, not a valid
-            # result -- fail loud rather than record a residency claim the
-            # transport did not actually honor.
-            if resp.get("abi_path") != "fd_offset_dsp_map":
+            # A success must declare which executor produced it, and the two are
+            # not interchangeable. The discriminator is is_board (an authoritative
+            # property of the session, NOT a field of this reply), so an off-board
+            # model can never impersonate the board by what it returns.
+            abi_path = resp.get("abi_path")
+            if self.is_board:
+                # Real DSP: a success must have travelled the FD+offset DSP-map
+                # path. The runner only transcribes ABI_PATH_BOARD after the far
+                # side actually mapped every fd and resolved dsp_base+byte_offset;
+                # a missing/other marker means the runner fell back (legacy
+                # pointer entry, or omitted the marker) -- a protocol regression,
+                # not a residency result we record.
+                if abi_path != ABI_PATH_BOARD:
+                    raise self._session._invalidate(
+                        f"invoke_resident[{kernel_id}] returned rc=0 but abi_path="
+                        f"{abi_path!r}, not {ABI_PATH_BOARD!r}; the runner did not "
+                        "use the resident FD+offset entrypoint")
+                return resp
+            # Off-board numeric model: it addresses resident bytes by
+            # fd+byte_offset for correctness coverage, but there is no DSP, so it
+            # must NOT claim the board's DSP-sourced marker. Claiming it is
+            # provenance forgery -- fail loud rather than let a host-side model
+            # be recorded as a board residency result.
+            if abi_path == ABI_PATH_BOARD:
                 raise self._session._invalidate(
-                    f"invoke_resident[{kernel_id}] returned rc=0 but abi_path="
-                    f"{resp.get('abi_path')!r}, not 'fd_offset_dsp_map'; the "
-                    "runner did not use the resident FD+offset entrypoint")
+                    f"invoke_resident[{kernel_id}] came from an off-board session "
+                    f"but presented board marker {ABI_PATH_BOARD!r}; an in-process "
+                    "model may not claim the DSP FD+offset path")
             return resp
         if band == "kernel_status":
             # the kernel ran and reported failure; the session survives.

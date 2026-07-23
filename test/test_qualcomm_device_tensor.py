@@ -45,6 +45,10 @@ class _FakeSession:
     numerics (the board does that).
     """
 
+    # off-board: no DSP transport, so is_board is False and a resident success
+    # carries the off-board model marker, never the board FD+offset marker.
+    is_board = False
+
     def __init__(self, abi_version: int = RESIDENT_TENSOR_ABI_VERSION) -> None:
         self.ready = {"resident_tensor_abi": abi_version}
         self.ops: list[str] = []
@@ -87,7 +91,8 @@ class _FakeSession:
             self._buffers.pop(payload["allocation_id"], None)
             return {"released": 1}
         if op == "invoke_resident":
-            return {"rpc_rc": 0}
+            return {"rpc_rc": 0, "abi_path": dt.ABI_PATH_MODEL,
+                    "executor_kind": dt.EXECUTOR_KIND_MODEL}
         if op == "context_reset":
             self._buffers.clear()
             return {"ok": True}

@@ -24,6 +24,12 @@ import torch
 
 from helion._compiler.qualcomm.device import hexagon_torch as ht
 from helion._compiler.qualcomm.device.hexagon_device_tensor import (
+    ABI_PATH_MODEL,
+)
+from helion._compiler.qualcomm.device.hexagon_device_tensor import (
+    EXECUTOR_KIND_MODEL,
+)
+from helion._compiler.qualcomm.device.hexagon_device_tensor import (
     HexagonDeviceContext,
 )
 from helion._compiler.qualcomm.device.hexagon_device_tensor import (
@@ -42,6 +48,11 @@ class _ComputingFakeSession:
     that inspects ``payloads`` sees only descriptors on invoke_resident, never a
     data payload.
     """
+
+    # off-board numeric model: computes on host bytearrays addressed by
+    # fd+byte_offset. It is NOT the board, so it declares is_board=False and
+    # returns the off-board executor marker -- never the DSP FD+offset marker.
+    is_board = False
 
     def __init__(self, abi_version: int = RESIDENT_TENSOR_ABI_VERSION) -> None:
         self.ready = {"resident_tensor_abi": abi_version}
@@ -108,7 +119,8 @@ class _ComputingFakeSession:
             return {"released": 1}
         if op == "invoke_resident":
             self._apply_kernel(payload)
-            return {"rpc_rc": 0}
+            return {"rpc_rc": 0, "abi_path": ABI_PATH_MODEL,
+                    "executor_kind": EXECUTOR_KIND_MODEL}
         if op == "context_reset":
             self._buffers.clear()
             return {"ok": True}

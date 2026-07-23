@@ -68,6 +68,10 @@ class _ResidentRunnerModel:
     bumps the generation and drops every buffer, exactly as the runner does.
     """
 
+    # faithful model of the BOARD runner's resident-op layer: it emits the
+    # DSP-sourced fd_offset_dsp_map marker, so it is a board-provenance session.
+    is_board = True
+
     def __init__(self, abi_version: int = RESIDENT_TENSOR_ABI_VERSION) -> None:
         self.ready = {"resident_tensor_abi": abi_version}
         self.ops: list[str] = []

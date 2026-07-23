@@ -55,6 +55,11 @@ class _ForgeSession:
     is exercised against a runner that lies in every band.
     """
 
+    # this fake models the BOARD runner's replies (it forges DSP-sourced markers
+    # to exercise the host's board-path rc-band handling), so it is is_board=True:
+    # the host trusts the fd_offset_dsp_map marker only on a board session.
+    is_board = True
+
     def __init__(self) -> None:
         self.ready = {"resident_tensor_abi": RESIDENT_TENSOR_ABI_VERSION}
         self.invalidated: str | None = None

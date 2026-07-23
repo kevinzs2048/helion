@@ -70,6 +70,10 @@ class TestHostResidentAbiV2(unittest.TestCase):
         )
 
         class _NoMarkerSession:
+            # a BOARD session (is_board=True) that returns rc=0 WITHOUT the
+            # DSP-sourced marker: the counter-example the board gate must reject.
+            is_board = True
+
             def __init__(self):
                 self.ready = {"resident_tensor_abi": RESIDENT_TENSOR_ABI_VERSION}
                 self.invalidated = None

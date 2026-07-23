@@ -495,6 +495,12 @@ class ResidentSession:
         self.runner_bin = runner_bin
         self.build_id = build_id
         self.session_id = session_id or ("s" + uuid.uuid4().hex[:12])
+        # Authoritative provenance: this session owns a real adb/FastRPC
+        # transport to a live DSP, so a resident success it reports is a board
+        # result and must carry the DSP-sourced FD+offset marker. An in-process
+        # model does not set this, and cannot become the board by returning the
+        # marker -- the host trusts the marker only on a session that IS the board.
+        self.is_board = True
         self.state = SessionState.CREATED
         self.remote_dir = f"{cfg.remote_dir}/{build_id}/{self.session_id}"
         self.ready: dict[str, object] = {}
