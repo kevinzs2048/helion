@@ -152,6 +152,7 @@ def build_fingerprint(
     toolchain: CrossToolchain,
     dependencies: Sequence[Path] = (),
     support_sources: Sequence[Path] = (),
+    resident_only: bool = False,
 ) -> dict[str, object]:
     """Everything whose change must invalidate a built ``.so``.
 
@@ -186,6 +187,11 @@ def build_fingerprint(
         fp["dependencies"] = _dependency_records(dependencies)
     if support_sources:
         fp["support_sources"] = _dependency_records(support_sources)
+    # Absent (not present-and-false) for a legacy build, so every existing
+    # fingerprint -- and therefore build id -- is unchanged; a resident-only
+    # object carries the key and can never collide with a legacy one.
+    if resident_only:
+        fp["resident_only"] = True
     return fp
 
 
@@ -200,6 +206,7 @@ def cross_compile_skel(
     cpp_sources_text: dict[str, str] | None = None,
     omit_kernel_c: bool = False,
     omit_adapter_c: bool = False,
+    resident_only: bool = False,
 ) -> BuildResult:
     """Compile kernel + adapter + fixed wrapper + qaic skel into a DSP6 ``.so``.
 
@@ -220,6 +227,15 @@ def cross_compile_skel(
     NEEDED, which the accepted device artifacts do not carry, and the generated
     code needs no C++ runtime. ``omit_kernel_c`` drops the empty kernel.c from
     the compile line for builds whose kernel arrives through this argument.
+
+    ``resident_only`` (F-A2.5) is an EXPLICIT resident-only skel: it defines
+    ``HELION_RESIDENT_ONLY=1`` for every compile step, so the fixed wrapper does
+    not declare or call the JIT ``helion_kernel_entry`` and the object carries no
+    undefined dynamic symbol for it. This is what the caller must pass for a skel
+    built without an adapter (the resident FD+offset path); it is NOT inferred
+    from ``omit_adapter_c`` -- a mode that decides itself from empty content is
+    exactly the silent guess this argument replaces. It goes into the fingerprint
+    so a resident-only object and a legacy object never share a build id.
     """
     tc = toolchain or CrossToolchain.from_env()
     d = device_dir()
@@ -254,6 +270,10 @@ def cross_compile_skel(
         if not Path(dep).is_file():
             raise CrossCompileError(f"declared dependency does not exist: {dep}")
 
+    # F-A2.5: explicit resident-only mode. Every compile step sees the macro, so
+    # the wrapper compiles out its legacy helion_kernel_entry dependency.
+    mode_defines = ["-DHELION_RESIDENT_ONLY=1"] if resident_only else []
+
     cpp_written: list[Path] = []
     objects: list[Path] = []
     for name, text in (cpp_sources_text or {}).items():
@@ -271,6 +291,7 @@ def cross_compile_skel(
         obj = src.with_suffix(".o")
         cxx_cmd = [
             str(tc.clangxx), f"-m{tc.dsp_arch}", *CODEGEN_FLAGS, "-fPIC",
+            *mode_defines,
             "-c", str(src), *tc.include_flags(d), "-o", str(obj),
         ]
         rc = subprocess.run(cxx_cmd, capture_output=True, text=True)
@@ -286,6 +307,7 @@ def cross_compile_skel(
         *CODEGEN_FLAGS,
         "-fPIC",
         "-shared",
+        *mode_defines,
         *[str(s) for s in sources],
         *[str(o) for o in objects],
         *tc.include_flags(d),
@@ -309,7 +331,8 @@ def cross_compile_skel(
                 "not actually rebuild"
             )
 
-    fp = build_fingerprint(kernel_c, adapter_c, tc, dependencies, support_sources)
+    fp = build_fingerprint(kernel_c, adapter_c, tc, dependencies, support_sources,
+                           resident_only=resident_only)
     if cpp_sources_text:
         # language, driver and version recorded explicitly: a later reader must
         # not have to infer which dialect this object was built from.

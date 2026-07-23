@@ -65,6 +65,7 @@ HEX_ERR_OUT_TOO_SHORT = 1002  # out0Len < what the kernel writes
 HEX_ERR_BAD_MODE = 1003  # unknown mode selector
 HEX_ERR_IN_TOO_SHORT = 1004  # an input shorter than the declared shape needs
 HEX_ERR_NULL_USED_BUF = 1005  # a buffer with logical len > 0 arrived NULL
+HEX_ERR_LEGACY_UNSUPPORTED = 1006  # legacy pointer path invoked in a resident-only skel
 
 # --- resident FD+offset entrypoint (F-A2.2) ---------------------------------
 # A SECOND entrypoint (helion_hexagon_run_resident) carries operands as rpcmem
@@ -213,6 +214,7 @@ ERROR_NAMES = {
     HEX_ERR_BAD_MODE: "unknown mode selector",
     HEX_ERR_IN_TOO_SHORT: "input buffer shorter than the declared shape",
     HEX_ERR_NULL_USED_BUF: "buffer with logical length > 0 arrived NULL",
+    HEX_ERR_LEGACY_UNSUPPORTED: "legacy pointer path invoked in a resident-only skel",
     HEX_ERR_RES_UNKNOWN_FD: "resident operand fd not registered",
     HEX_ERR_RES_STALE_GEN: "resident descriptor generation is stale",
     HEX_ERR_RES_OOB: "resident operand range exceeds storage",
@@ -294,6 +296,7 @@ def render_c_header() -> str:
             ("HEX_ERR_BAD_MODE", HEX_ERR_BAD_MODE),
             ("HEX_ERR_IN_TOO_SHORT", HEX_ERR_IN_TOO_SHORT),
             ("HEX_ERR_NULL_USED_BUF", HEX_ERR_NULL_USED_BUF),
+            ("HEX_ERR_LEGACY_UNSUPPORTED", HEX_ERR_LEGACY_UNSUPPORTED),
         )
     )
     res_errs = "\n".join(

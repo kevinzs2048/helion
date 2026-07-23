@@ -319,7 +319,8 @@ class TestValidateLayoutOnDsp(unittest.TestCase):
     def _build(self):
         from helion._compiler.qualcomm.device import hexagon_cross as hx
         w = Path(tempfile.mkdtemp(prefix="helion_fa23_skel_"))
-        res = hx.cross_compile_skel(self.KERNEL, "", w, omit_adapter_c=True)
+        res = hx.cross_compile_skel(self.KERNEL, "", w, omit_adapter_c=True,
+                                    resident_only=True)
         return hx, res
 
     def test_validate_layout_symbol_present(self) -> None:

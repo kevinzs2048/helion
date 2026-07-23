@@ -17,6 +17,7 @@
 #define HEX_ERR_BAD_MODE         1003    /* unknown mode selector */
 #define HEX_ERR_IN_TOO_SHORT     1004    /* input buffer shorter than the declared shape */
 #define HEX_ERR_NULL_USED_BUF    1005    /* buffer with logical length > 0 arrived NULL */
+#define HEX_ERR_LEGACY_UNSUPPORTED 1006    /* legacy pointer path invoked in a resident-only skel */
 
 /* resident FD+offset entrypoint (F-A2.2) */
 #define HELION_RESIDENT_ENTRY_ABI_VERSION 2

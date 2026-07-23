@@ -25,6 +25,21 @@
 #include "helion_hexagon_abi.h"
 #include "helion_resident.h"
 
+/* F-A2.5: an EXPLICIT resident-only build mode. When the skel is linked WITHOUT
+ * a JIT-generated adapter (the F-A2.2/F-A2.3 resident skels: nothing defines
+ * helion_kernel_entry), the legacy pointer entry must NOT leave an undefined
+ * dynamic symbol -- a FastRPC DSO-open of such an object fails to resolve
+ * helion_kernel_entry and the module never loads. The mode is stated by the
+ * build (-DHELION_RESIDENT_ONLY=1), never inferred from an empty adapter.
+ *
+ * resident-only: helion_kernel_entry is neither declared nor referenced, so the
+ * object carries no undefined PLT/dynsym entry for it, and helion_hexagon_run
+ * returns HEX_ERR_LEGACY_UNSUPPORTED -- a defined "this path is not supported
+ * here" status, never a success. The resident FD+offset entry is unaffected.
+ * legacy/JIT builds (HELION_RESIDENT_ONLY unset) keep the original behaviour:
+ * the generated adapter defines helion_kernel_entry and the run path calls it.
+ */
+#ifndef HELION_RESIDENT_ONLY
 /* Provided by the per-kernel generated adapter (see hexagon_jit). Buffer
  * lengths are BYTES on this ABI -- for every dtype, including int4. */
 int helion_kernel_entry(int mode, int M, int N, int K, float eps,
@@ -32,6 +47,7 @@ int helion_kernel_entry(int mode, int M, int N, int K, float eps,
                         const unsigned char *in1, int in1Len,
                         const unsigned char *in2, int in2Len,
                         unsigned char *out0, int out0Len);
+#endif
 
 /* Provided by the resident kernels support source (F-A2.2/F-A2.3). Selects
  * K1/K2 by mode over already-resolved DSP pointers; the element counts are the
@@ -65,6 +81,17 @@ int helion_hexagon_run(remote_handle64 _h, int abi_version, int mode, int M,
     if (abi_version != HELION_HEXAGON_ABI_VERSION) {
         return HEX_ERR_ABI_VERSION;
     }
+#ifdef HELION_RESIDENT_ONLY
+    /* Resident-only skel: there is no adapter behind this entry. Misusing the
+     * legacy pointer path here fails loud with a defined status -- it must never
+     * read the operands or return success. The resident FD+offset entry
+     * (helion_hexagon_run_resident) is the only supported run path in this
+     * build. */
+    (void)mode; (void)M; (void)N; (void)K; (void)eps;
+    (void)in0; (void)in0Len; (void)in1; (void)in1Len;
+    (void)in2; (void)in2Len; (void)out0; (void)out0Len;
+    return HEX_ERR_LEGACY_UNSUPPORTED;
+#else
     /* NULL with a positive logical length means the transport did not actually
      * map the buffer. Reading it would fault inside the kernel and get blamed on
      * the kernel; naming it here keeps the failure at its own layer. NULL with
@@ -80,6 +107,7 @@ int helion_hexagon_run(remote_handle64 _h, int abi_version, int mode, int M,
     }
     return helion_kernel_entry(mode, M, N, K, eps, in0, in0Len, in1, in1Len,
                                in2, in2Len, out0, out0Len);
+#endif
 }
 
 /* Read a little-endian int64 out of a packed operand descriptor. The layout is
