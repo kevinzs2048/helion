@@ -40,4 +40,20 @@ interface helion_hexagon : remote_handle64 {
             in sequence<octet> in1,
             in sequence<octet> in2,
             rout sequence<octet> out0);
+
+   /* F-A2.2 resident FD+offset entrypoint. Operands arrive as rpcmem FILE
+    * DESCRIPTORS plus a fixed-layout packed descriptor (octets): the skel maps
+    * each fd with HAP_mmap and addresses the operand strictly as
+    * dsp_base + byte_offset, never as a host base pointer. This is a SECOND
+    * entrypoint alongside run(); the resident path uses only this one and never
+    * the pointer-based run(). An unused input passes fd = -1 with an empty
+    * descriptor. abi_version here is HELION_RESIDENT_ENTRY_ABI_VERSION. */
+   long run_resident(in long abi_version,
+                     in long mode,
+                     in long M, in long N, in long K,
+                     in float eps,
+                     in long fd0, in sequence<octet> desc0,
+                     in long fd1, in sequence<octet> desc1,
+                     in long fd2, in sequence<octet> desc2,
+                     in long fdOut, in sequence<octet> descOut);
 };

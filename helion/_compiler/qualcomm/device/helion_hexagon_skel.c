@@ -275,13 +275,13 @@ struct Interface {
 static const Type types[1];
 static const Type types[1] = {{0x1,{{(const uintptr_t)0,(const uintptr_t)1}}, 2,0x1}};
 static const Parameter parameters[7] = {{SLIM_IFPTR32(0x8,0x10),{{(const uintptr_t)0x0,0}}, 4,SLIM_IFPTR32(0x4,0x8),0,0},{SLIM_IFPTR32(0x4,0x8),{{(const uintptr_t)0xdeadc0de,(const uintptr_t)0}}, 0,SLIM_IFPTR32(0x4,0x8),3,0},{SLIM_IFPTR32(0x4,0x8),{{(const uintptr_t)0xdeadc0de,(const uintptr_t)0}}, 0,SLIM_IFPTR32(0x4,0x8),0,0},{0x4,{{(const uintptr_t)0,(const uintptr_t)1}}, 2,0x4,0,0},{0x4,{{(const uintptr_t)0,(const uintptr_t)1}}, 2,0x4,0,0},{SLIM_IFPTR32(0x8,0x10),{{(const uintptr_t)&(types[0]),(const uintptr_t)0x0}}, 9,SLIM_IFPTR32(0x4,0x8),0,0},{SLIM_IFPTR32(0x8,0x10),{{(const uintptr_t)&(types[0]),(const uintptr_t)0x0}}, 9,SLIM_IFPTR32(0x4,0x8),3,0}};
-static const Parameter* const parameterArrays[13] = {(&(parameters[3])),(&(parameters[3])),(&(parameters[3])),(&(parameters[3])),(&(parameters[3])),(&(parameters[4])),(&(parameters[5])),(&(parameters[5])),(&(parameters[5])),(&(parameters[6])),(&(parameters[0])),(&(parameters[1])),(&(parameters[2]))};
-static const Method methods[3] = {{REMOTE_SCALARS_MAKEX(0,0,0x2,0x0,0x0,0x1),0x4,0x0,2,2,(&(parameterArrays[10])),0x4,0x1},{REMOTE_SCALARS_MAKEX(0,0,0x0,0x0,0x1,0x0),0x0,0x0,1,1,(&(parameterArrays[12])),0x1,0x0},{REMOTE_SCALARS_MAKEX(0,0,0x4,0x1,0x0,0x0),0x28,0x0,15,10,(&(parameterArrays[0])),0x4,0x1}};
-static const Method* const methodArrays[3] = {&(methods[0]),&(methods[1]),&(methods[2])};
-static const char strings[66] = "abi_version\0close\0out0\0mode\0open\0in2\0in1\0in0\0eps\0run\0uri\0K\0N\0M\0h\0";
-static const uint16_t methodStrings[16] = {49,0,23,61,59,57,45,41,37,33,18,28,53,63,12,63};
-static const uint16_t methodStringsArrays[3] = {11,14,0};
-__QAIC_SLIM_EXPORT const Interface __QAIC_SLIM(helion_hexagon_slim) = {3,&(methodArrays[0]),0,0,&(methodStringsArrays [0]),methodStrings,strings};
+static const Parameter* const parameterArrays[27] = {(&(parameters[3])),(&(parameters[3])),(&(parameters[3])),(&(parameters[3])),(&(parameters[3])),(&(parameters[4])),(&(parameters[3])),(&(parameters[5])),(&(parameters[3])),(&(parameters[5])),(&(parameters[3])),(&(parameters[5])),(&(parameters[3])),(&(parameters[5])),(&(parameters[3])),(&(parameters[3])),(&(parameters[3])),(&(parameters[3])),(&(parameters[3])),(&(parameters[4])),(&(parameters[5])),(&(parameters[5])),(&(parameters[5])),(&(parameters[6])),(&(parameters[0])),(&(parameters[1])),(&(parameters[2]))};
+static const Method methods[4] = {{REMOTE_SCALARS_MAKEX(0,0,0x2,0x0,0x0,0x1),0x4,0x0,2,2,(&(parameterArrays[24])),0x4,0x1},{REMOTE_SCALARS_MAKEX(0,0,0x0,0x0,0x1,0x0),0x0,0x0,1,1,(&(parameterArrays[26])),0x1,0x0},{REMOTE_SCALARS_MAKEX(0,0,0x4,0x1,0x0,0x0),0x28,0x0,15,10,(&(parameterArrays[14])),0x4,0x1},{REMOTE_SCALARS_MAKEX(0,0,0x5,0x0,0x0,0x0),0x38,0x0,18,14,(&(parameterArrays[0])),0x4,0x0}};
+static const Method* const methodArrays[4] = {&(methods[0]),&(methods[1]),&(methods[2]),&(methods[3])};
+static const char strings[123] = "run_resident\0abi_version\0descOut\0fdOut\0desc2\0desc1\0desc0\0close\0out0\0mode\0open\0fd2\0fd1\0fd0\0in2\0in1\0in0\0eps\0run\0uri\0K\0N\0M\0h\0";
+static const uint16_t methodStrings[31] = {0,13,68,118,116,114,102,86,51,82,45,78,39,33,25,106,13,68,118,116,114,102,98,94,90,63,73,110,120,57,120};
+static const uint16_t methodStringsArrays[4] = {26,29,15,0};
+__QAIC_SLIM_EXPORT const Interface __QAIC_SLIM(helion_hexagon_slim) = {4,&(methodArrays[0]),0,0,&(methodStringsArrays [0]),methodStrings,strings};
 #endif //_HELION_HEXAGON_SLIM_H
 extern int adsp_mmap_fd_getinfo(int, uint32_t *);
 #ifdef __cplusplus
@@ -289,7 +289,65 @@ extern "C" {
 #endif
 _ATTRIBUTE_VISIBILITY uint32_t helion_hexagon_skel_handle_invoke_qaic_version = 10049;
 _ATTRIBUTE_VISIBILITY char helion_hexagon_skel_handle_invoke_uri[79+1]="file:///libhelion_hexagon_skel.so?helion_hexagon_skel_handle_invoke&_modver=1.0";
-static __inline int _skel_method(int (*_pfn)(remote_handle64, int, int, int, int, int, float, const unsigned char*, int, const unsigned char*, int, const unsigned char*, int, unsigned char*, int), remote_handle64 _h, uint32_t _sc, remote_arg* _pra) {
+static __inline int _skel_method(int (*_pfn)(remote_handle64, int, int, int, int, int, float, int, const unsigned char*, int, int, const unsigned char*, int, int, const unsigned char*, int, int, const unsigned char*, int), remote_handle64 _h, uint32_t _sc, remote_arg* _pra) {
+   remote_arg* _praEnd = 0;
+   uint32_t _in0[1] = {0};
+   uint32_t _in1[1] = {0};
+   uint32_t _in2[1] = {0};
+   uint32_t _in3[1] = {0};
+   uint32_t _in4[1] = {0};
+   float _in5[1] = {0};
+   uint32_t _in6[1] = {0};
+   char* _in7[1] = {0};
+   uint32_t _in7Len[1] = {0};
+   uint32_t _in8[1] = {0};
+   char* _in9[1] = {0};
+   uint32_t _in9Len[1] = {0};
+   uint32_t _in10[1] = {0};
+   char* _in11[1] = {0};
+   uint32_t _in11Len[1] = {0};
+   uint32_t _in12[1] = {0};
+   char* _in13[1] = {0};
+   uint32_t _in13Len[1] = {0};
+   uint32_t* _primIn= 0;
+   remote_arg* _praIn = 0;
+   int _nErr = 0;
+   _praEnd = ((_pra + REMOTE_SCALARS_INBUFS(_sc)) + REMOTE_SCALARS_OUTBUFS(_sc) + REMOTE_SCALARS_INHANDLES(_sc) + REMOTE_SCALARS_OUTHANDLES(_sc));
+   _QAIC_ASSERT(_nErr, REMOTE_SCALARS_INBUFS(_sc)==5);
+   _QAIC_ASSERT(_nErr, REMOTE_SCALARS_OUTBUFS(_sc)==0);
+   _QAIC_ASSERT(_nErr, REMOTE_SCALARS_INHANDLES(_sc)==0);
+   _QAIC_ASSERT(_nErr, REMOTE_SCALARS_OUTHANDLES(_sc)==0);
+   _QAIC_ASSERT(_nErr, (_pra + ((5 + 0) + (((0 + 0) + 0) + 0))) <= _praEnd);
+   _QAIC_ASSERT(_nErr, _pra[0].buf.nLen >= 56);
+   _primIn = _pra[0].buf.pv;
+   _COPY(_in0, 0, _primIn, 0, 4);
+   _COPY(_in1, 0, _primIn, 4, 4);
+   _COPY(_in2, 0, _primIn, 8, 4);
+   _COPY(_in3, 0, _primIn, 12, 4);
+   _COPY(_in4, 0, _primIn, 16, 4);
+   _COPY(_in5, 0, _primIn, 20, 4);
+   _COPY(_in6, 0, _primIn, 24, 4);
+   _COPY(_in7Len, 0, _primIn, 28, 4);
+   _praIn = (_pra + 1);
+   _QAIC_ASSERT(_nErr, ((_praIn[0].buf.nLen / 1)) >= (size_t)(_in7Len[0]));
+   _in7[0] = _praIn[0].buf.pv;
+   _COPY(_in8, 0, _primIn, 32, 4);
+   _COPY(_in9Len, 0, _primIn, 36, 4);
+   _QAIC_ASSERT(_nErr, ((_praIn[1].buf.nLen / 1)) >= (size_t)(_in9Len[0]));
+   _in9[0] = _praIn[1].buf.pv;
+   _COPY(_in10, 0, _primIn, 40, 4);
+   _COPY(_in11Len, 0, _primIn, 44, 4);
+   _QAIC_ASSERT(_nErr, ((_praIn[2].buf.nLen / 1)) >= (size_t)(_in11Len[0]));
+   _in11[0] = _praIn[2].buf.pv;
+   _COPY(_in12, 0, _primIn, 48, 4);
+   _COPY(_in13Len, 0, _primIn, 52, 4);
+   _QAIC_ASSERT(_nErr, ((_praIn[3].buf.nLen / 1)) >= (size_t)(_in13Len[0]));
+   _in13[0] = _praIn[3].buf.pv;
+   _TRY(_nErr, _pfn(_h, (int)*_in0, (int)*_in1, (int)*_in2, (int)*_in3, (int)*_in4, *_in5, (int)*_in6, (const unsigned char*)*_in7, (int)*_in7Len, (int)*_in8, (const unsigned char*)*_in9, (int)*_in9Len, (int)*_in10, (const unsigned char*)*_in11, (int)*_in11Len, (int)*_in12, (const unsigned char*)*_in13, (int)*_in13Len));
+   _QAIC_CATCH(_nErr) {}
+   return _nErr;
+}
+static __inline int _skel_method_1(int (*_pfn)(remote_handle64, int, int, int, int, int, float, const unsigned char*, int, const unsigned char*, int, const unsigned char*, int, unsigned char*, int), remote_handle64 _h, uint32_t _sc, remote_arg* _pra) {
    remote_arg* _praEnd = 0;
    uint32_t _in0[1] = {0};
    uint32_t _in1[1] = {0};
@@ -343,7 +401,7 @@ static __inline int _skel_method(int (*_pfn)(remote_handle64, int, int, int, int
    _QAIC_CATCH(_nErr) {}
    return _nErr;
 }
-static __inline int _skel_method_1(int (*_pfn)(remote_handle64), uint32_t _sc, remote_arg* _pra) {
+static __inline int _skel_method_2(int (*_pfn)(remote_handle64), uint32_t _sc, remote_arg* _pra) {
    remote_arg* _praEnd = 0;
    remote_handle64 _in0[1] = {0};
    remote_arg* _praRHandleIn = _pra + REMOTE_SCALARS_INBUFS(_sc) +  REMOTE_SCALARS_OUTBUFS(_sc);
@@ -359,7 +417,7 @@ static __inline int _skel_method_1(int (*_pfn)(remote_handle64), uint32_t _sc, r
    _QAIC_CATCH(_nErr) {}
    return _nErr;
 }
-static __inline int _skel_method_2(int (*_pfn)(const char*, remote_handle64*), uint32_t _sc, remote_arg* _pra) {
+static __inline int _skel_method_3(int (*_pfn)(const char*, remote_handle64*), uint32_t _sc, remote_arg* _pra) {
    remote_arg* _praEnd = 0;
    char* _in0[1] = {0};
    uint32_t _in0Len[1] = {0};
@@ -389,11 +447,13 @@ static __inline int _skel_method_2(int (*_pfn)(const char*, remote_handle64*), u
 __QAIC_SKEL_EXPORT int __QAIC_SKEL(helion_hexagon_skel_handle_invoke)(remote_handle64 _h, uint32_t _sc, remote_arg* _pra) __QAIC_SKEL_ATTRIBUTE {
    switch(REMOTE_SCALARS_METHOD(_sc)){
       case 0:
-      return _skel_method_2(__QAIC_IMPL(helion_hexagon_open), _sc, _pra);
+      return _skel_method_3(__QAIC_IMPL(helion_hexagon_open), _sc, _pra);
       case 1:
-      return _skel_method_1(__QAIC_IMPL(helion_hexagon_close), _sc, _pra);
+      return _skel_method_2(__QAIC_IMPL(helion_hexagon_close), _sc, _pra);
       case 2:
-      return _skel_method(__QAIC_IMPL(helion_hexagon_run), _h, _sc, _pra);
+      return _skel_method_1(__QAIC_IMPL(helion_hexagon_run), _h, _sc, _pra);
+      case 3:
+      return _skel_method(__QAIC_IMPL(helion_hexagon_run_resident), _h, _sc, _pra);
    }
    return AEE_EUNSUPPORTED;
 }

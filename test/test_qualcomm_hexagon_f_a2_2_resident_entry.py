@@ -102,5 +102,23 @@ class TestResidentResolverNative(unittest.TestCase):
         self.assertEqual(rc, 1104)  # desc_storage 128 != reg_size 64
 
 
+class TestResidentIdlClosure(unittest.TestCase):
+    def test_idl_declares_run_resident(self):
+        idl = (_DEVICE_DIR / "helion_hexagon.idl").read_text()
+        self.assertIn("run_resident", idl)
+
+    def test_stub_and_header_expose_run_resident(self):
+        h = (_DEVICE_DIR / "helion_hexagon.h").read_text()
+        stub = (_DEVICE_DIR / "helion_hexagon_stub.c").read_text()
+        self.assertIn("helion_hexagon_run_resident", h)
+        self.assertIn("helion_hexagon_run_resident", stub)
+
+    def test_skel_dispatches_run_resident(self):
+        skel = (_DEVICE_DIR / "helion_hexagon_skel.c").read_text()
+        self.assertIn("helion_hexagon_run_resident", skel)
+        # legacy run remains -- additive, not a replacement
+        self.assertIn("helion_hexagon_run", skel)
+
+
 if __name__ == "__main__":
     unittest.main()

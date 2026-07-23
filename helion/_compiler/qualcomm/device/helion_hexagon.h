@@ -254,6 +254,7 @@ __QAIC_HEADER_EXPORT int __QAIC_HEADER(helion_hexagon_open)(const char* uri, rem
     */
 __QAIC_HEADER_EXPORT int __QAIC_HEADER(helion_hexagon_close)(remote_handle64 h) __QAIC_HEADER_ATTRIBUTE;
 __QAIC_HEADER_EXPORT int __QAIC_HEADER(helion_hexagon_run)(remote_handle64 _h, int abi_version, int mode, int M, int N, int K, float eps, const unsigned char* in0, int in0Len, const unsigned char* in1, int in1Len, const unsigned char* in2, int in2Len, unsigned char* out0, int out0Len) __QAIC_HEADER_ATTRIBUTE;
+__QAIC_HEADER_EXPORT int __QAIC_HEADER(helion_hexagon_run_resident)(remote_handle64 _h, int abi_version, int mode, int M, int N, int K, float eps, int fd0, const unsigned char* desc0, int desc0Len, int fd1, const unsigned char* desc1, int desc1Len, int fd2, const unsigned char* desc2, int desc2Len, int fdOut, const unsigned char* descOut, int descOutLen) __QAIC_HEADER_ATTRIBUTE;
 #ifndef helion_hexagon_URI
 #define helion_hexagon_URI "file:///libhelion_hexagon_skel.so?helion_hexagon_skel_handle_invoke&_modver=1.0"
 #endif /*helion_hexagon_URI*/
