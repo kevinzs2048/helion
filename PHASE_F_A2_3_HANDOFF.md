@@ -29,7 +29,7 @@ transport ledger yet. This is the board-free implementation + build freeze only.
 
 - **7/7 code-only HEAD:** `016532343b345134df0bbb0e5b936fea2b771d92`
 - **7/7 parent:** `59d8848482ff896614a89c1789f10408b5602014`
-- **HANDOFF commit:** *(this file; SHA recorded post-commit below)*
+- **HANDOFF commit:** `1b84797be6da3c5761c673e87e8f2ae230ca3419` (parent = 7/7 `016532343b345134df0bbb0e5b936fea2b771d92`)
 - branch `phase-f-device-tensor`; ancestry is strictly linear 1/7→7/7→HANDOFF.
 
 ## 7/7 diffstat (13 files, +502 / −42)
