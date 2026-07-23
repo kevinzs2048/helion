@@ -12,4 +12,32 @@ int helion_resident_resolve(long long reg_base, long long reg_size,
                             long long logical_bytes, long long desc_gen,
                             long long desc_storage, long long *out_addr);
 
+/* Validate an operand's declared layout against the resident PoC scope, using
+ * ONLY the descriptor's own fields (no mapping, no fd) so a corrupt layout is
+ * rejected before any address is formed. Scope: dtype in {fp32,fp16,int32,int8,
+ * uint8}; rank in [1, HELION_RESIDENT_MAX_RANK]; every dim >= 0; strides ==
+ * row-major contiguous strides for shape; logical_bytes == numel * itemsize;
+ * byte_offset and logical_bytes both multiples of itemsize. `shape`/`strides`
+ * are read for `rank` entries. Returns HEX_OK or a resident abi-error code
+ * (HEX_ERR_RES_BAD_DTYPE / _BAD_RANK / _BAD_SHAPE / _BAD_STRIDES / _MISALIGNED).
+ * This is the same arithmetic the host HexagonTensor makes; re-made here so the
+ * far side never trusts the near side. */
+int helion_resident_validate_layout(int dtype_code, int rank,
+                                     const long long *shape,
+                                     const long long *strides,
+                                     long long byte_offset,
+                                     long long logical_bytes);
+
+/* Pack the 112-byte little-endian operand descriptor into `buf` (must be >=
+ * HELION_RESIDENT_OPERAND_DESC_BYTES). Writes EVERY field from real values --
+ * no zero-fill of dtype_code/rank/shape/strides (the F-A2.2 gap). `shape` and
+ * `strides` supply `rank` entries; the remaining slots up to
+ * HELION_RESIDENT_MAX_RANK are set to 0. Byte-wise little-endian so the encoding
+ * is identical on any host the native test runs on and on the DSP. */
+void helion_resident_pack_desc(unsigned char *buf, long long fd,
+                               long long generation, long long storage_bytes,
+                               long long byte_offset, long long logical_bytes,
+                               int dtype_code, int rank,
+                               const long long *shape, const long long *strides);
+
 #endif /* HELION_RESIDENT_H */
