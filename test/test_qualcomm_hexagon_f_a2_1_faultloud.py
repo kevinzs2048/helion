@@ -46,6 +46,30 @@ from helion._compiler.qualcomm.hexagon_device import DeviceDispatchError
 from helion._compiler.qualcomm.hexagon_device import SessionInvalidatedError
 
 
+def _ok_board_reply() -> dict:
+    """A well-formed board success reply: the DSP-sourced marker AND the
+    DSP-authored evidence record the host now re-checks. The magic proves DSP
+    authorship, mapping_status=HEX_OK means both fds mapped, and the operands
+    carry the (fd, generation, byte_offset, span) identity the host pairs on."""
+    def _op() -> dict:
+        return {"fd": 500, "generation": 1, "byte_offset": 0, "span": 16,
+                "dsp_addr": 0x40000000}
+    return {
+        "rpc_rc": abi.HEX_OK,
+        "abi_path": "fd_offset_dsp_map",
+        "evidence": {
+            "magic": abi.RESIDENT_EVIDENCE_ABI_TAG,
+            "abi_version": abi.RESIDENT_ENTRY_ABI_VERSION,
+            "rc": abi.HEX_OK,
+            "mapping_status": abi.HEX_OK,
+            "mode": 0,
+            "n_operands": 2,
+            "in0": _op(),
+            "out": _op(),
+        },
+    }
+
+
 class _ForgeSession:
     """A minimal session whose invoke/release replies a test forges.
 
@@ -63,8 +87,7 @@ class _ForgeSession:
     def __init__(self) -> None:
         self.ready = {"resident_tensor_abi": RESIDENT_TENSOR_ABI_VERSION}
         self.invalidated: str | None = None
-        self.invoke_reply: dict = {
-            "rpc_rc": abi.HEX_OK, "abi_path": "fd_offset_dsp_map"}
+        self.invoke_reply: dict = _ok_board_reply()
         self.release_reply: dict = {"released": 1}
         self._n = 0
         self._fd = 500
@@ -125,8 +148,7 @@ class TestInvokeResidentRcBands(unittest.TestCase):
 
     def test_rc_zero_is_the_only_success(self):
         ctx, session, storage = _ctx_with_one_storage()
-        session.invoke_reply = {
-            "rpc_rc": abi.HEX_OK, "abi_path": "fd_offset_dsp_map"}
+        session.invoke_reply = _ok_board_reply()
         resp = self._invoke(session, ctx, storage)
         self.assertEqual(resp["rpc_rc"], abi.HEX_OK)
         self.assertIsNone(session.invalidated)
@@ -170,6 +192,40 @@ class TestInvokeResidentRcBands(unittest.TestCase):
     def test_unknown_high_band_rpc_rc_invalidates_session(self):
         ctx, session, storage = _ctx_with_one_storage()
         session.invoke_reply = {"rpc_rc": 4242}  # above every defined band
+        with self.assertRaises(SessionInvalidatedError):
+            self._invoke(session, ctx, storage)
+        self.assertIsNotNone(session.invalidated)
+
+    def test_board_marker_without_evidence_record_invalidates_session(self):
+        # rc=0 and the board marker, but NO evidence record: a runner that
+        # asserted success without the DSP packing the record. The marker string
+        # alone is not proof; the missing record fails loud.
+        ctx, session, storage = _ctx_with_one_storage()
+        session.invoke_reply = {
+            "rpc_rc": abi.HEX_OK, "abi_path": "fd_offset_dsp_map"}
+        with self.assertRaises(SessionInvalidatedError):
+            self._invoke(session, ctx, storage)
+        self.assertIsNotNone(session.invalidated)
+
+    def test_board_marker_with_zero_magic_evidence_invalidates_session(self):
+        # the record is present but its magic is 0 -- the reply never rode the
+        # DSP evidence packer (which stamps the real tag). A zero tag is exactly
+        # the "not DSP-authored" signal, so the host refuses it.
+        ctx, session, storage = _ctx_with_one_storage()
+        bad = _ok_board_reply()
+        bad["evidence"]["magic"] = 0
+        session.invoke_reply = bad
+        with self.assertRaises(SessionInvalidatedError):
+            self._invoke(session, ctx, storage)
+        self.assertIsNotNone(session.invalidated)
+
+    def test_board_marker_with_unmapped_status_invalidates_session(self):
+        # magic is right but mapping_status says a fd never mapped on the DSP: no
+        # operand was actually resolved, so it is not a residency result.
+        ctx, session, storage = _ctx_with_one_storage()
+        bad = _ok_board_reply()
+        bad["evidence"]["mapping_status"] = abi.HEX_ERR_RES_MAP_FAILED
+        session.invoke_reply = bad
         with self.assertRaises(SessionInvalidatedError):
             self._invoke(session, ctx, storage)
         self.assertIsNotNone(session.invalidated)

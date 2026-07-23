@@ -123,6 +123,90 @@ HEX_ERR_RES_BAD_RANK = 1108  # rank outside [1, RESIDENT_MAX_RANK]
 HEX_ERR_RES_BAD_SHAPE = 1109  # numel*itemsize != logical_bytes, or a negative dim
 HEX_ERR_RES_MISALIGNED = 1110  # byte_offset / logical_bytes not a multiple of itemsize
 
+# --- resident residency evidence (F-A2.3 item 2) ---------------------------
+# The DSP fills this fixed-layout record AFTER it maps each fd and resolves each
+# operand, and returns it through a rout buffer on run_resident. The ARM runner
+# only TRANSCRIBES these bytes into its JSON reply -- it never authors the
+# resolved fd/generation/offset/span or the abi_path itself. Two evidence
+# records (e.g. K1's output operand and K2's input operand) are PAIRABLE iff
+# their (fd, generation, byte_offset, span) tuples match: that identity is the
+# proof that K2 consumed exactly the resident buffer K1 produced, by reference.
+RESIDENT_EVIDENCE_ABI_TAG = 0x48524556  # 'HREV' LE magic, i32, DSP-stamped
+RESIDENT_EVIDENCE_BYTES = 112
+RESIDENT_EVIDENCE_OPERAND_BYTES = 40  # fd, generation, byte_offset, span, dsp_addr
+# absolute byte offsets of the evidence header + the two operand sub-records.
+RESIDENT_EVIDENCE_OFF = {
+    "magic": 0,  # i32  RESIDENT_EVIDENCE_ABI_TAG, proves the DSP authored it
+    "abi_version": 4,  # i32  HELION_RESIDENT_ENTRY_ABI_VERSION echoed by the DSP
+    "rc": 8,  # i32  final rc the entrypoint returns
+    "mapping_status": 12,  # i32  0 = both fds mapped on the DSP, else map-fail rc
+    "mode": 16,  # i64  DSP-authoritative kernel selector (which kernel ran)
+    "n_operands": 24,  # i32  2 (in0, out)
+    "reserved": 28,  # i32  pad so the first operand record is 8-aligned
+    "in0": 32,  # operand sub-record base
+    "out": 72,  # operand sub-record base
+}
+# byte offsets WITHIN an operand sub-record, relative to its base.
+RESIDENT_EVIDENCE_OPERAND_OFF = {
+    "fd": 0,
+    "generation": 8,
+    "byte_offset": 16,
+    "span": 24,  # logical_bytes the DSP addressed
+    "dsp_addr": 32,  # mapped_base + byte_offset; liveness, NOT identity
+}
+
+
+def parse_resident_evidence(buf: bytes) -> dict:
+    """Decode a DSP-authored evidence record. The runner transcribes these same
+    fields into JSON; the host reads them here to record and pair operands."""
+    import struct
+
+    if len(buf) < RESIDENT_EVIDENCE_BYTES:
+        raise ValueError(
+            f"evidence record is {len(buf)} bytes, need {RESIDENT_EVIDENCE_BYTES}"
+        )
+    o = RESIDENT_EVIDENCE_OFF
+
+    def i32(off: int) -> int:
+        return struct.unpack_from("<i", buf, off)[0]
+
+    def i64(off: int) -> int:
+        return struct.unpack_from("<q", buf, off)[0]
+
+    def operand(base: int) -> dict:
+        oo = RESIDENT_EVIDENCE_OPERAND_OFF
+        return {
+            "fd": i64(base + oo["fd"]),
+            "generation": i64(base + oo["generation"]),
+            "byte_offset": i64(base + oo["byte_offset"]),
+            "span": i64(base + oo["span"]),
+            "dsp_addr": i64(base + oo["dsp_addr"]),
+        }
+
+    return {
+        "magic": i32(o["magic"]),
+        "abi_version": i32(o["abi_version"]),
+        "rc": i32(o["rc"]),
+        "mapping_status": i32(o["mapping_status"]),
+        "mode": i64(o["mode"]),
+        "n_operands": i32(o["n_operands"]),
+        "in0": operand(o["in0"]),
+        "out": operand(o["out"]),
+    }
+
+
+def resident_evidence_identity(operand: dict) -> tuple[int, int, int, int]:
+    """The identity tuple two evidence operands must share to be a producer/
+    consumer pair -- fd + generation + byte_offset + span. dsp_addr is excluded
+    on purpose: it is remapped every invoke and is liveness, not identity."""
+    return (
+        operand["fd"],
+        operand["generation"],
+        operand["byte_offset"],
+        operand["span"],
+    )
+
+
 ERROR_NAMES = {
     HEX_ERR_ABI_VERSION: "ABI version mismatch (host vs skel)",
     HEX_ERR_OUT_TOO_SHORT: "output buffer shorter than the kernel writes",
@@ -257,6 +341,24 @@ def render_c_header() -> str:
             ("HELION_RESIDENT_DESC_OFF_STRIDES", 80),
         )
     )
+    # residency evidence record: the DSP fills it, the runner transcribes it.
+    eo = RESIDENT_EVIDENCE_OFF
+    eoo = RESIDENT_EVIDENCE_OPERAND_OFF
+    evidence = "\n".join(
+        [
+            f"#define HELION_RESIDENT_EVIDENCE_ABI_TAG   {RESIDENT_EVIDENCE_ABI_TAG}",
+            f"#define HELION_RESIDENT_EVIDENCE_BYTES     {RESIDENT_EVIDENCE_BYTES}",
+            f"#define HELION_RESIDENT_EVIDENCE_OPERAND_BYTES {RESIDENT_EVIDENCE_OPERAND_BYTES}",
+        ]
+        + [
+            f"#define HELION_RESIDENT_EVI_OFF_{name.upper():<15} {off}"
+            for name, off in eo.items()
+        ]
+        + [
+            f"#define HELION_RESIDENT_EVI_OP_OFF_{name.upper():<12} {off}"
+            for name, off in eoo.items()
+        ]
+    )
     return f"""/* GENERATED from helion/_compiler/qualcomm/device/abi.py -- DO NOT EDIT.
  * Regenerate: python -c "from helion._compiler.qualcomm.device import abi; \\
  *   print(abi.render_c_header(), end='')" > helion_hexagon_abi.h
@@ -290,6 +392,12 @@ def render_c_header() -> str:
 
 /* resident descriptor: field byte offsets (little-endian, 112-byte struct) */
 {offsets}
+
+/* resident residency evidence (F-A2.3 item 2): the DSP fills this fixed-layout
+ * record after mapping+resolving each operand; the runner only transcribes it.
+ * magic proves DSP authorship; the two operand sub-records carry the resolved
+ * fd/generation/byte_offset/span that make a producer/consumer pair provable. */
+{evidence}
 
 #endif /* HELION_HEXAGON_ABI_H */
 """

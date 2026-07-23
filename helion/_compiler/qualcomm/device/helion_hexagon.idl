@@ -55,5 +55,6 @@ interface helion_hexagon : remote_handle64 {
                      in long fd0, in sequence<octet> desc0,
                      in long fd1, in sequence<octet> desc1,
                      in long fd2, in sequence<octet> desc2,
-                     in long fdOut, in sequence<octet> descOut);
+                     in long fdOut, in sequence<octet> descOut,
+                     rout sequence<octet> evidence);
 };

@@ -124,10 +124,25 @@ int helion_hexagon_run_resident(
         int fd0, const unsigned char *desc0, int desc0Len,
         int fd1, const unsigned char *desc1, int desc1Len,
         int fd2, const unsigned char *desc2, int desc2Len,
-        int fdOut, const unsigned char *descOut, int descOutLen) {
+        int fdOut, const unsigned char *descOut, int descOutLen,
+        unsigned char *evidence, int evidenceLen) {
     (void)_h; (void)M; (void)N; (void)K;
     (void)fd1; (void)desc1; (void)desc1Len;
     (void)fd2; (void)desc2; (void)desc2Len;
+
+    /* F-A2.3 item 2: the DSP -- not the runner -- authors the residency record.
+     * We stamp it from the values THIS function actually addressed (fd,
+     * generation, byte_offset, span, resolved dsp_addr), so a reply the DSP
+     * never produced carries a zero magic tag and the host rejects it. Local
+     * accumulators are filled as the entry progresses; the record is packed once
+     * at the single return point below. mapping_status starts "not mapped" and
+     * is cleared to HEX_OK only after both fds map. */
+    long long e_in0_fd = fd0, e_in0_gen = 0, e_in0_off = 0, e_in0_span = 0,
+              e_in0_addr = 0;
+    long long e_out_fd = fdOut, e_out_gen = 0, e_out_off = 0, e_out_span = 0,
+              e_out_addr = 0;
+    int mapping_status = HEX_ERR_RES_MAP_FAILED;
+
     if (abi_version != HELION_RESIDENT_ENTRY_ABI_VERSION) {
         return HEX_ERR_ABI_VERSION;
     }
@@ -145,6 +160,18 @@ int helion_hexagon_run_resident(
         HAP_mmap_put(fd0);
         return HEX_ERR_RES_MAP_FAILED;
     }
+    mapping_status = HEX_OK;
+
+    /* record the fd/generation/byte_offset/span the DSP is about to address:
+     * these are read straight from the descriptors the host packed, and are the
+     * identity the host pairs K1.out against K2.in on. dsp_addr (resolved base +
+     * offset) is filled after the resolver runs; it is liveness, not identity. */
+    e_in0_gen = _desc_i64(desc0, HELION_RESIDENT_DESC_OFF_GENERATION);
+    e_in0_off = _desc_i64(desc0, HELION_RESIDENT_DESC_OFF_BYTE_OFFSET);
+    e_in0_span = _desc_i64(desc0, HELION_RESIDENT_DESC_OFF_LOGICAL_BYTES);
+    e_out_gen = _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_GENERATION);
+    e_out_off = _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_BYTE_OFFSET);
+    e_out_span = _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_LOGICAL_BYTES);
 
     /* F-A2.3: validate the DECLARED LAYOUT of each operand before forming any
      * address -- dtype in scope, rank in range, contiguous strides, numel *
@@ -184,6 +211,9 @@ int helion_hexagon_run_resident(
             _desc_i64(desc0, HELION_RESIDENT_DESC_OFF_LOGICAL_BYTES),
             _desc_i64(desc0, HELION_RESIDENT_DESC_OFF_GENERATION),
             _desc_i64(desc0, HELION_RESIDENT_DESC_OFF_STORAGE_BYTES), &ptr0);
+        if (rc == HEX_OK) {
+            e_in0_addr = ptr0;  /* resolved dsp_addr = mapped base + offset */
+        }
     }
     if (rc == HEX_OK) {
         rc = helion_resident_resolve(
@@ -194,6 +224,9 @@ int helion_hexagon_run_resident(
             _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_LOGICAL_BYTES),
             _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_GENERATION),
             _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_STORAGE_BYTES), &ptrOut);
+        if (rc == HEX_OK) {
+            e_out_addr = ptrOut;
+        }
     }
     if (rc == HEX_OK) {
         /* element count is numel from the (validated) descriptor: product of
@@ -212,5 +245,16 @@ int helion_hexagon_run_resident(
 
     HAP_mmap_put(fd0);
     HAP_mmap_put(fdOut);
+
+    /* Author the residency evidence from the DSP side. The runner will only
+     * transcribe these bytes; it never fabricates them. Pack only if the rout
+     * buffer the host provided is large enough -- a short buffer leaves the
+     * record absent (zero magic), which the host treats as "no DSP evidence". */
+    if (evidence && evidenceLen >= HELION_RESIDENT_EVIDENCE_BYTES) {
+        helion_resident_pack_evidence(
+            evidence, HELION_RESIDENT_ENTRY_ABI_VERSION, rc, mapping_status,
+            (long long)mode, e_in0_fd, e_in0_gen, e_in0_off, e_in0_span,
+            e_in0_addr, e_out_fd, e_out_gen, e_out_off, e_out_span, e_out_addr);
+    }
     return rc;
 }

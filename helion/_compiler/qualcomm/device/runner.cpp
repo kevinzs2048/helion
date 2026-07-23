@@ -998,6 +998,22 @@ void pack_operand_desc(unsigned char *d, const ResidentBuffer &rb,
                               o.dtype_code, o.rank, o.shape, o.strides);
 }
 
+/* Little-endian readers over the DSP-authored evidence record. The runner does
+ * NOT author these bytes -- the DSP packs them with helion_resident_pack_evidence
+ * after it maps every fd and resolves every operand -- and these readers only
+ * TRANSCRIBE them into the JSON reply. The layout is the fixed
+ * HELION_RESIDENT_EVI_* offsets from the generated header. */
+long long evi_i64(const unsigned char *e, int off) {
+    long long v = 0;
+    for (int i = 0; i < 8; ++i) v |= (long long)e[off + i] << (8 * i);
+    return v;
+}
+int evi_i32(const unsigned char *e, int off) {
+    unsigned int v = 0;
+    for (int i = 0; i < 4; ++i) v |= (unsigned int)e[off + i] << (8 * i);
+    return (int)v;
+}
+
 
 void load_input_res(BufArg &b, const char *name) {
     if (b.bytes == 0) {
@@ -1544,6 +1560,14 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
                 pack_operand_desc(d_in0, *ins[0], in_desc[0]);
                 pack_operand_desc(d_out, *outb, out_desc);
 
+                /* rout evidence buffer: the DSP fills it via
+                 * helion_resident_pack_evidence after it maps+resolves; the
+                 * runner supplies the storage and only reads it back. Zeroed so
+                 * that if the DSP never touches it (e.g. an early abi/version
+                 * reject before mapping), the magic tag stays 0 and the host
+                 * reads it as "no DSP evidence". */
+                unsigned char evidence[HELION_RESIDENT_EVIDENCE_BYTES] = {0};
+
                 const int m_in0 = fastrpc_mmap(
                     CDSP_DOMAIN_ID, ins[0]->fd, ins[0]->mem, 0,
                     (size_t)ins[0]->nbytes, FASTRPC_MAP_FD);
@@ -1566,7 +1590,8 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
                         ins[0]->fd, d_in0, HELION_RESIDENT_OPERAND_DESC_BYTES,
                         -1, nullptr, 0,
                         -1, nullptr, 0,
-                        outb->fd, d_out, HELION_RESIDENT_OPERAND_DESC_BYTES);
+                        outb->fd, d_out, HELION_RESIDENT_OPERAND_DESC_BYTES,
+                        evidence, HELION_RESIDENT_EVIDENCE_BYTES);
                 }
                 const long long invoke_us = now_us() - t0_us;
                 if (m_in0 == 0) fastrpc_munmap(CDSP_DOMAIN_ID, ins[0]->fd, nullptr, 0);
@@ -1580,19 +1605,61 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
                 for (int i = 0; i < n_inputs; ++i) {
                     if (!canary_intact(ins[i]->mem, ins[i]->nbytes)) canary_ok = 0;
                 }
+
+                /* TRANSCRIBE the DSP-authored residency evidence. The runner
+                 * authors NONE of these facts: it reads the magic the DSP
+                 * stamped and the fd/generation/byte_offset/span the DSP actually
+                 * addressed. abi_path is derived from the DSP magic tag, not a
+                 * runner constant -- a reply that never rode the DSP (magic 0,
+                 * e.g. the fd could not be mapped so run_resident never packed
+                 * the record) reports abi_path=none, and the host refuses to
+                 * record it as a residency result. */
+                const int evi_magic = evi_i32(evidence, HELION_RESIDENT_EVI_OFF_MAGIC);
+                const bool dsp_authored =
+                    (evi_magic == HELION_RESIDENT_EVIDENCE_ABI_TAG);
+                const char *abi_path = dsp_authored ? "fd_offset_dsp_map" : "none";
+                const int evi_abi = evi_i32(evidence, HELION_RESIDENT_EVI_OFF_ABI_VERSION);
+                const int evi_map = evi_i32(evidence, HELION_RESIDENT_EVI_OFF_MAPPING_STATUS);
+                const long long evi_mode = evi_i64(evidence, HELION_RESIDENT_EVI_OFF_MODE);
+                const int evi_nop = evi_i32(evidence, HELION_RESIDENT_EVI_OFF_N_OPERANDS);
                 std::printf(
                     "{\"op\":\"invoke_resident\",\"session_id\":\"%s\","
                     "\"request_id\":%lld,\"kernel_id\":\"%s\",\"rpc_rc\":%d,"
                     "\"mode\":%d,\"invoke_us\":%lld,\"canary_ok\":%d,"
-                    "\"abi_path\":\"fd_offset_dsp_map\",\"mapping\":\"%s\","
-                    "\"resolved_fd\":%d,\"resolved_offset\":%lld,"
-                    "\"resolved_generation\":%lld,\"resolved_span\":%lld,"
-                    "\"output_fd\":%d,\"output_byte_offset\":%lld,"
+                    "\"abi_path\":\"%s\",\"mapping\":\"%s\","
+                    "\"evidence\":{\"magic\":%d,\"abi_version\":%d,"
+                    "\"rc\":%d,\"mapping_status\":%d,\"mode\":%lld,"
+                    "\"n_operands\":%d,"
+                    "\"in0\":{\"fd\":%lld,\"generation\":%lld,"
+                    "\"byte_offset\":%lld,\"span\":%lld,\"dsp_addr\":%lld},"
+                    "\"out\":{\"fd\":%lld,\"generation\":%lld,"
+                    "\"byte_offset\":%lld,\"span\":%lld,\"dsp_addr\":%lld}},"
                     "\"resident_invokes\":%ld,\"fd_count\":%d}\n",
                     session_id.c_str(), rid, kid.c_str(), rc, (int)mode,
-                    invoke_us, canary_ok, mapping, outb->fd,
-                    out_desc.byte_offset, outb->generation,
-                    out_desc.logical_bytes, outb->fd, out_desc.byte_offset,
+                    invoke_us, canary_ok, abi_path, mapping,
+                    evi_magic, evi_abi,
+                    evi_i32(evidence, HELION_RESIDENT_EVI_OFF_RC), evi_map,
+                    evi_mode, evi_nop,
+                    evi_i64(evidence, HELION_RESIDENT_EVI_OFF_IN0 +
+                                          HELION_RESIDENT_EVI_OP_OFF_FD),
+                    evi_i64(evidence, HELION_RESIDENT_EVI_OFF_IN0 +
+                                          HELION_RESIDENT_EVI_OP_OFF_GENERATION),
+                    evi_i64(evidence, HELION_RESIDENT_EVI_OFF_IN0 +
+                                          HELION_RESIDENT_EVI_OP_OFF_BYTE_OFFSET),
+                    evi_i64(evidence, HELION_RESIDENT_EVI_OFF_IN0 +
+                                          HELION_RESIDENT_EVI_OP_OFF_SPAN),
+                    evi_i64(evidence, HELION_RESIDENT_EVI_OFF_IN0 +
+                                          HELION_RESIDENT_EVI_OP_OFF_DSP_ADDR),
+                    evi_i64(evidence, HELION_RESIDENT_EVI_OFF_OUT +
+                                          HELION_RESIDENT_EVI_OP_OFF_FD),
+                    evi_i64(evidence, HELION_RESIDENT_EVI_OFF_OUT +
+                                          HELION_RESIDENT_EVI_OP_OFF_GENERATION),
+                    evi_i64(evidence, HELION_RESIDENT_EVI_OFF_OUT +
+                                          HELION_RESIDENT_EVI_OP_OFF_BYTE_OFFSET),
+                    evi_i64(evidence, HELION_RESIDENT_EVI_OFF_OUT +
+                                          HELION_RESIDENT_EVI_OP_OFF_SPAN),
+                    evi_i64(evidence, HELION_RESIDENT_EVI_OFF_OUT +
+                                          HELION_RESIDENT_EVI_OP_OFF_DSP_ADDR),
                     g_res_invokes, fd_count());
                 emit_done();
                 t_reply_done = now_us();

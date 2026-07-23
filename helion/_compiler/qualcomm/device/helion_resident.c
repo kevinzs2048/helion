@@ -134,3 +134,38 @@ void helion_resident_pack_desc(unsigned char *buf, long long fd,
         put_i64_le(buf + HELION_RESIDENT_DESC_OFF_STRIDES + (long long)i * 8, strides[i]);
     }
 }
+
+/* write one operand sub-record at `base` within the evidence buffer. */
+static void put_evi_operand(unsigned char *buf, int base, long long fd,
+                            long long generation, long long byte_offset,
+                            long long span, long long dsp_addr) {
+    put_i64_le(buf + base + HELION_RESIDENT_EVI_OP_OFF_FD, fd);
+    put_i64_le(buf + base + HELION_RESIDENT_EVI_OP_OFF_GENERATION, generation);
+    put_i64_le(buf + base + HELION_RESIDENT_EVI_OP_OFF_BYTE_OFFSET, byte_offset);
+    put_i64_le(buf + base + HELION_RESIDENT_EVI_OP_OFF_SPAN, span);
+    put_i64_le(buf + base + HELION_RESIDENT_EVI_OP_OFF_DSP_ADDR, dsp_addr);
+}
+
+void helion_resident_pack_evidence(
+    unsigned char *buf, int abi_version, int rc, int mapping_status,
+    long long mode, long long in0_fd, long long in0_generation,
+    long long in0_byte_offset, long long in0_span, long long in0_dsp_addr,
+    long long out_fd, long long out_generation, long long out_byte_offset,
+    long long out_span, long long out_dsp_addr) {
+    for (int i = 0; i < HELION_RESIDENT_EVIDENCE_BYTES; ++i) {
+        buf[i] = 0;
+    }
+    /* magic proves DSP authorship: a reply that never reached this packer
+     * carries a zero tag, which the host refuses as non-DSP-sourced. */
+    put_i32_le(buf + HELION_RESIDENT_EVI_OFF_MAGIC,
+               HELION_RESIDENT_EVIDENCE_ABI_TAG);
+    put_i32_le(buf + HELION_RESIDENT_EVI_OFF_ABI_VERSION, abi_version);
+    put_i32_le(buf + HELION_RESIDENT_EVI_OFF_RC, rc);
+    put_i32_le(buf + HELION_RESIDENT_EVI_OFF_MAPPING_STATUS, mapping_status);
+    put_i64_le(buf + HELION_RESIDENT_EVI_OFF_MODE, mode);
+    put_i32_le(buf + HELION_RESIDENT_EVI_OFF_N_OPERANDS, 2);
+    put_evi_operand(buf, HELION_RESIDENT_EVI_OFF_IN0, in0_fd, in0_generation,
+                    in0_byte_offset, in0_span, in0_dsp_addr);
+    put_evi_operand(buf, HELION_RESIDENT_EVI_OFF_OUT, out_fd, out_generation,
+                    out_byte_offset, out_span, out_dsp_addr);
+}

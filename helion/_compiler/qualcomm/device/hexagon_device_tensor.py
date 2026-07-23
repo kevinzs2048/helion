@@ -546,6 +546,14 @@ class HexagonDeviceContext:
                         f"invoke_resident[{kernel_id}] returned rc=0 but abi_path="
                         f"{abi_path!r}, not {ABI_PATH_BOARD!r}; the runner did not "
                         "use the resident FD+offset entrypoint")
+                # The abi_path string alone is no longer the whole proof: the
+                # runner derives it from the DSP-authored evidence record's magic
+                # tag, and the host RE-checks that record here. It must be present,
+                # carry the DSP magic (a runner-fabricated success has none), echo
+                # the resident ABI version, and report both fds mapped. This is
+                # what makes "the DSP resolved these operands" a fact the DSP
+                # authored, not one the runner asserted.
+                self._verify_board_evidence(kernel_id, resp)
                 return resp
             # Off-board numeric model: it addresses resident bytes by
             # fd+byte_offset for correctness coverage, but there is no DSP, so it
@@ -574,6 +582,67 @@ class HexagonDeviceContext:
             f"invoke_resident[{kernel_id}] rpc_rc={raw} is outside every "
             "defined band (0 ok / 1..999 kernel / 1000..1999 abi); the reply "
             "is corrupt")
+
+    def _verify_board_evidence(self, kernel_id: str,
+                               resp: dict[str, object]) -> dict[str, object]:
+        """Re-check the DSP-authored residency evidence carried in a board reply.
+
+        The runner transcribes a fixed record the DSP packed AFTER it mapped
+        every fd and resolved every operand; the host does not take the runner's
+        ``abi_path`` string on trust but re-validates the record the string was
+        derived from. Four things must hold or the session is invalidated (the
+        DSP did not actually author this, so it is not a residency result):
+
+        * the record is present and a dict;
+        * its ``magic`` equals :data:`abi.RESIDENT_EVIDENCE_ABI_TAG` -- a reply
+          that never rode the DSP packer carries a zero tag;
+        * its ``abi_version`` echoes the resident entry ABI the host speaks;
+        * ``mapping_status`` is ``HEX_OK`` -- both fds mapped on the DSP.
+
+        Returns the parsed evidence dict (its operands are what
+        :meth:`resident_operand_identity` pairs K1.out against K2.in on).
+        """
+        evi = resp.get("evidence")
+        if not isinstance(evi, dict):
+            raise self._session._invalidate(
+                f"invoke_resident[{kernel_id}] board reply carries no evidence "
+                f"record: {resp!r}")
+        magic = evi.get("magic")
+        if magic != abi.RESIDENT_EVIDENCE_ABI_TAG:
+            raise self._session._invalidate(
+                f"invoke_resident[{kernel_id}] evidence magic {magic!r} != "
+                f"{abi.RESIDENT_EVIDENCE_ABI_TAG!r}; the record was not authored "
+                "by the DSP evidence packer (a runner cannot forge it)")
+        if evi.get("abi_version") != abi.RESIDENT_ENTRY_ABI_VERSION:
+            raise self._session._invalidate(
+                f"invoke_resident[{kernel_id}] evidence abi_version "
+                f"{evi.get('abi_version')!r} != host "
+                f"{abi.RESIDENT_ENTRY_ABI_VERSION}")
+        if evi.get("mapping_status") != abi.HEX_OK:
+            raise self._session._invalidate(
+                f"invoke_resident[{kernel_id}] evidence mapping_status "
+                f"{evi.get('mapping_status')!r} != HEX_OK; the DSP did not map "
+                "every fd")
+        return evi
+
+    @staticmethod
+    def resident_operand_identity(operand: dict[str, object]
+                                  ) -> tuple[int, int, int, int]:
+        """Identity two DSP evidence operands must share to be a producer/
+        consumer pair: ``(fd, generation, byte_offset, span)``.
+
+        ``dsp_addr`` is deliberately excluded -- FastRPC remaps the buffer every
+        invoke, so the address is liveness, not identity. When K1's output
+        evidence operand and K2's input evidence operand carry the SAME tuple,
+        that is the DSP's own proof K2 consumed exactly the resident buffer K1
+        produced, by reference -- not a claim the host made about them.
+        """
+        return (
+            int(operand["fd"]),
+            int(operand["generation"]),
+            int(operand["byte_offset"]),
+            int(operand["span"]),
+        )
 
     def context_reset(self) -> None:
         """Drop every resident buffer and rebuild the domain; bump generation.

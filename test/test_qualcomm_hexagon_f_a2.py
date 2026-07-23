@@ -35,6 +35,7 @@ import unittest
 
 import torch
 
+from helion._compiler.qualcomm.device import abi
 from helion._compiler.qualcomm.device import hexagon_bridge as hb
 from helion._compiler.qualcomm.device import hexagon_torch as ht
 from helion._compiler.qualcomm.device.hexagon_device_tensor import (
@@ -174,12 +175,35 @@ class _ResidentRunnerModel:
         if op == "invoke_resident":
             src = payload["inputs"][0]
             dst = payload["output"]
-            self._resolve(src)
-            self._resolve(dst)
+            rb_src = self._resolve(src)
+            rb_dst = self._resolve(dst)
             self._apply_kernel(payload["kernel_id"], payload["eps"], src, dst)
-            # F-A2.2: the runner reaches the kernel through the FD+offset DSP-map
-            # entrypoint, so a success reply names that path and echoes the
-            # resolved addressing the host records as residency evidence.
+            # F-A2.3: the DSP authors a residency evidence record AFTER it maps
+            # every fd and resolves every operand; the runner only transcribes it.
+            # This model stamps the same fixed record: the magic proves DSP
+            # authorship, mapping_status=HEX_OK means both fds mapped, and each
+            # operand carries the (fd, generation, byte_offset, span) identity the
+            # host pairs K1.out against K2.in on. dsp_addr is a synthetic mapped
+            # base + offset (liveness, not identity) so it can differ per invoke.
+            def _operand(desc: dict, rb: dict) -> dict:
+                return {
+                    "fd": desc["fd"],
+                    "generation": rb["generation"],
+                    "byte_offset": desc["byte_offset"],
+                    "span": desc["logical_bytes"],
+                    "dsp_addr": 0x40000000 + desc["fd"] * 0x1000 +
+                    desc["byte_offset"],
+                }
+            evidence = {
+                "magic": abi.RESIDENT_EVIDENCE_ABI_TAG,
+                "abi_version": abi.RESIDENT_ENTRY_ABI_VERSION,
+                "rc": abi.HEX_OK,
+                "mapping_status": abi.HEX_OK,
+                "mode": payload.get("mode", 0),
+                "n_operands": 2,
+                "in0": _operand(src, rb_src),
+                "out": _operand(dst, rb_dst),
+            }
             return {
                 "rpc_rc": 0,
                 "abi_path": "fd_offset_dsp_map",
@@ -188,6 +212,7 @@ class _ResidentRunnerModel:
                 "resolved_offset": dst["byte_offset"],
                 "resolved_generation": dst["mapping_generation"],
                 "resolved_span": dst["logical_bytes"],
+                "evidence": evidence,
             }
         if op == "context_reset":
             self._generation += 1
