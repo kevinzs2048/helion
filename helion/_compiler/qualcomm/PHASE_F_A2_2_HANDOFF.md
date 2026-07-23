@@ -38,7 +38,7 @@ Parent of the series: F-A2.1 `e1455bbdb108b866ef598c03307d49b7360748a9`.
 | 3/6 | `1d834a3414cdc35fd9bdb6444c805c96a1831dbb` | `7686f4fdd73b26e3b8f204ab5b788273333aaa91` |
 | 4/6 | `9f1bfdd78511d614c40566676af5f90a363c05ae` | `1d834a3414cdc35fd9bdb6444c805c96a1831dbb` |
 | 5/6 | `4ca70cd130834aeefd3aaa3b9443a2db740e039a` | `9f1bfdd78511d614c40566676af5f90a363c05ae` |
-| 6/6 | (this commit) | `4ca70cd130834aeefd3aaa3b9443a2db740e039a` |
+| 6/6 | `787413392beb04d4f7aee34f45367ab18b09a231` | `4ca70cd130834aeefd3aaa3b9443a2db740e039a` |
 
 ## Files (per-file SHA256 of the delivered state)
 
@@ -60,7 +60,7 @@ Modified:
 - `device/hexagon_cross.py` `a6cdc8f98b470d6ba1ee7632e8b6441f8434f93dbffbb4384b5813720c46d797`
 - `device/runner.cpp` `0680f315a218ad6916795b104f24fb83621e73481d824e4d83029d5bbe828b39`
 - `device/hexagon_runner.py` `7b3c1eb2ef819576d1596c30eaa612cc87446b5a33ded9b6a2b54add30007a0b`
-- `device/hexagon_device_tensor.py` (bumped ABI + abi_path guard; hash after commit 6/6)
+- `device/hexagon_device_tensor.py` `87bdd370823157f3a08eb91bb91cc8b700287163ff1fd3cf319813cd7e6dfd5c`
 
 The qaic products (`helion_hexagon.h/_skel.c/_stub.c`) are regenerated from the
 IDL, not hand-edited. qaic is deterministic in this SDK: regenerating from the
