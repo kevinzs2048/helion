@@ -148,10 +148,9 @@ static void put_evi_operand(unsigned char *buf, int base, long long fd,
 
 void helion_resident_pack_evidence(
     unsigned char *buf, int abi_version, int rc, int mapping_status,
-    long long mode, long long in0_fd, long long in0_generation,
-    long long in0_byte_offset, long long in0_span, long long in0_dsp_addr,
-    long long out_fd, long long out_generation, long long out_byte_offset,
-    long long out_span, long long out_dsp_addr) {
+    long long mode, int n_inputs, int n_operands, const long long *fds,
+    const long long *generations, const long long *byte_offsets,
+    const long long *spans, const long long *dsp_addrs) {
     for (int i = 0; i < HELION_RESIDENT_EVIDENCE_BYTES; ++i) {
         buf[i] = 0;
     }
@@ -163,9 +162,19 @@ void helion_resident_pack_evidence(
     put_i32_le(buf + HELION_RESIDENT_EVI_OFF_RC, rc);
     put_i32_le(buf + HELION_RESIDENT_EVI_OFF_MAPPING_STATUS, mapping_status);
     put_i64_le(buf + HELION_RESIDENT_EVI_OFF_MODE, mode);
-    put_i32_le(buf + HELION_RESIDENT_EVI_OFF_N_OPERANDS, 2);
-    put_evi_operand(buf, HELION_RESIDENT_EVI_OFF_IN0, in0_fd, in0_generation,
-                    in0_byte_offset, in0_span, in0_dsp_addr);
-    put_evi_operand(buf, HELION_RESIDENT_EVI_OFF_OUT, out_fd, out_generation,
-                    out_byte_offset, out_span, out_dsp_addr);
+    put_i32_le(buf + HELION_RESIDENT_EVI_OFF_N_OPERANDS, n_operands);
+    put_i32_le(buf + HELION_RESIDENT_EVI_OFF_N_INPUTS, n_inputs);
+    /* clamp the WRITE count so a caller that miscounts can never run the packer
+     * off the end of the fixed record; the host decoder re-checks the range. */
+    int wr = n_operands;
+    if (wr < 0) wr = 0;
+    if (wr > HELION_RESIDENT_EVIDENCE_MAX_OPERANDS) {
+        wr = HELION_RESIDENT_EVIDENCE_MAX_OPERANDS;
+    }
+    for (int i = 0; i < wr; ++i) {
+        const int base = HELION_RESIDENT_EVI_OFF_OPERANDS
+            + i * HELION_RESIDENT_EVIDENCE_OPERAND_BYTES;
+        put_evi_operand(buf, base, fds[i], generations[i], byte_offsets[i],
+                        spans[i], dsp_addrs[i]);
+    }
 }

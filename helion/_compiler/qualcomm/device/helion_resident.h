@@ -40,21 +40,24 @@ void helion_resident_pack_desc(unsigned char *buf, long long fd,
                                int dtype_code, int rank,
                                const long long *shape, const long long *strides);
 
-/* Pack the DSP-authored residency EVIDENCE record (F-A2.3 item 2) into `buf`
- * (>= HELION_RESIDENT_EVIDENCE_BYTES). The DSP calls this AFTER it maps every fd
- * and resolves every operand, so the fd/generation/byte_offset/span written here
- * are the values the DSP actually addressed -- not values the ARM runner made
- * up. The runner only transcribes these bytes into its JSON reply. `magic` is
- * stamped to HELION_RESIDENT_EVIDENCE_ABI_TAG so a reply that never rode the DSP
- * carries a zero tag and is rejected. Each operand record is
- * (fd, generation, byte_offset, span, dsp_addr); two records are a producer/
- * consumer pair iff their (fd, generation, byte_offset, span) match. Byte-wise
- * little-endian, identical on host test and DSP. */
+/* Pack the DSP-authored residency EVIDENCE record (F-A2.3 item 2, widened
+ * F-A3.4) into `buf` (>= HELION_RESIDENT_EVIDENCE_BYTES). The DSP calls this
+ * AFTER it maps every fd and resolves every operand, so the
+ * fd/generation/byte_offset/span written here are the values the DSP actually
+ * addressed -- not values the ARM runner made up. The runner only transcribes
+ * these bytes into its JSON reply. `magic` is stamped to
+ * HELION_RESIDENT_EVIDENCE_ABI_TAG so a reply that never rode the DSP carries a
+ * zero tag and is rejected. The operand array carries `n_operands` records
+ * (indexed by the fd/gen/off/span/dsp_addr arrays, each of length n_operands);
+ * the first `n_inputs` are inputs, and the last (n_operands - 1) is the output.
+ * Two records are a producer/consumer pair iff their
+ * (fd, generation, byte_offset, span) match. n_operands is clamped to
+ * HELION_RESIDENT_EVIDENCE_MAX_OPERANDS for the WRITE so pack never overruns.
+ * Byte-wise little-endian, identical on host test and DSP. */
 void helion_resident_pack_evidence(
     unsigned char *buf, int abi_version, int rc, int mapping_status,
-    long long mode, long long in0_fd, long long in0_generation,
-    long long in0_byte_offset, long long in0_span, long long in0_dsp_addr,
-    long long out_fd, long long out_generation, long long out_byte_offset,
-    long long out_span, long long out_dsp_addr);
+    long long mode, int n_inputs, int n_operands, const long long *fds,
+    const long long *generations, const long long *byte_offsets,
+    const long long *spans, const long long *dsp_addrs);
 
 #endif /* HELION_RESIDENT_H */

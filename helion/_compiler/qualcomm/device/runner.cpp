@@ -1628,6 +1628,38 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
                 const int evi_map = evi_i32(evidence, HELION_RESIDENT_EVI_OFF_MAPPING_STATUS);
                 const long long evi_mode = evi_i64(evidence, HELION_RESIDENT_EVI_OFF_MODE);
                 const int evi_nop = evi_i32(evidence, HELION_RESIDENT_EVI_OFF_N_OPERANDS);
+                const int evi_nin = evi_i32(evidence, HELION_RESIDENT_EVI_OFF_N_INPUTS);
+                /* Transcribe the indexed operand array (widened F-A3.4). The
+                 * runner authors none of these numbers -- it walks the
+                 * n_operands sub-records the DSP packed and echoes each one. in0
+                 * (first input) and out (last operand) are echoed too so the
+                 * residency pairing keys stay stable across the ABI widening. */
+                int evi_ops_n = evi_nop;
+                if (evi_ops_n < 0) evi_ops_n = 0;
+                if (evi_ops_n > HELION_RESIDENT_EVIDENCE_MAX_OPERANDS)
+                    evi_ops_n = HELION_RESIDENT_EVIDENCE_MAX_OPERANDS;
+                std::string operands_json = "[";
+                for (int i = 0; i < evi_ops_n; ++i) {
+                    const int base = HELION_RESIDENT_EVI_OFF_OPERANDS +
+                        i * HELION_RESIDENT_EVIDENCE_OPERAND_BYTES;
+                    char ob_buf[256];
+                    std::snprintf(ob_buf, sizeof(ob_buf),
+                        "%s{\"fd\":%lld,\"generation\":%lld,"
+                        "\"byte_offset\":%lld,\"span\":%lld,\"dsp_addr\":%lld}",
+                        i ? "," : "",
+                        evi_i64(evidence, base + HELION_RESIDENT_EVI_OP_OFF_FD),
+                        evi_i64(evidence, base + HELION_RESIDENT_EVI_OP_OFF_GENERATION),
+                        evi_i64(evidence, base + HELION_RESIDENT_EVI_OP_OFF_BYTE_OFFSET),
+                        evi_i64(evidence, base + HELION_RESIDENT_EVI_OP_OFF_SPAN),
+                        evi_i64(evidence, base + HELION_RESIDENT_EVI_OP_OFF_DSP_ADDR));
+                    operands_json += ob_buf;
+                }
+                operands_json += "]";
+                /* in0 = first input operand; out = last operand (the output). */
+                const int evi_in0_base = HELION_RESIDENT_EVI_OFF_OPERANDS;
+                const int evi_out_base = HELION_RESIDENT_EVI_OFF_OPERANDS +
+                    (evi_ops_n > 0 ? evi_ops_n - 1 : 0)
+                        * HELION_RESIDENT_EVIDENCE_OPERAND_BYTES;
                 std::printf(
                     "{\"op\":\"invoke_resident\",\"session_id\":\"%s\","
                     "\"request_id\":%lld,\"kernel_id\":\"%s\",\"rpc_rc\":%d,"
@@ -1635,7 +1667,7 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
                     "\"abi_path\":\"%s\",\"mapping\":\"%s\","
                     "\"evidence\":{\"magic\":%d,\"abi_version\":%d,"
                     "\"rc\":%d,\"mapping_status\":%d,\"mode\":%lld,"
-                    "\"n_operands\":%d,"
+                    "\"n_operands\":%d,\"n_inputs\":%d,\"operands\":%s,"
                     "\"in0\":{\"fd\":%lld,\"generation\":%lld,"
                     "\"byte_offset\":%lld,\"span\":%lld,\"dsp_addr\":%lld},"
                     "\"out\":{\"fd\":%lld,\"generation\":%lld,"
@@ -1645,26 +1677,26 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
                     invoke_us, canary_ok, abi_path, mapping,
                     evi_magic, evi_abi,
                     evi_i32(evidence, HELION_RESIDENT_EVI_OFF_RC), evi_map,
-                    evi_mode, evi_nop,
-                    evi_i64(evidence, HELION_RESIDENT_EVI_OFF_IN0 +
+                    evi_mode, evi_nop, evi_nin, operands_json.c_str(),
+                    evi_i64(evidence, evi_in0_base +
                                           HELION_RESIDENT_EVI_OP_OFF_FD),
-                    evi_i64(evidence, HELION_RESIDENT_EVI_OFF_IN0 +
+                    evi_i64(evidence, evi_in0_base +
                                           HELION_RESIDENT_EVI_OP_OFF_GENERATION),
-                    evi_i64(evidence, HELION_RESIDENT_EVI_OFF_IN0 +
+                    evi_i64(evidence, evi_in0_base +
                                           HELION_RESIDENT_EVI_OP_OFF_BYTE_OFFSET),
-                    evi_i64(evidence, HELION_RESIDENT_EVI_OFF_IN0 +
+                    evi_i64(evidence, evi_in0_base +
                                           HELION_RESIDENT_EVI_OP_OFF_SPAN),
-                    evi_i64(evidence, HELION_RESIDENT_EVI_OFF_IN0 +
+                    evi_i64(evidence, evi_in0_base +
                                           HELION_RESIDENT_EVI_OP_OFF_DSP_ADDR),
-                    evi_i64(evidence, HELION_RESIDENT_EVI_OFF_OUT +
+                    evi_i64(evidence, evi_out_base +
                                           HELION_RESIDENT_EVI_OP_OFF_FD),
-                    evi_i64(evidence, HELION_RESIDENT_EVI_OFF_OUT +
+                    evi_i64(evidence, evi_out_base +
                                           HELION_RESIDENT_EVI_OP_OFF_GENERATION),
-                    evi_i64(evidence, HELION_RESIDENT_EVI_OFF_OUT +
+                    evi_i64(evidence, evi_out_base +
                                           HELION_RESIDENT_EVI_OP_OFF_BYTE_OFFSET),
-                    evi_i64(evidence, HELION_RESIDENT_EVI_OFF_OUT +
+                    evi_i64(evidence, evi_out_base +
                                           HELION_RESIDENT_EVI_OP_OFF_SPAN),
-                    evi_i64(evidence, HELION_RESIDENT_EVI_OFF_OUT +
+                    evi_i64(evidence, evi_out_base +
                                           HELION_RESIDENT_EVI_OP_OFF_DSP_ADDR),
                     g_res_invokes, fd_count());
                 emit_done();

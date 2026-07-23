@@ -173,20 +173,31 @@ HEX_ERR_RES_MISALIGNED = 1110  # byte_offset / logical_bytes not a multiple of i
 # their (fd, generation, byte_offset, span) tuples match: that identity is the
 # proof that K2 consumed exactly the resident buffer K1 produced, by reference.
 RESIDENT_EVIDENCE_ABI_TAG = 0x48524556  # 'HREV' LE magic, i32, DSP-stamped
-RESIDENT_EVIDENCE_BYTES = 112
 RESIDENT_EVIDENCE_OPERAND_BYTES = 40  # fd, generation, byte_offset, span, dsp_addr
-# absolute byte offsets of the evidence header + the two operand sub-records.
+# F-A3.4: the evidence record carries an INDEXED operand array, not a fixed
+# (in0, out) pair. K1 (f_a3_q8_projection_m1) maps in0 (activation) + in1
+# (packed weight blob) + in2 (qparam) + out (pre-bias) = 4 operands, which the
+# legacy 2-slot 112B record could not hold. The header stays 32B (8-aligned so
+# the first operand sub-record starts aligned) and now records BOTH n_operands
+# (inputs + output) and n_inputs (so the output is operands[n_operands - 1] and
+# the inputs are operands[:n_inputs]). The residency pairing still reads in0
+# (first input) and out (last operand).
+RESIDENT_EVIDENCE_MAX_OPERANDS = 4  # K1 = 3 inputs + 1 output
+# absolute byte offsets of the evidence header + the indexed operand array.
 RESIDENT_EVIDENCE_OFF = {
     "magic": 0,  # i32  RESIDENT_EVIDENCE_ABI_TAG, proves the DSP authored it
     "abi_version": 4,  # i32  HELION_RESIDENT_ENTRY_ABI_VERSION echoed by the DSP
     "rc": 8,  # i32  final rc the entrypoint returns
-    "mapping_status": 12,  # i32  0 = both fds mapped on the DSP, else map-fail rc
+    "mapping_status": 12,  # i32  0 = every fd mapped on the DSP, else map-fail rc
     "mode": 16,  # i64  DSP-authoritative kernel selector (which kernel ran)
-    "n_operands": 24,  # i32  2 (in0, out)
-    "reserved": 28,  # i32  pad so the first operand record is 8-aligned
-    "in0": 32,  # operand sub-record base
-    "out": 72,  # operand sub-record base
+    "n_operands": 24,  # i32  count of operand sub-records (inputs + output)
+    "n_inputs": 28,  # i32  count of inputs; output = operands[n_operands - 1]
+    "operands": 32,  # base of the indexed operand array (8-aligned)
 }
+RESIDENT_EVIDENCE_BYTES = (
+    RESIDENT_EVIDENCE_OFF["operands"]
+    + RESIDENT_EVIDENCE_MAX_OPERANDS * RESIDENT_EVIDENCE_OPERAND_BYTES
+)
 # byte offsets WITHIN an operand sub-record, relative to its base.
 RESIDENT_EVIDENCE_OPERAND_OFF = {
     "fd": 0,
@@ -224,15 +235,36 @@ def parse_resident_evidence(buf: bytes) -> dict:
             "dsp_addr": i64(base + oo["dsp_addr"]),
         }
 
+    n_operands = i32(o["n_operands"])
+    n_inputs = i32(o["n_inputs"])
+    if n_operands < 1 or n_operands > RESIDENT_EVIDENCE_MAX_OPERANDS:
+        raise ValueError(
+            f"evidence n_operands={n_operands} out of range "
+            f"[1, {RESIDENT_EVIDENCE_MAX_OPERANDS}]"
+        )
+    if n_inputs < 0 or n_inputs >= n_operands:
+        raise ValueError(
+            f"evidence n_inputs={n_inputs} inconsistent with "
+            f"n_operands={n_operands}"
+        )
+    operands = [
+        operand(o["operands"] + i * RESIDENT_EVIDENCE_OPERAND_BYTES)
+        for i in range(n_operands)
+    ]
+    inputs = operands[:n_inputs]
     return {
         "magic": i32(o["magic"]),
         "abi_version": i32(o["abi_version"]),
         "rc": i32(o["rc"]),
         "mapping_status": i32(o["mapping_status"]),
         "mode": i64(o["mode"]),
-        "n_operands": i32(o["n_operands"]),
-        "in0": operand(o["in0"]),
-        "out": operand(o["out"]),
+        "n_operands": n_operands,
+        "n_inputs": n_inputs,
+        "operands": operands,
+        "inputs": inputs,
+        # in0 is the first input; out is always the last operand (the output).
+        "in0": inputs[0] if inputs else operands[0],
+        "out": operands[-1],
     }
 
 
@@ -401,6 +433,7 @@ def render_c_header() -> str:
         [
             f"#define HELION_RESIDENT_EVIDENCE_ABI_TAG   {RESIDENT_EVIDENCE_ABI_TAG}",
             f"#define HELION_RESIDENT_EVIDENCE_BYTES     {RESIDENT_EVIDENCE_BYTES}",
+            f"#define HELION_RESIDENT_EVIDENCE_MAX_OPERANDS {RESIDENT_EVIDENCE_MAX_OPERANDS}",
             f"#define HELION_RESIDENT_EVIDENCE_OPERAND_BYTES {RESIDENT_EVIDENCE_OPERAND_BYTES}",
         ]
         + [
@@ -452,9 +485,10 @@ def render_c_header() -> str:
 /* resident descriptor: field byte offsets (little-endian, 112-byte struct) */
 {offsets}
 
-/* resident residency evidence (F-A2.3 item 2): the DSP fills this fixed-layout
- * record after mapping+resolving each operand; the runner only transcribes it.
- * magic proves DSP authorship; the two operand sub-records carry the resolved
+/* resident residency evidence (F-A2.3 item 2, widened F-A3.4): the DSP fills
+ * this record after mapping+resolving each operand; the runner only transcribes
+ * it. magic proves DSP authorship; the indexed operand array (n_operands entries,
+ * the first n_inputs are inputs, the last is the output) carries the resolved
  * fd/generation/byte_offset/span that make a producer/consumer pair provable. */
 {evidence}
 

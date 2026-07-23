@@ -74,12 +74,14 @@
 #define HELION_RESIDENT_DESC_OFF_SHAPE     48
 #define HELION_RESIDENT_DESC_OFF_STRIDES   80
 
-/* resident residency evidence (F-A2.3 item 2): the DSP fills this fixed-layout
- * record after mapping+resolving each operand; the runner only transcribes it.
- * magic proves DSP authorship; the two operand sub-records carry the resolved
+/* resident residency evidence (F-A2.3 item 2, widened F-A3.4): the DSP fills
+ * this record after mapping+resolving each operand; the runner only transcribes
+ * it. magic proves DSP authorship; the indexed operand array (n_operands entries,
+ * the first n_inputs are inputs, the last is the output) carries the resolved
  * fd/generation/byte_offset/span that make a producer/consumer pair provable. */
 #define HELION_RESIDENT_EVIDENCE_ABI_TAG   1213351254
-#define HELION_RESIDENT_EVIDENCE_BYTES     112
+#define HELION_RESIDENT_EVIDENCE_BYTES     192
+#define HELION_RESIDENT_EVIDENCE_MAX_OPERANDS 4
 #define HELION_RESIDENT_EVIDENCE_OPERAND_BYTES 40
 #define HELION_RESIDENT_EVI_OFF_MAGIC           0
 #define HELION_RESIDENT_EVI_OFF_ABI_VERSION     4
@@ -87,9 +89,8 @@
 #define HELION_RESIDENT_EVI_OFF_MAPPING_STATUS  12
 #define HELION_RESIDENT_EVI_OFF_MODE            16
 #define HELION_RESIDENT_EVI_OFF_N_OPERANDS      24
-#define HELION_RESIDENT_EVI_OFF_RESERVED        28
-#define HELION_RESIDENT_EVI_OFF_IN0             32
-#define HELION_RESIDENT_EVI_OFF_OUT             72
+#define HELION_RESIDENT_EVI_OFF_N_INPUTS        28
+#define HELION_RESIDENT_EVI_OFF_OPERANDS        32
 #define HELION_RESIDENT_EVI_OP_OFF_FD           0
 #define HELION_RESIDENT_EVI_OP_OFF_GENERATION   8
 #define HELION_RESIDENT_EVI_OP_OFF_BYTE_OFFSET  16

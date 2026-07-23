@@ -279,10 +279,18 @@ int helion_hexagon_run_resident(
      * buffer the host provided is large enough -- a short buffer leaves the
      * record absent (zero magic), which the host treats as "no DSP evidence". */
     if (evidence && evidenceLen >= HELION_RESIDENT_EVIDENCE_BYTES) {
+        /* two operands on this path: in0 (the single input) then out (the
+         * output, always the last operand). The indexed arrays are what the
+         * widened F-A3.4 packer consumes. */
+        const long long e_fds[2]  = { e_in0_fd,  e_out_fd  };
+        const long long e_gens[2] = { e_in0_gen, e_out_gen };
+        const long long e_offs[2] = { e_in0_off, e_out_off };
+        const long long e_spans[2] = { e_in0_span, e_out_span };
+        const long long e_addrs[2] = { e_in0_addr, e_out_addr };
         helion_resident_pack_evidence(
             evidence, HELION_RESIDENT_ENTRY_ABI_VERSION, rc, mapping_status,
-            (long long)mode, e_in0_fd, e_in0_gen, e_in0_off, e_in0_span,
-            e_in0_addr, e_out_fd, e_out_gen, e_out_off, e_out_span, e_out_addr);
+            (long long)mode, /*n_inputs=*/1, /*n_operands=*/2,
+            e_fds, e_gens, e_offs, e_spans, e_addrs);
     }
     return rc;
 }
