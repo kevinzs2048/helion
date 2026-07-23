@@ -14,16 +14,23 @@ int f_a1_k2_mul_scalar(const float *x, float *out, int n, float c) {
     return HEX_OK;
 }
 
+/* F-A2.3: the element count is the numel PARSED FROM THE DESCRIPTOR (product of
+ * shape[0..rank-1]), passed in by the skel wrapper -- NOT re-derived as
+ * in0_bytes/sizeof(float). The wrapper has already run helion_resident_validate_
+ * layout, so by the time we are here n is consistent with logical_bytes and the
+ * dtype is in scope; the out_elements >= in_elements check stays as a
+ * belt-and-suspenders guard against a mismatched output view. */
 int helion_resident_kernel_entry(int mode, const unsigned char *in0,
-                                 int in0_bytes, unsigned char *out0,
-                                 int out0_bytes, float eps) {
-    int n = in0_bytes / (int)sizeof(float);
-    if (out0_bytes < in0_bytes) return HEX_ERR_OUT_TOO_SHORT;
+                                 int in0_elements, unsigned char *out0,
+                                 int out0_elements, float eps) {
+    if (out0_elements < in0_elements) return HEX_ERR_OUT_TOO_SHORT;
     if (mode == 1) {
-        return f_a1_k1_add_scalar((const float *)in0, (float *)out0, n, eps);
+        return f_a1_k1_add_scalar((const float *)in0, (float *)out0,
+                                  in0_elements, eps);
     }
     if (mode == 2) {
-        return f_a1_k2_mul_scalar((const float *)in0, (float *)out0, n, eps);
+        return f_a1_k2_mul_scalar((const float *)in0, (float *)out0,
+                                  in0_elements, eps);
     }
     return HEX_ERR_BAD_MODE;
 }

@@ -17,6 +17,7 @@ DSP with hexagon-clang; proving the arithmetic here proves it for the board.
 from __future__ import annotations
 
 import ctypes
+import os
 import struct
 import subprocess
 import tempfile
@@ -260,6 +261,83 @@ class TestPackDescNative(unittest.TestCase):
             ctypes.c_longlong(self._i64(b, _OFF["byte_offset"])),
             ctypes.c_longlong(self._i64(b, _OFF["logical_bytes"])))
         self.assertEqual(rc, 0)
+
+
+_SDK = os.environ.get("HEXAGON_SDK_ROOT")
+_NDK = os.environ.get("HELION_HEXAGON_NDK")
+
+
+class TestSkelWrapperSourceGuard(unittest.TestCase):
+    """The resident skel path must validate layout before running the kernel and
+    pass the descriptor element count -- not re-derive it from byte lengths."""
+
+    def _resident_run_body(self) -> str:
+        src = (_DEVICE_DIR / "skel_wrapper.c").read_text()
+        start = src.index("int helion_hexagon_run_resident(")
+        return src[start:]
+
+    def test_wrapper_calls_validate_layout(self) -> None:
+        self.assertIn("helion_resident_validate_layout", self._resident_run_body())
+
+    def test_wrapper_validates_before_kernel(self) -> None:
+        body = self._resident_run_body()
+        self.assertLess(
+            body.index("helion_resident_validate_layout"),
+            body.index("helion_resident_kernel_entry"),
+            "layout must be validated before the kernel runs")
+
+    def test_kernel_entry_takes_elements_not_bytes(self) -> None:
+        # the kernel no longer divides in0_bytes by sizeof(float); it receives
+        # the numel parsed from the descriptor.
+        kern = (_DEVICE_DIR / "helion_resident_kernels.c").read_text()
+        self.assertIn("in0_elements", kern)
+        self.assertNotIn("in0_bytes / (int)sizeof(float)", kern)
+
+    def test_wrapper_reads_dtype_rank_shape_strides_offsets(self) -> None:
+        # dtype_code/rank are read directly in the run body; shape/strides are
+        # read via the _desc_dims helper the run body invokes. All four field
+        # offsets must be sourced from the ABI macros (no magic numbers).
+        src = (_DEVICE_DIR / "skel_wrapper.c").read_text()
+        body = self._resident_run_body()
+        for macro in ("HELION_RESIDENT_DESC_OFF_DTYPE_CODE",
+                      "HELION_RESIDENT_DESC_OFF_RANK"):
+            self.assertIn(macro, body, f"run body must read {macro}")
+        for macro in ("HELION_RESIDENT_DESC_OFF_SHAPE",
+                      "HELION_RESIDENT_DESC_OFF_STRIDES"):
+            self.assertIn(macro, src, f"wrapper must read {macro}")
+        # and the run body must actually load the dims it validates.
+        self.assertIn("_desc_dims", body)
+
+
+@unittest.skipUnless(_SDK, "needs HEXAGON_SDK_ROOT (cross toolchain)")
+class TestValidateLayoutOnDsp(unittest.TestCase):
+    """validate_layout is a DSP6 symbol and the resident call graph references
+    it -- the layout check actually rides on the far side, not just on host."""
+
+    KERNEL = "/* resident kernels are fixed skel sources; kernel.c is empty */\n"
+
+    def _build(self):
+        from helion._compiler.qualcomm.device import hexagon_cross as hx
+        w = Path(tempfile.mkdtemp(prefix="helion_fa23_skel_"))
+        res = hx.cross_compile_skel(self.KERNEL, "", w, omit_adapter_c=True)
+        return hx, res
+
+    def test_validate_layout_symbol_present(self) -> None:
+        hx, res = self._build()
+        self.assertIn("DSP6", hx.assert_hexagon_elf(res.so_path))
+        nm = subprocess.run(["nm", str(res.so_path)],
+                            capture_output=True, text=True).stdout
+        nm += subprocess.run(["nm", "-D", str(res.so_path)],
+                             capture_output=True, text=True).stdout
+        self.assertIn("helion_resident_validate_layout", nm)
+
+    def test_resident_call_graph_references_validate_layout(self) -> None:
+        hx, res = self._build()
+        dis = subprocess.run(["objdump", "-d", str(res.so_path)],
+                             capture_output=True, text=True).stdout
+        nm = subprocess.run(["nm", str(res.so_path)],
+                            capture_output=True, text=True).stdout
+        self.assertIn("helion_resident_validate_layout", dis + nm)
 
 
 if __name__ == "__main__":

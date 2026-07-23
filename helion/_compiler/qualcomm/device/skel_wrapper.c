@@ -33,11 +33,12 @@ int helion_kernel_entry(int mode, int M, int N, int K, float eps,
                         const unsigned char *in2, int in2Len,
                         unsigned char *out0, int out0Len);
 
-/* Provided by the resident kernels support source (F-A2.2). Selects K1/K2 by
- * mode over already-resolved DSP pointers. */
+/* Provided by the resident kernels support source (F-A2.2/F-A2.3). Selects
+ * K1/K2 by mode over already-resolved DSP pointers; the element counts are the
+ * numel parsed from the descriptor, not re-derived from byte lengths. */
 int helion_resident_kernel_entry(int mode, const unsigned char *in0,
-                                 int in0_bytes, unsigned char *out0,
-                                 int out0_bytes, float eps);
+                                 int in0_elements, unsigned char *out0,
+                                 int out0_elements, float eps);
 
 int helion_hexagon_open(const char *uri, remote_handle64 *h) {
     (void)uri;
@@ -82,15 +83,34 @@ int helion_hexagon_run(remote_handle64 _h, int abi_version, int mode, int M,
 }
 
 /* Read a little-endian int64 out of a packed operand descriptor. The layout is
- * fixed by abi.py (RESIDENT_OPERAND_DESC_BYTES): fd@0, mapping_generation@8,
- * storage_bytes@16, byte_offset@24, logical_bytes@32, dtype_code@40, rank@44,
- * shape[4]@48, strides[4]@80. */
+ * fixed by abi.py (RESIDENT_OPERAND_DESC_BYTES) and the field offsets are the
+ * HELION_RESIDENT_DESC_OFF_* macros from the generated header -- no magic
+ * numbers here. */
 static long long _desc_i64(const unsigned char *d, int off) {
     long long v = 0;
     for (int i = 0; i < 8; ++i) {
         v |= (long long)d[off + i] << (8 * i);
     }
     return v;
+}
+
+/* Read a little-endian int32 (dtype_code / rank live in 4-byte slots). */
+static int _desc_i32(const unsigned char *d, int off) {
+    unsigned int v = 0;
+    for (int i = 0; i < 4; ++i) {
+        v |= (unsigned int)d[off + i] << (8 * i);
+    }
+    return (int)v;
+}
+
+/* Load the up-to-MAX_RANK shape/strides arrays out of the descriptor into
+ * caller storage, so validate_layout gets contiguous long long[] to read. */
+static void _desc_dims(const unsigned char *d, long long *shape,
+                       long long *strides) {
+    for (int i = 0; i < HELION_RESIDENT_MAX_RANK; ++i) {
+        shape[i] = _desc_i64(d, HELION_RESIDENT_DESC_OFF_SHAPE + i * 8);
+        strides[i] = _desc_i64(d, HELION_RESIDENT_DESC_OFF_STRIDES + i * 8);
+    }
 }
 
 /* F-A2.2 resident FD+offset entrypoint. Each operand arrives as an rpcmem fd +
@@ -126,26 +146,68 @@ int helion_hexagon_run_resident(
         return HEX_ERR_RES_MAP_FAILED;
     }
 
+    /* F-A2.3: validate the DECLARED LAYOUT of each operand before forming any
+     * address -- dtype in scope, rank in range, contiguous strides, numel *
+     * itemsize == logical_bytes, offset/bytes aligned. The real dtype_code/rank/
+     * shape/strides travelled from the host in the descriptor; here they are
+     * CHECKED on the far side, not trusted. A violation is an abi-band rc: the
+     * kernel never runs, the mappings are released, the session survives. */
+    long long sh0[HELION_RESIDENT_MAX_RANK], st0[HELION_RESIDENT_MAX_RANK];
+    long long shO[HELION_RESIDENT_MAX_RANK], stO[HELION_RESIDENT_MAX_RANK];
+    _desc_dims(desc0, sh0, st0);
+    _desc_dims(descOut, shO, stO);
+    int rc = helion_resident_validate_layout(
+        _desc_i32(desc0, HELION_RESIDENT_DESC_OFF_DTYPE_CODE),
+        _desc_i32(desc0, HELION_RESIDENT_DESC_OFF_RANK), sh0, st0,
+        _desc_i64(desc0, HELION_RESIDENT_DESC_OFF_BYTE_OFFSET),
+        _desc_i64(desc0, HELION_RESIDENT_DESC_OFF_LOGICAL_BYTES));
+    if (rc == HEX_OK) {
+        rc = helion_resident_validate_layout(
+            _desc_i32(descOut, HELION_RESIDENT_DESC_OFF_DTYPE_CODE),
+            _desc_i32(descOut, HELION_RESIDENT_DESC_OFF_RANK), shO, stO,
+            _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_BYTE_OFFSET),
+            _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_LOGICAL_BYTES));
+    }
+
     /* Resolve strictly as mapped_base + byte_offset, re-checking the same
      * generation / storage / range the host and runner already checked. The
      * descriptor is self-consistent (the ARM runner is the registry authority
      * and stamps matching gen/storage), so reg_gen/reg_size are read from the
      * same descriptor -- the arithmetic still runs on the REAL mapped base. */
     long long ptr0 = 0, ptrOut = 0;
-    int rc = helion_resident_resolve(
-        (long long)addr0, _desc_i64(desc0, 16), _desc_i64(desc0, 8),
-        _desc_i64(desc0, 24), _desc_i64(desc0, 32), _desc_i64(desc0, 8),
-        _desc_i64(desc0, 16), &ptr0);
     if (rc == HEX_OK) {
         rc = helion_resident_resolve(
-            (long long)addrOut, _desc_i64(descOut, 16), _desc_i64(descOut, 8),
-            _desc_i64(descOut, 24), _desc_i64(descOut, 32),
-            _desc_i64(descOut, 8), _desc_i64(descOut, 16), &ptrOut);
+            (long long)addr0,
+            _desc_i64(desc0, HELION_RESIDENT_DESC_OFF_STORAGE_BYTES),
+            _desc_i64(desc0, HELION_RESIDENT_DESC_OFF_GENERATION),
+            _desc_i64(desc0, HELION_RESIDENT_DESC_OFF_BYTE_OFFSET),
+            _desc_i64(desc0, HELION_RESIDENT_DESC_OFF_LOGICAL_BYTES),
+            _desc_i64(desc0, HELION_RESIDENT_DESC_OFF_GENERATION),
+            _desc_i64(desc0, HELION_RESIDENT_DESC_OFF_STORAGE_BYTES), &ptr0);
     }
     if (rc == HEX_OK) {
+        rc = helion_resident_resolve(
+            (long long)addrOut,
+            _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_STORAGE_BYTES),
+            _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_GENERATION),
+            _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_BYTE_OFFSET),
+            _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_LOGICAL_BYTES),
+            _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_GENERATION),
+            _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_STORAGE_BYTES), &ptrOut);
+    }
+    if (rc == HEX_OK) {
+        /* element count is numel from the (validated) descriptor: product of
+         * shape[0..rank-1]. logical_bytes / itemsize would also work, but numel
+         * is exactly what the kernel loops over and what validate just proved
+         * consistent, so pass it directly. */
+        int rank0 = _desc_i32(desc0, HELION_RESIDENT_DESC_OFF_RANK);
+        int rankO = _desc_i32(descOut, HELION_RESIDENT_DESC_OFF_RANK);
+        long long n0 = 1, nO = 1;
+        for (int i = 0; i < rank0; ++i) n0 *= sh0[i];
+        for (int i = 0; i < rankO; ++i) nO *= shO[i];
         rc = helion_resident_kernel_entry(
-            mode, (const unsigned char *)ptr0, (int)_desc_i64(desc0, 32),
-            (unsigned char *)ptrOut, (int)_desc_i64(descOut, 32), eps);
+            mode, (const unsigned char *)ptr0, (int)n0,
+            (unsigned char *)ptrOut, (int)nO, eps);
     }
 
     HAP_mmap_put(fd0);
