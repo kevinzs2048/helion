@@ -111,6 +111,37 @@ RESIDENT_DTYPE_ITEMSIZE = {
     RESIDENT_DTYPE_CODES["uint8"]: 1,
 }
 
+# --- resident kernel-id -> mode binding (F-A2.6) ----------------------------
+# The resident DSP dispatcher (helion_resident_kernel_entry) selects a kernel by
+# an integer ``mode``, NOT by the kernel-id string -- the string never crosses to
+# the DSP. The host dispatcher must therefore translate each resident kernel-id
+# to its mode and send it EXPLICITLY; there is no default. Mode 0 is reserved as
+# "unset" and is never a valid selector, so a request that would carry it is
+# rejected before the RPC rather than dispatched as a silent kernel.
+#
+# This table is the single source of truth both sides read: the C dispatcher's
+# ``mode == N`` branches are rendered from it into the header (as
+# ``HELION_RESIDENT_MODE_<KERNEL>`` defines the .c uses instead of literals), and
+# a Python<->C consistency test pins the two equal. Adding a resident kernel is a
+# one-line edit here that both the host binding and the DSP branch inherit.
+RESIDENT_MODE_UNSET = 0  # reserved "unset"; never a valid selector
+RESIDENT_KERNEL_MODES = {
+    "f_a1_k1_add_scalar": 1,  # K1: out = x + c
+    "f_a1_k2_mul_scalar": 2,  # K2: out = x * c
+}
+# the set of selectors the DSP dispatcher actually honors (0 is not among them).
+RESIDENT_VALID_MODES = frozenset(RESIDENT_KERNEL_MODES.values())
+
+
+def resident_mode_for(kernel_id: str) -> int:
+    """The DSP mode selector bound to a resident kernel-id.
+
+    Raises ``KeyError`` for an unbound id: there is no default and no mode-0
+    path, so a caller can never silently dispatch an unknown kernel as "mode 0".
+    """
+    return RESIDENT_KERNEL_MODES[kernel_id]
+
+
 # resident abi-error codes (1000..1999 band, so rc_band -> "abi_error" and the
 # host raises DeviceTensorABIError; the kernel never ran, the session survives).
 HEX_ERR_RES_UNKNOWN_FD = 1101  # operand fd not registered in this domain
@@ -314,6 +345,16 @@ def render_c_header() -> str:
             ("HEX_ERR_RES_MISALIGNED", HEX_ERR_RES_MISALIGNED),
         )
     )
+    # resident kernel-id -> mode selector: the C dispatcher switches on these
+    # defines instead of bare literals, so its branches cannot drift from the
+    # host binding. Rendered from RESIDENT_KERNEL_MODES (source of truth).
+    modes = "\n".join(
+        [f"#define HELION_RESIDENT_MODE_UNSET {RESIDENT_MODE_UNSET}"]
+        + [
+            f"#define HELION_RESIDENT_MODE_{kid.upper():<20} {mode}"
+            for kid, mode in RESIDENT_KERNEL_MODES.items()
+        ]
+    )
     # dtype_code defines: the runner maps a wire dtype string to one of these,
     # the DSP validator switches on it. Rendered from RESIDENT_DTYPE_CODES so the
     # C names cannot drift from the Python source of truth.
@@ -383,6 +424,12 @@ def render_c_header() -> str:
 #define HELION_RESIDENT_OPERAND_DESC_BYTES {RESIDENT_OPERAND_DESC_BYTES}
 #define HELION_RESIDENT_MAX_RANK {RESIDENT_MAX_RANK}
 {res_errs}
+
+/* resident kernel-id -> DSP mode selector (F-A2.6). The resident dispatcher
+ * selects a kernel by mode, not by the kernel-id string; mode 0 is "unset" and
+ * is never a valid selector. These defines are the single source both the host
+ * binding and the DSP dispatcher read. */
+{modes}
 
 /* resident descriptor: dtype codes (runner writes, DSP validates) */
 {dtype_codes}

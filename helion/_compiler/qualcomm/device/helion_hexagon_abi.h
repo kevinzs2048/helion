@@ -34,6 +34,14 @@
 #define HEX_ERR_RES_BAD_SHAPE      1109    /* resident operand shape disagrees with byte length */
 #define HEX_ERR_RES_MISALIGNED     1110    /* resident byte fields not aligned to element size */
 
+/* resident kernel-id -> DSP mode selector (F-A2.6). The resident dispatcher
+ * selects a kernel by mode, not by the kernel-id string; mode 0 is "unset" and
+ * is never a valid selector. These defines are the single source both the host
+ * binding and the DSP dispatcher read. */
+#define HELION_RESIDENT_MODE_UNSET 0
+#define HELION_RESIDENT_MODE_F_A1_K1_ADD_SCALAR   1
+#define HELION_RESIDENT_MODE_F_A1_K2_MUL_SCALAR   2
+
 /* resident descriptor: dtype codes (runner writes, DSP validates) */
 #define HELION_RESIDENT_DTYPE_FP32   0
 #define HELION_RESIDENT_DTYPE_FP16   1

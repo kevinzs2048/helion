@@ -49,8 +49,10 @@ from helion._compiler.qualcomm.hexagon_device import SessionInvalidatedError
 def _ok_board_reply() -> dict:
     """A well-formed board success reply: the DSP-sourced marker AND the
     DSP-authored evidence record the host now re-checks. The magic proves DSP
-    authorship, mapping_status=HEX_OK means both fds mapped, and the operands
-    carry the (fd, generation, byte_offset, span) identity the host pairs on."""
+    authorship, mapping_status=HEX_OK means both fds mapped, mode=1 echoes the
+    K1 selector the invoke requested (the host re-checks the DSP-stamped mode
+    against its binding), and the operands carry the (fd, generation,
+    byte_offset, span) identity the host pairs on."""
     def _op() -> dict:
         return {"fd": 500, "generation": 1, "byte_offset": 0, "span": 16,
                 "dsp_addr": 0x40000000}
@@ -62,7 +64,7 @@ def _ok_board_reply() -> dict:
             "abi_version": abi.RESIDENT_ENTRY_ABI_VERSION,
             "rc": abi.HEX_OK,
             "mapping_status": abi.HEX_OK,
-            "mode": 0,
+            "mode": 1,
             "n_operands": 2,
             "in0": _op(),
             "out": _op(),
@@ -144,7 +146,7 @@ class TestInvokeResidentRcBands(unittest.TestCase):
 
     def _invoke(self, session, ctx, storage):
         d = _desc(storage, ctx)
-        return ctx.invoke_resident("f_a1_k1_add_scalar", [d], d)
+        return ctx.invoke_resident("f_a1_k1_add_scalar", [d], d, mode=1)
 
     def test_rc_zero_is_the_only_success(self):
         ctx, session, storage = _ctx_with_one_storage()

@@ -152,7 +152,7 @@ class TestZeroCopyResidency(unittest.TestCase):
         x = alloc.empty((4,), "fp32")
         y = alloc.empty((4,), "fp32")
         session.ops.clear()
-        ctx.invoke_resident("K1", [x.desc()], y.desc())
+        ctx.invoke_resident("K1", [x.desc()], y.desc(), mode=1)
         self.assertEqual(session.ops, ["invoke_resident"])
         # what crossed the wire is fds + offsets, not bytes: no base64 payload
         # of any kind rode along with the kernel dispatch
@@ -196,7 +196,7 @@ class TestGenerationFailsLoud(unittest.TestCase):
         stale = alloc.empty((4,), "fp32")
         ctx.context_reset()
         with self.assertRaises(StaleDeviceTensorError):
-            ctx.invoke_resident("K1", [stale.desc()], stale.desc())
+            ctx.invoke_resident("K1", [stale.desc()], stale.desc(), mode=1)
 
     def test_reset_advances_generation(self):
         ctx, _ = _ctx()

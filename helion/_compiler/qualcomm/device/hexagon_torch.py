@@ -36,6 +36,7 @@ from dataclasses import field
 
 import torch
 
+from . import abi
 from .hexagon_device_tensor import HexagonAllocator
 from .hexagon_device_tensor import HexagonDeviceContext
 from .hexagon_device_tensor import HexagonTensor
@@ -270,9 +271,15 @@ def _binary_scalar_kernel(func, args, kwargs, *, kernel_id: str, tally):
     module = x._module
     src = x._resident
     out = module.allocator.empty(src.shape, src.dtype)
+    # The resident DSP dispatcher selects the kernel by an integer mode, not by
+    # the kernel-id string (which never crosses to the DSP). Bind the mode from
+    # the shared ABI table and pass it EXPLICITLY -- never rely on a default,
+    # which would arrive as the reserved "unset" 0 and be rejected on the board.
+    mode = abi.resident_mode_for(kernel_id)
     # two ordered invokes, one resident buffer each side, NOTHING on the wire:
     # the kernel reads src by fd+offset and writes out by fd+offset.
-    module.context.invoke_resident(kernel_id, [src.desc()], out.desc(), eps=scalar)
+    module.context.invoke_resident(
+        kernel_id, [src.desc()], out.desc(), mode=mode, eps=scalar)
     tally(module.ledger)
     return _wrap(out, module)
 

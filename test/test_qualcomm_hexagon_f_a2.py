@@ -100,17 +100,32 @@ class _ResidentRunnerModel:
     def _alloc_size(self, logical: int) -> int:
         return (logical if logical > 0 else 1) + _CANARY_BYTES
 
-    def _apply_kernel(self, kid: str, scalar: float, src: dict, dst: dict) -> None:
+    def _apply_kernel(self, kid: str, mode: int, scalar: float,
+                      src: dict, dst: dict) -> None:
+        # Faithful to the DSP dispatcher (helion_resident_kernel_entry): the
+        # kernel is selected by MODE, not by the kernel-id string. The model
+        # additionally pins the (kernel-id, mode) pairing to the shared ABI
+        # binding, so a swapped or mismatched pair -- or the reserved unset 0 --
+        # is rejected here exactly as an unknown selector is on the board, rather
+        # than silently computed by kernel-id alone (which is what masked the
+        # missing-mode defect board-free).
+        expected = abi.RESIDENT_KERNEL_MODES.get(kid)
+        if expected is None:
+            raise AssertionError(f"runner model got unknown kernel {kid!r}")
+        if mode != expected:
+            # mode 0 (unset), 1/2 swapped, or any mismatch: the DSP would return
+            # HEX_ERR_BAD_MODE. The model surfaces the same abi-band reject.
+            raise AssertionError("bad-mode")
         sbuf = self._by_fd_buf(src["fd"])
         dbuf = self._by_fd_buf(dst["fd"])
         n = src["logical_bytes"] // 4
         vals = struct.unpack_from(f"<{n}f", sbuf, src["byte_offset"])
-        if kid == ht.K1_KERNEL_ID:
+        if mode == abi.RESIDENT_KERNEL_MODES[ht.K1_KERNEL_ID]:
             out = [v + scalar for v in vals]
-        elif kid == ht.K2_KERNEL_ID:
+        elif mode == abi.RESIDENT_KERNEL_MODES[ht.K2_KERNEL_ID]:
             out = [v * scalar for v in vals]
         else:
-            raise AssertionError(f"runner model got unknown kernel {kid!r}")
+            raise AssertionError("bad-mode")
         struct.pack_into(f"<{n}f", dbuf, dst["byte_offset"], *out)
 
     def _by_fd_buf(self, fd: int) -> bytearray:
@@ -177,7 +192,18 @@ class _ResidentRunnerModel:
             dst = payload["output"]
             rb_src = self._resolve(src)
             rb_dst = self._resolve(dst)
-            self._apply_kernel(payload["kernel_id"], payload["eps"], src, dst)
+            # The DSP dispatches by mode. An unset/swapped/mismatched mode is a
+            # HEX_ERR_BAD_MODE abi-band reply -- the same rc the board returns --
+            # NOT a masked success. The model computes nothing in that case.
+            mode = payload.get("mode", 0)
+            try:
+                self._apply_kernel(payload["kernel_id"], mode, payload["eps"],
+                                   src, dst)
+            except AssertionError as e:
+                if str(e) == "bad-mode":
+                    return {"rpc_rc": abi.HEX_ERR_BAD_MODE,
+                            "abi_path": "fd_offset_dsp_map"}
+                raise
             # F-A2.3: the DSP authors a residency evidence record AFTER it maps
             # every fd and resolves every operand; the runner only transcribes it.
             # This model stamps the same fixed record: the magic proves DSP
@@ -199,7 +225,9 @@ class _ResidentRunnerModel:
                 "abi_version": abi.RESIDENT_ENTRY_ABI_VERSION,
                 "rc": abi.HEX_OK,
                 "mapping_status": abi.HEX_OK,
-                "mode": payload.get("mode", 0),
+                # the DSP stamps the mode it actually dispatched on; the kernel
+                # ran only because it equals the kernel-id's bound selector.
+                "mode": mode,
                 "n_operands": 2,
                 "in0": _operand(src, rb_src),
                 "out": _operand(dst, rb_dst),

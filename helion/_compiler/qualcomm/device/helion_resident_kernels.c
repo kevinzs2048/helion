@@ -24,11 +24,15 @@ int helion_resident_kernel_entry(int mode, const unsigned char *in0,
                                  int in0_elements, unsigned char *out0,
                                  int out0_elements, float eps) {
     if (out0_elements < in0_elements) return HEX_ERR_OUT_TOO_SHORT;
-    if (mode == 1) {
+    /* mode selectors come from the shared ABI header (rendered from abi.py's
+     * RESIDENT_KERNEL_MODES) so this switch cannot drift from the host binding.
+     * HELION_RESIDENT_MODE_UNSET (0) is not a branch here: an unset mode falls
+     * through to HEX_ERR_BAD_MODE exactly like any unknown selector. */
+    if (mode == HELION_RESIDENT_MODE_F_A1_K1_ADD_SCALAR) {
         return f_a1_k1_add_scalar((const float *)in0, (float *)out0,
                                   in0_elements, eps);
     }
-    if (mode == 2) {
+    if (mode == HELION_RESIDENT_MODE_F_A1_K2_MUL_SCALAR) {
         return f_a1_k2_mul_scalar((const float *)in0, (float *)out0,
                                   in0_elements, eps);
     }

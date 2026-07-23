@@ -507,6 +507,31 @@ class HexagonDeviceContext:
         reference.
         """
         self._assert_resident_tensor_support()
+        # The DSP dispatcher selects the kernel by ``mode``; the kernel-id string
+        # never crosses the wire. A resident invoke MUST therefore carry a valid
+        # mode selector, chosen explicitly by the caller. The reserved "unset" 0
+        # (the old default) and any value the DSP dispatcher does not honor are
+        # rejected HERE, before the RPC -- there is no silent inference to a
+        # success value and no CPU fallback. On the board an unset/unknown mode
+        # returns HEX_ERR_BAD_MODE; catching it host-side turns that late board
+        # reject into an immediate, local, fail-loud contract error.
+        if mode not in abi.RESIDENT_VALID_MODES:
+            raise DeviceTensorABIError(
+                f"invoke_resident[{kernel_id}] mode={mode!r} is not a valid "
+                f"resident selector (valid: {sorted(abi.RESIDENT_VALID_MODES)}; "
+                "0 is the reserved unset value); the dispatcher must pass an "
+                "explicit mode -- refused before the wire, no kernel ran")
+        # If the kernel-id is one the ABI binds, the mode MUST be its bound
+        # selector: a valid-but-wrong mode (e.g. K1's id with K2's selector) would
+        # run the wrong kernel on the DSP and is refused here. An id the ABI does
+        # not bind (a future/opaque kernel) is not second-guessed -- only the
+        # valid-selector gate above applies to it.
+        bound = abi.RESIDENT_KERNEL_MODES.get(kernel_id)
+        if bound is not None and mode != bound:
+            raise DeviceTensorABIError(
+                f"invoke_resident[{kernel_id}] mode={mode!r} disagrees with the "
+                f"ABI binding for that kernel-id (expected {bound}); the pairing "
+                "is inconsistent -- refused before the wire, no kernel ran")
         for d in (*inputs, output):
             self.check_desc_live(d, f"invoke_resident[{kernel_id}]")
         resp = self._request({
@@ -553,7 +578,7 @@ class HexagonDeviceContext:
                 # the resident ABI version, and report both fds mapped. This is
                 # what makes "the DSP resolved these operands" a fact the DSP
                 # authored, not one the runner asserted.
-                self._verify_board_evidence(kernel_id, resp)
+                self._verify_board_evidence(kernel_id, resp, mode)
                 return resp
             # Off-board numeric model: it addresses resident bytes by
             # fd+byte_offset for correctness coverage, but there is no DSP, so it
@@ -584,7 +609,8 @@ class HexagonDeviceContext:
             "is corrupt")
 
     def _verify_board_evidence(self, kernel_id: str,
-                               resp: dict[str, object]) -> dict[str, object]:
+                               resp: dict[str, object],
+                               expected_mode: int) -> dict[str, object]:
         """Re-check the DSP-authored residency evidence carried in a board reply.
 
         The runner transcribes a fixed record the DSP packed AFTER it mapped
@@ -597,7 +623,10 @@ class HexagonDeviceContext:
         * its ``magic`` equals :data:`abi.RESIDENT_EVIDENCE_ABI_TAG` -- a reply
           that never rode the DSP packer carries a zero tag;
         * its ``abi_version`` echoes the resident entry ABI the host speaks;
-        * ``mapping_status`` is ``HEX_OK`` -- both fds mapped on the DSP.
+        * ``mapping_status`` is ``HEX_OK`` -- both fds mapped on the DSP;
+        * ``mode`` equals the selector the host bound this kernel-id to -- the
+          DSP stamps the mode it actually dispatched on, so this proves the far
+          side ran the kernel the host asked for, not a different one (or mode 0).
 
         Returns the parsed evidence dict (its operands are what
         :meth:`resident_operand_identity` pairs K1.out against K2.in on).
@@ -623,6 +652,15 @@ class HexagonDeviceContext:
                 f"invoke_resident[{kernel_id}] evidence mapping_status "
                 f"{evi.get('mapping_status')!r} != HEX_OK; the DSP did not map "
                 "every fd")
+        # The DSP stamps the mode it dispatched on into the evidence. It must
+        # equal the selector the host bound this kernel-id to: a mismatch means
+        # the far side ran a different kernel than the host asked for (or a
+        # stale/forged record), so it is not the residency result we requested.
+        if evi.get("mode") != expected_mode:
+            raise self._session._invalidate(
+                f"invoke_resident[{kernel_id}] evidence mode {evi.get('mode')!r} "
+                f"!= expected {expected_mode} bound to this kernel-id; the DSP "
+                "dispatched a different kernel than the host requested")
         return evi
 
     @staticmethod

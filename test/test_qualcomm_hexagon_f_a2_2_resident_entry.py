@@ -103,7 +103,7 @@ class TestHostResidentAbiV2(unittest.TestCase):
             logical_bytes=16, dtype="fp32", rank=1, shape=(4,), strides=(1,),
             mapping_generation=ctx.mapping_generation)
         with self.assertRaises(SessionInvalidatedError):
-            ctx.invoke_resident("f_a1_k1_add_scalar", [d], d)
+            ctx.invoke_resident("f_a1_k1_add_scalar", [d], d, mode=1)
         self.assertIsNotNone(session.invalidated)
 
 
