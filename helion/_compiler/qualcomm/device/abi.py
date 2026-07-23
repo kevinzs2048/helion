@@ -66,12 +66,58 @@ HEX_ERR_BAD_MODE = 1003  # unknown mode selector
 HEX_ERR_IN_TOO_SHORT = 1004  # an input shorter than the declared shape needs
 HEX_ERR_NULL_USED_BUF = 1005  # a buffer with logical len > 0 arrived NULL
 
+# --- resident FD+offset entrypoint (F-A2.2) ---------------------------------
+# A SECOND entrypoint (helion_hexagon_run_resident) carries operands as rpcmem
+# FDs + a packed descriptor, mapped on the DSP via HAP_mmap and addressed
+# strictly as dsp_base + byte_offset. Versioned independently of the wire ABI:
+# a runner/skel that speaks the pointer ABI but not this one is a distinct skew.
+RESIDENT_ENTRY_ABI_VERSION = 2
+
+# Packed operand descriptor, little-endian, C-struct compatible. The ARM runner
+# writes it; the DSP resolver reads it. Fixed layout so neither side guesses.
+#   int64  fd
+#   int64  mapping_generation
+#   int64  storage_bytes
+#   int64  byte_offset
+#   int64  logical_bytes
+#   int32  dtype_code
+#   int32  rank
+#   int64  shape[4]
+#   int64  strides[4]
+RESIDENT_OPERAND_DESC_BYTES = 5 * 8 + 2 * 4 + 8 * 8  # 112
+RESIDENT_MAX_RANK = 4
+
+# dtype -> stable wire code (never reorder; the DSP switch depends on it).
+RESIDENT_DTYPE_CODES = {
+    "fp32": 0,
+    "fp16": 1,
+    "int32": 2,
+    "int8": 3,
+    "uint8": 4,
+    "int4": 5,
+}
+
+# resident abi-error codes (1000..1999 band, so rc_band -> "abi_error" and the
+# host raises DeviceTensorABIError; the kernel never ran, the session survives).
+HEX_ERR_RES_UNKNOWN_FD = 1101  # operand fd not registered in this domain
+HEX_ERR_RES_STALE_GEN = 1102  # descriptor generation != registry generation
+HEX_ERR_RES_OOB = 1103  # [byte_offset, +logical_bytes) exceeds storage_bytes
+HEX_ERR_RES_STORAGE_SKEW = 1104  # descriptor storage_bytes != registered size
+HEX_ERR_RES_MAP_FAILED = 1105  # HAP_mmap_get failed for the fd
+HEX_ERR_RES_BAD_STRIDES = 1106  # non-contiguous / negative strides (unsupported)
+
 ERROR_NAMES = {
     HEX_ERR_ABI_VERSION: "ABI version mismatch (host vs skel)",
     HEX_ERR_OUT_TOO_SHORT: "output buffer shorter than the kernel writes",
     HEX_ERR_BAD_MODE: "unknown mode selector",
     HEX_ERR_IN_TOO_SHORT: "input buffer shorter than the declared shape",
     HEX_ERR_NULL_USED_BUF: "buffer with logical length > 0 arrived NULL",
+    HEX_ERR_RES_UNKNOWN_FD: "resident operand fd not registered",
+    HEX_ERR_RES_STALE_GEN: "resident descriptor generation is stale",
+    HEX_ERR_RES_OOB: "resident operand range exceeds storage",
+    HEX_ERR_RES_STORAGE_SKEW: "resident storage size disagrees with registry",
+    HEX_ERR_RES_MAP_FAILED: "resident fd could not be mapped on the DSP",
+    HEX_ERR_RES_BAD_STRIDES: "resident operand strides are not contiguous",
 }
 
 # --- dtype rules -------------------------------------------------------------
@@ -145,6 +191,17 @@ def render_c_header() -> str:
             ("HEX_ERR_NULL_USED_BUF", HEX_ERR_NULL_USED_BUF),
         )
     )
+    res_errs = "\n".join(
+        f"#define {name:<24} {value:<7} /* {ERROR_NAMES[value]} */"
+        for name, value in (
+            ("HEX_ERR_RES_UNKNOWN_FD", HEX_ERR_RES_UNKNOWN_FD),
+            ("HEX_ERR_RES_STALE_GEN", HEX_ERR_RES_STALE_GEN),
+            ("HEX_ERR_RES_OOB", HEX_ERR_RES_OOB),
+            ("HEX_ERR_RES_STORAGE_SKEW", HEX_ERR_RES_STORAGE_SKEW),
+            ("HEX_ERR_RES_MAP_FAILED", HEX_ERR_RES_MAP_FAILED),
+            ("HEX_ERR_RES_BAD_STRIDES", HEX_ERR_RES_BAD_STRIDES),
+        )
+    )
     return f"""/* GENERATED from helion/_compiler/qualcomm/device/abi.py -- DO NOT EDIT.
  * Regenerate: python -c "from helion._compiler.qualcomm.device import abi; \\
  *   print(abi.render_c_header(), end='')" > helion_hexagon_abi.h
@@ -160,6 +217,12 @@ def render_c_header() -> str:
 
 #define HEX_OK                   {HEX_OK}
 {errs}
+
+/* resident FD+offset entrypoint (F-A2.2) */
+#define HELION_RESIDENT_ENTRY_ABI_VERSION {RESIDENT_ENTRY_ABI_VERSION}
+#define HELION_RESIDENT_OPERAND_DESC_BYTES {RESIDENT_OPERAND_DESC_BYTES}
+#define HELION_RESIDENT_MAX_RANK {RESIDENT_MAX_RANK}
+{res_errs}
 
 #endif /* HELION_HEXAGON_ABI_H */
 """
