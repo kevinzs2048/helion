@@ -137,6 +137,16 @@ RESIDENT_KERNEL_MODES = {
     # F-A3 real GPT-2 layer-0 mlp.c_fc residency chain (resident ABI v3):
     "f_a3_q8_projection_m1": 513,  # K1: resident Q8 fused projection -> pre-bias
     "f_a3_bias_add_f32": 514,  # K2: resident fp32 per-column bias-add -> final
+    # F-A4 full GPT-2 layer-0 MLP thin-slice (F-B5.2 single-value contract
+    # d80b137d). The chain is 513 -> 514 -> 515 -> 516 -> 517 -> 514 -> 519.
+    # c_fc bias (514) is SHAPE-GENERIC and is REUSED for the c_proj bias-add at
+    # N=768; c_proj projection (517) is K=3072/N=768 and gets its OWN identity
+    # (it reuses the Q8 packed-blob framework but NOT the 513 c_fc identity).
+    # Mode 518 is DELETED by F-B5.2 and must never be bound.
+    "f_a4_gelu_new_f32": 515,  # GELU-new (tanh approx) fp32 elementwise
+    "f_a4_requant_u8": 516,  # fp32[1,N] -> u8 + (azp i32, ascale f32) asymmetric
+    "f_a4_cproj_q8_projection_m1": 517,  # c_proj resident Q8 projection (K3072/N768)
+    "f_a4_residual_add_f32": 519,  # residual add: fp32 tensor-tensor (x + proj)
 }
 # the set of selectors the DSP dispatcher actually honors (0 is not among them).
 RESIDENT_VALID_MODES = frozenset(RESIDENT_KERNEL_MODES.values())
