@@ -56,6 +56,11 @@ _K4_KERNEL_ID = "f_a4_requant_u8"
 _K5_KERNEL_ID = "f_a4_cproj_q8_projection_m1"
 _K7_KERNEL_ID = "f_a4_residual_add_f32"
 
+# The frozen F-B5.2 residual_out golden (manifest.json @ qualcomm_f_a4_fixtures);
+# both two-arm arms must reproduce it bit-exactly.
+_GOLDEN_RESIDUAL_OUT_SHA = (
+    "fed2f5f4e98ed215f7edf221048434612e0e2c514212cf421f18d2d670575ecc")
+
 
 def _sha(arr: np.ndarray) -> str:
     return hashlib.sha256(np.ascontiguousarray(arr).tobytes(order="C")).hexdigest()
@@ -268,3 +273,359 @@ def run_mlp_residency_chain(session, fixture: dict,
     }
 
 
+# --- F-A4.4: the REAL two-arm perf schedule over ONE sealed 10-role pool -------
+#
+# F-A4.3 ran the seven-kernel chain once. The frozen F-B5.3 perf harness
+# (``phase_f_b53_board_driver`` @ c29ffc9b on branch phase-f-verify) runs TWO
+# arms per measurement over a fixed, sealed pool that reserves ALL TEN
+# ``REQUIRED_POOL_ROLES`` -- and forbids cross-role reuse, so the two mode-514
+# bias-adds land in cfc_post_bias vs cproj_post_bias and the two projections in
+# cfc_pre_bias vs cproj_pre_bias. The per-invoke output-role seam
+# (``module.set_next_output_role``) places each kernel's output in its own frozen
+# slot while every kernel still enters through ``__torch_dispatch__``.
+
+from .hexagon_device_tensor import HexagonAllocator  # noqa: E402
+
+_QP = _M * _QPARAM_NBYTES                    # 8  (c_proj qparam bytes)
+_CFC_ACT_NBYTES = _M * _CFC_K                # 768 (u8 act span in the 776B env)
+
+# The ten frozen roles, each with the exact dtype/shape of its per-chain tensor.
+# host_roundtrip_temp is the baseline-arm bounce scratch; it holds three distinct
+# boundary shapes (fp32[1,3072], uint8[3080], fp32[1,768]) -> three buckets under
+# the SAME role name (the pool key is (role,dtype,shape,strides)). Reused
+# sequentially within an arm, so one slot per shape suffices.
+POOL_ROLES_MLP_TWO_ARM = {
+    ht.POOL_ROLE_CFC_ACTIVATION_ENVELOPE: [
+        {"dtype": "uint8", "shape": (_CFC_ENVELOPE_NBYTES,)}],
+    ht.POOL_ROLE_RESIDUAL_INPUT: [
+        {"dtype": "fp32", "shape": (_M, _CFC_K)}],
+    ht.POOL_ROLE_CFC_PRE_BIAS: [{"dtype": "fp32", "shape": (_M, _CFC_N)}],
+    ht.POOL_ROLE_CFC_POST_BIAS: [{"dtype": "fp32", "shape": (_M, _CFC_N)}],
+    ht.POOL_ROLE_GELU_OUT: [{"dtype": "fp32", "shape": (_M, _CFC_N)}],
+    ht.POOL_ROLE_REQUANT_ENVELOPE: [
+        {"dtype": "uint8", "shape": (_REQUANT_ENVELOPE_NBYTES,)}],
+    ht.POOL_ROLE_CPROJ_PRE_BIAS: [{"dtype": "fp32", "shape": (_M, _CPROJ_N)}],
+    ht.POOL_ROLE_CPROJ_POST_BIAS: [{"dtype": "fp32", "shape": (_M, _CPROJ_N)}],
+    ht.POOL_ROLE_RESIDUAL_OUT: [{"dtype": "fp32", "shape": (_M, _CPROJ_N)}],
+    ht.POOL_ROLE_HOST_ROUNDTRIP: [
+        {"dtype": "fp32", "shape": (_M, _CFC_N)},                 # 12288B bounces
+        {"dtype": "uint8", "shape": (_REQUANT_ENVELOPE_NBYTES,)},  # 3080B bounce
+        {"dtype": "fp32", "shape": (_M, _CPROJ_N)},               # 3072B bounces
+    ],
+}
+
+
+def reserve_mlp_two_arm_pool(pool, count: int = 1) -> None:
+    """Reserve one slot per two-arm role -- pre-warmup, pre-seal.
+
+    The ONLY physical allocation in the two-arm soak; after ``seal`` the whole
+    28-arm window is host free-list only. host_roundtrip_temp reserves its three
+    boundary shapes so the baseline arm never allocates on the hot path.
+    """
+    for role, specs in POOL_ROLES_MLP_TWO_ARM.items():
+        for spec in specs:
+            pool.reserve(role=role, dtype=spec["dtype"], shape=spec["shape"],
+                         count=count)
+
+
+def _mlp_two_arm_schedule(n_arms: int) -> list[str]:
+    """Counterbalanced AB/BA order: alternate the leading arm each pair so the
+    resident and baseline arms are balanced and never systematically first."""
+    arms: list[str] = []
+    for pair in range(n_arms // 2):
+        arms.extend(("A", "B") if pair % 2 == 0 else ("B", "A"))
+    return arms
+
+
+def _run_mlp_resident_arm(module, pool, cfc_env_s, residual_s,
+                          cfc_blob_dt, cfc_bias_dt, cproj_blob_dt, cproj_bias_dt):
+    """Resident arm (A): 7 kernels, 2 H2D (cfc_env + residual_in), 1 D2H
+    (residual_out), ZERO intermediate host bytes -- every inter-kernel boundary
+    moves by fd+offset reference. Returns (residual_out ndarray, ledger dict)."""
+    alloc = module.allocator
+    trace_n0 = len(module.ledger.dispatch_trace)
+    v_cfc_act = cfc_env_s.view((_M, _CFC_K), byte_offset=0)
+    v_cfc_qparam = cfc_env_s.view((_QPARAM_NBYTES,), byte_offset=_CFC_ACT_NBYTES)
+    cfc_act_dt = ht.HexagonDeviceTensor(v_cfc_act, module)
+    cfc_qparam_dt = ht.HexagonDeviceTensor(v_cfc_qparam, module)
+    residual_dt = ht.HexagonDeviceTensor(residual_s, module)
+
+    h2d_nbytes, d2h_nbytes = [], []
+    h2d_nbytes.append(_CFC_ENVELOPE_NBYTES)
+    h2d_nbytes.append(_RESIDUAL_NBYTES)
+
+    # K1 (513): c_fc Q8 projection -> resident cfc_pre_bias fp32[1,3072].
+    module.set_next_output_role(ht.POOL_ROLE_CFC_PRE_BIAS)
+    cfc_pre_dt = torch.ops.helion_hexagon.q8_projection_m1(
+        cfc_act_dt, cfc_blob_dt, cfc_qparam_dt, _M, _CFC_N, _CFC_K)
+    # The two envelope views are consumed by K1 only; drop them so the pooled
+    # envelope storage returns to baseline when the soak loop recycles it.
+    v_cfc_act.release()
+    v_cfc_qparam.release()
+    # K2 (514): c_fc bias-add -> resident cfc_post_bias fp32[1,3072].
+    module.set_next_output_role(ht.POOL_ROLE_CFC_POST_BIAS)
+    cfc_final_dt = torch.ops.helion_hexagon.bias_add_f32(cfc_pre_dt, cfc_bias_dt)
+    cfc_pre_dt.resident.release()
+    pool.recycle(cfc_pre_dt.resident.storage)
+    # K3 (515): GELU-new -> resident gelu_out fp32[1,3072].
+    module.set_next_output_role(ht.POOL_ROLE_GELU_OUT)
+    gelu_dt = torch.ops.helion_hexagon.gelu_new_f32(cfc_final_dt, _M, _CFC_N)
+    cfc_final_dt.resident.release()
+    pool.recycle(cfc_final_dt.resident.storage)
+    # K4 (516): requant -> resident requant_envelope u8[3080].
+    module.set_next_output_role(ht.POOL_ROLE_REQUANT_ENVELOPE)
+    cproj_env_dt = torch.ops.helion_hexagon.requant_u8(gelu_dt, _M, _CPROJ_K)
+    gelu_dt.resident.release()
+    pool.recycle(gelu_dt.resident.storage)
+    s_cproj_env = cproj_env_dt.resident
+    v_cproj_act = s_cproj_env.view((_M, _CPROJ_K), byte_offset=0)
+    v_cproj_qparam = s_cproj_env.view((_M * _QPARAM_NBYTES,),
+                                      byte_offset=_M * _CPROJ_K)
+    cproj_act_dt = ht.HexagonDeviceTensor(v_cproj_act, module)
+    cproj_qparam_dt = ht.HexagonDeviceTensor(v_cproj_qparam, module)
+    # K5 (517): c_proj Q8 projection -> resident cproj_pre_bias fp32[1,768].
+    module.set_next_output_role(ht.POOL_ROLE_CPROJ_PRE_BIAS)
+    cproj_pre_dt = torch.ops.helion_hexagon.cproj_q8_projection_m1(
+        cproj_act_dt, cproj_blob_dt, cproj_qparam_dt, _M, _CPROJ_N, _CPROJ_K)
+    v_cproj_act.release()
+    v_cproj_qparam.release()
+    s_cproj_env.release()
+    pool.recycle(s_cproj_env.storage)
+    # K6 (514, REUSE): c_proj bias-add -> resident cproj_post_bias fp32[1,768].
+    module.set_next_output_role(ht.POOL_ROLE_CPROJ_POST_BIAS)
+    cproj_final_dt = torch.ops.helion_hexagon.bias_add_f32(
+        cproj_pre_dt, cproj_bias_dt)
+    cproj_pre_dt.resident.release()
+    pool.recycle(cproj_pre_dt.resident.storage)
+    # K7 (519): residual add -> resident residual_out fp32[1,768].
+    module.set_next_output_role(ht.POOL_ROLE_RESIDUAL_OUT)
+    residual_out_dt = torch.ops.helion_hexagon.residual_add_f32(
+        residual_dt, cproj_final_dt, _M, _CPROJ_N)
+    cproj_final_dt.resident.release()
+    pool.recycle(cproj_final_dt.resident.storage)
+
+    s_residual_out = residual_out_dt.resident
+    raw_out = alloc.copy_to_host(s_residual_out)
+    d2h_nbytes.append(len(raw_out))
+    residual_out = np.frombuffer(raw_out, dtype=np.float32).reshape(_M, _CPROJ_N)
+    s_residual_out.release()
+    pool.recycle(s_residual_out.storage)
+
+    trace = [dict(e) for e in module.ledger.dispatch_trace[trace_n0:]]
+    return residual_out, {
+        "h2d_nbytes": h2d_nbytes,
+        "d2h_nbytes": d2h_nbytes,
+        "host_intermediate_bytes": 0,
+        "invoke_count": len(trace),
+        "invoke_order": [e["mode"] for e in trace],
+        "via_torch_dispatch": True,
+        "host_numeric_substitution": False,
+    }
+
+
+def _run_mlp_baseline_arm(module, pool, cfc_env_s, residual_s,
+                          cfc_blob_dt, cfc_bias_dt, cproj_blob_dt, cproj_bias_dt):
+    """Baseline arm (B): the SAME seven kernels, but each of the six inter-kernel
+    boundaries is bounced D2H -> pooled host_roundtrip scratch -> H2D. -> 8 H2D /
+    7 D2H at the frozen byte counts. Numerically identical to the resident arm
+    (the byte round-trip is exact), so bit-exact vs the same golden. Pooled
+    scratch is filled with ``buffer_copy_h2d`` INTO pre-reserved storage, never
+    ``copy_from_host`` (which would allocate)."""
+    alloc = module.allocator
+    ctx = module.context
+    trace_n0 = len(module.ledger.dispatch_trace)
+    h2d_nbytes = [_CFC_ENVELOPE_NBYTES, _RESIDUAL_NBYTES]
+    d2h_nbytes: list[int] = []
+    roundtrip: list[int] = []
+
+    def bounce(out_dt, dtype, shape):
+        s_out = out_dt.resident
+        raw = alloc.copy_to_host(s_out)          # D2H at this boundary
+        d2h_nbytes.append(len(raw))
+        roundtrip.append(len(raw))
+        s_out.release()
+        pool.recycle(s_out.storage)
+        rt = pool.acquire(role=ht.POOL_ROLE_HOST_ROUNDTRIP, dtype=dtype,
+                          shape=shape)
+        ctx.buffer_copy_h2d(rt.storage, raw, rt.byte_offset)  # re-upload H2D
+        h2d_nbytes.append(len(raw))
+        return rt
+
+    v_cfc_act = cfc_env_s.view((_M, _CFC_K), byte_offset=0)
+    v_cfc_qparam = cfc_env_s.view((_QPARAM_NBYTES,), byte_offset=_CFC_ACT_NBYTES)
+    cfc_act_dt = ht.HexagonDeviceTensor(v_cfc_act, module)
+    cfc_qparam_dt = ht.HexagonDeviceTensor(v_cfc_qparam, module)
+    residual_dt = ht.HexagonDeviceTensor(residual_s, module)
+
+    module.set_next_output_role(ht.POOL_ROLE_CFC_PRE_BIAS)
+    cfc_pre_dt = torch.ops.helion_hexagon.q8_projection_m1(
+        cfc_act_dt, cfc_blob_dt, cfc_qparam_dt, _M, _CFC_N, _CFC_K)
+    v_cfc_act.release()
+    v_cfc_qparam.release()
+    rt1 = bounce(cfc_pre_dt, "fp32", (_M, _CFC_N))
+    module.set_next_output_role(ht.POOL_ROLE_CFC_POST_BIAS)
+    cfc_final_dt = torch.ops.helion_hexagon.bias_add_f32(
+        ht.HexagonDeviceTensor(rt1, module), cfc_bias_dt)
+    rt1.release(); pool.recycle(rt1.storage)
+    rt2 = bounce(cfc_final_dt, "fp32", (_M, _CFC_N))
+    module.set_next_output_role(ht.POOL_ROLE_GELU_OUT)
+    gelu_dt = torch.ops.helion_hexagon.gelu_new_f32(
+        ht.HexagonDeviceTensor(rt2, module), _M, _CFC_N)
+    rt2.release(); pool.recycle(rt2.storage)
+    rt3 = bounce(gelu_dt, "fp32", (_M, _CFC_N))
+    module.set_next_output_role(ht.POOL_ROLE_REQUANT_ENVELOPE)
+    cproj_env_dt = torch.ops.helion_hexagon.requant_u8(
+        ht.HexagonDeviceTensor(rt3, module), _M, _CPROJ_K)
+    rt3.release(); pool.recycle(rt3.storage)
+    rt4 = bounce(cproj_env_dt, "uint8", (_REQUANT_ENVELOPE_NBYTES,))
+    v_act = rt4.view((_M, _CPROJ_K), byte_offset=0)
+    v_qparam = rt4.view((_M * _QPARAM_NBYTES,), byte_offset=_M * _CPROJ_K)
+    module.set_next_output_role(ht.POOL_ROLE_CPROJ_PRE_BIAS)
+    cproj_pre_dt = torch.ops.helion_hexagon.cproj_q8_projection_m1(
+        ht.HexagonDeviceTensor(v_act, module),
+        cproj_blob_dt, ht.HexagonDeviceTensor(v_qparam, module),
+        _M, _CPROJ_N, _CPROJ_K)
+    v_act.release(); v_qparam.release()
+    rt4.release(); pool.recycle(rt4.storage)
+    rt5 = bounce(cproj_pre_dt, "fp32", (_M, _CPROJ_N))
+    module.set_next_output_role(ht.POOL_ROLE_CPROJ_POST_BIAS)
+    cproj_final_dt = torch.ops.helion_hexagon.bias_add_f32(
+        ht.HexagonDeviceTensor(rt5, module), cproj_bias_dt)
+    rt5.release(); pool.recycle(rt5.storage)
+    rt6 = bounce(cproj_final_dt, "fp32", (_M, _CPROJ_N))
+    module.set_next_output_role(ht.POOL_ROLE_RESIDUAL_OUT)
+    residual_out_dt = torch.ops.helion_hexagon.residual_add_f32(
+        residual_dt, ht.HexagonDeviceTensor(rt6, module), _M, _CPROJ_N)
+    rt6.release(); pool.recycle(rt6.storage)
+
+    s_out = residual_out_dt.resident
+    raw_out = alloc.copy_to_host(s_out)          # final D2H
+    d2h_nbytes.append(len(raw_out))
+    residual_out = np.frombuffer(raw_out, dtype=np.float32).reshape(_M, _CPROJ_N)
+    s_out.release(); pool.recycle(s_out.storage)
+
+    trace = [dict(e) for e in module.ledger.dispatch_trace[trace_n0:]]
+    return residual_out, {
+        "h2d_nbytes": h2d_nbytes,
+        "d2h_nbytes": d2h_nbytes,
+        "roundtrip_boundaries": roundtrip,
+        "invoke_count": len(trace),
+        "invoke_order": [e["mode"] for e in trace],
+        "via_torch_dispatch": True,
+        "host_numeric_substitution": False,
+    }
+
+
+def _sess_count(session, op: str) -> int:
+    return session.ops.count(op)
+
+
+def run_mlp_two_arm_soak(session, fixture: dict, n_arms: int = 28) -> dict:
+    """Run the REAL 7-kernel two-arm perf schedule over ONE sealed 10-role pool,
+    board-free. Half resident + half baseline arms, AB/BA. The warm window does
+    ZERO physical alloc/release/mmap/munmap and ZERO pool miss; every chain's
+    final residual_out is bit-exact vs B's frozen golden; everything returns to
+    baseline after close. Emits the ledgers the frozen F-B5.3 predicates read."""
+    ctx = HexagonDeviceContext(session)
+    alloc = HexagonAllocator(ctx)
+    pool = HexagonSessionPool(alloc)
+    module = ht.HexagonDeviceModule(ctx, pool=pool)
+
+    cfc_blob = fixture["cfc_blob"]
+    cfc_bias = fixture["cfc_bias"]
+    cfc_envelope = fixture["cfc_envelope"]
+    cproj_blob = fixture["cproj_blob"]
+    cproj_bias = fixture["cproj_bias"]
+    residual_in = fixture["residual_in"]
+
+    # --- OUT of window: reserve + seal the ten-role pool (the ONLY physical
+    # buffer_alloc), then cold-load the session-resident weights + biases ONCE.
+    reserve_mlp_two_arm_pool(pool)
+    pool.seal()
+    s_cfc_blob = alloc.copy_from_host(cfc_blob, (len(cfc_blob),), "int8")
+    s_cfc_bias = alloc.copy_from_host(cfc_bias, (_CFC_N,), "fp32")
+    s_cproj_blob = alloc.copy_from_host(cproj_blob, (len(cproj_blob),), "int8")
+    s_cproj_bias = alloc.copy_from_host(cproj_bias, (_CPROJ_N,), "fp32")
+    cfc_blob_dt = ht.HexagonDeviceTensor(s_cfc_blob, module)
+    cfc_bias_dt = ht.HexagonDeviceTensor(s_cfc_bias, module)
+    cproj_blob_dt = ht.HexagonDeviceTensor(s_cproj_blob, module)
+    cproj_bias_dt = ht.HexagonDeviceTensor(s_cproj_bias, module)
+
+    # --- ARM the window: no physical churn may follow.
+    a0 = _sess_count(session, "buffer_alloc")
+    r0 = _sess_count(session, "buffer_release")
+    m0 = _sess_count(session, "buffer_mmap")
+    u0 = _sess_count(session, "buffer_munmap")
+    miss0 = pool.stats()["n_miss"]
+
+    schedule = _mlp_two_arm_schedule(n_arms)
+    out_shas: set[str] = set()
+    all_bitexact = True
+    n_resident = n_baseline = 0
+    resident_ledger = baseline_ledger = None
+
+    for arm in schedule:
+        # Per-arm pooled inputs: activation envelope (776B) + residual_in (3072B),
+        # staged with buffer_copy_h2d INTO pre-reserved storage (no allocation).
+        env = pool.acquire(role=ht.POOL_ROLE_CFC_ACTIVATION_ENVELOPE,
+                           dtype="uint8", shape=(_CFC_ENVELOPE_NBYTES,))
+        ctx.buffer_copy_h2d(env.storage, cfc_envelope, env.byte_offset)
+        res = pool.acquire(role=ht.POOL_ROLE_RESIDUAL_INPUT, dtype="fp32",
+                           shape=(_M, _CFC_K))
+        ctx.buffer_copy_h2d(res.storage, residual_in, res.byte_offset)
+
+        if arm == "A":
+            out, led = _run_mlp_resident_arm(
+                module, pool, env, res, cfc_blob_dt, cfc_bias_dt,
+                cproj_blob_dt, cproj_bias_dt)
+            resident_ledger = led
+            n_resident += 1
+        else:
+            out, led = _run_mlp_baseline_arm(
+                module, pool, env, res, cfc_blob_dt, cfc_bias_dt,
+                cproj_blob_dt, cproj_bias_dt)
+            baseline_ledger = led
+            n_baseline += 1
+
+        sha = _sha(out)
+        out_shas.add(sha)
+        if sha != _GOLDEN_RESIDUAL_OUT_SHA:
+            all_bitexact = False
+
+        # Inputs dead at arm end: release + recycle.
+        env.release(); pool.recycle(env.storage)
+        res.release(); pool.recycle(res.storage)
+
+    window = {
+        "buffer_alloc": _sess_count(session, "buffer_alloc") - a0,
+        "release": _sess_count(session, "buffer_release") - r0,
+        "mmap": _sess_count(session, "buffer_mmap") - m0,
+        "munmap": _sess_count(session, "buffer_munmap") - u0,
+        "pool_miss": pool.stats()["n_miss"] - miss0,
+    }
+    pool_stats = pool.stats()
+    pool_manifest = pool.manifest()
+    per_role = pool.per_role_stats()
+
+    # --- CLOSE: release the session-resident inputs, then close the pool.
+    for s in (s_cfc_blob, s_cfc_bias, s_cproj_blob, s_cproj_bias):
+        s.release()
+    pool.close()
+    live_after_close = len(ctx.live_allocation_ids())
+
+    return {
+        "n_arms": n_arms,
+        "n_resident_arms": n_resident,
+        "n_baseline_arms": n_baseline,
+        "all_bitexact": all_bitexact,
+        "distinct_out_shas": out_shas,
+        "resident_arm_ledger": resident_ledger,
+        "baseline_arm_ledger": baseline_ledger,
+        "window": window,
+        "pool_enabled": module.pool is not None,
+        "pool_stats": pool_stats,
+        "pool_manifest": pool_manifest,
+        "per_role_stats": per_role,
+        "live_after_close": live_after_close,
+        "device": "hexagon",
+    }

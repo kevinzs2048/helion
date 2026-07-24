@@ -83,6 +83,26 @@ POOL_ROLE_FINAL = "final"
 POOL_ROLE_ENVELOPE = "activation_envelope"
 POOL_ROLE_HOST_ROUNDTRIP = "host_roundtrip_temp"
 
+# F-A4.4 frozen F-B5.3 pool roles (``REQUIRED_POOL_ROLES`` @ c29ffc9b). The
+# seven-kernel MLP chain has TEN distinct per-chain logical tensors and the
+# frozen table forbids cross-role reuse -- so the two mode-514 bias-adds land in
+# ``cfc_post_bias`` vs ``cproj_post_bias`` and the two projections in
+# ``cfc_pre_bias`` vs ``cproj_pre_bias``, never sharing a slot even where the
+# dtype/shape coincide. A handler acquires its DEFAULT role (F-A3 semantics)
+# unless the driver has armed a one-shot per-invoke override (see
+# ``HexagonDeviceModule.set_next_output_role``); the override lets the SAME
+# public op write to a distinct frozen slot on each invoke while every kernel
+# still enters through ``__torch_dispatch__``.
+POOL_ROLE_CFC_ACTIVATION_ENVELOPE = "cfc_activation_envelope"
+POOL_ROLE_RESIDUAL_INPUT = "residual_input"
+POOL_ROLE_CFC_PRE_BIAS = "cfc_pre_bias"
+POOL_ROLE_CFC_POST_BIAS = "cfc_post_bias"
+POOL_ROLE_GELU_OUT = "gelu_out"
+POOL_ROLE_REQUANT_ENVELOPE = "requant_envelope"
+POOL_ROLE_CPROJ_PRE_BIAS = "cproj_pre_bias"
+POOL_ROLE_CPROJ_POST_BIAS = "cproj_post_bias"
+POOL_ROLE_RESIDUAL_OUT = "residual_out"
+
 
 def _acquire_output(module: HexagonDeviceModule, role: str,
                     shape: tuple[int, ...], dtype: str) -> HexagonTensor:
@@ -92,7 +112,13 @@ def _acquire_output(module: HexagonDeviceModule, role: str,
     no runner request). Without one, allocate fresh exactly as before. A pool
     miss fails loud inside ``acquire`` -- it never degrades to a physical
     ``buffer_alloc`` here.
+
+    ``role`` is the handler's DEFAULT F-A3 role. If the driver has armed a
+    one-shot per-invoke override (``set_next_output_role``), it wins for exactly
+    this acquire and is then cleared -- this is how one public op (e.g.
+    ``bias_add_f32``) writes to two distinct frozen slots across two invokes.
     """
+    role = module.take_next_output_role(role)
     if module.pool is not None:
         return module.pool.acquire(role=role, dtype=dtype, shape=shape)
     return module.allocator.empty(shape, dtype)
@@ -202,6 +228,13 @@ class HexagonDeviceModule:
         # (a physical ``buffer_alloc``). Absent, the handlers behave exactly as
         # before -- every prior F-A3 dispatcher test is unaffected.
         self._pool = pool
+        # F-A4.4 one-shot per-invoke output-role override. The driver arms this
+        # immediately before a dispatched op so the handler's next
+        # ``_acquire_output`` takes the named frozen slot instead of the
+        # handler's default role; it is consumed (cleared) by that single
+        # acquire. ``None`` means "use the handler default" (F-A3 behavior), so
+        # every prior dispatcher path is unchanged.
+        self._next_output_role: str | None = None
 
     @property
     def context(self) -> HexagonDeviceContext:
@@ -214,6 +247,24 @@ class HexagonDeviceModule:
     @property
     def pool(self) -> HexagonSessionPool | None:
         return self._pool
+
+    def set_next_output_role(self, role: str | None) -> None:
+        """Arm the role the NEXT dispatched kernel's output acquire will use.
+
+        One-shot: the following ``_acquire_output`` consumes and clears it. The
+        driver uses this to place each of the seven MLP kernels into its own
+        frozen F-B5.3 slot (so the two 514 bias-adds and the two projections do
+        not collide) without leaving the ``__torch_dispatch__`` route.
+        """
+        self._next_output_role = role
+
+    def take_next_output_role(self, default: str) -> str:
+        """Return the armed one-shot role (clearing it), else ``default``."""
+        role = self._next_output_role
+        if role is None:
+            return default
+        self._next_output_role = None
+        return role
 
 
 # --- the wrapper subclass: a REAL device tensor, not a CPU tensor in disguise --
