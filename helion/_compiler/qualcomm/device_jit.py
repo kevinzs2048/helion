@@ -308,34 +308,64 @@ def _sha_text(s: str) -> str:
 
 # The legacy mode-512 fused / mode-256 partial translation units compile against
 # the BASE region of ``helion_hexagon_abi.h`` only (version / in-out counts /
-# HEX_ERR_* codes) -- everything below this marker is the F-A2.2+ resident
-# FD+offset entrypoint and the F-A3 resident-kernel modes / resident evidence,
-# which no legacy TU references. Folding the whole header into the build-cache
-# deps hash drifted the mode-512 runtime cid / session-pool key on every
-# additive resident-side edit (B's Gate 2 ``legacy_mode512_runtime_identity_drift``).
-# We scope the legacy deps hash to the region the legacy TU actually depends on;
-# the cross_compile_skel ``dependencies=`` list still declares the whole header
-# for build/include correctness, and the resident skel fingerprint in
+# HEX_ERR_* codes) -- everything below the resident marker is the F-A2.2+
+# resident FD+offset entrypoint and the F-A3 resident-kernel modes / resident
+# evidence, which no legacy TU references. Folding the whole header into the
+# build-cache deps hash drifted the mode-512 runtime cid / session-pool key on
+# every additive resident-side edit (B's Gate 2
+# ``legacy_mode512_runtime_identity_drift``).
+#
+# Route (b), the Tech-Lead-approved remedy, is a LEGACY ABI COMPATIBILITY
+# PROJECTION rather than a rebaseline: the legacy dependency digest for
+# ``abi.h`` is taken over ``current_base_region + frozen_cf57_resident_suffix``
+# (see ``legacy_identity``). Because the base region is byte-identical at the
+# pre-F-A3 baseline ``cf57b575`` and today, this reconstructs the pre-F-A3
+# header byte-for-byte, so the FULL legacy ``deps_sha`` / ``cid`` / ``_builds``
+# key / session-pool key equal their pre-F-A3 values exactly. A future edit to
+# the base region still moves the identity (a real ABI break is still caught);
+# an edit to the current resident region does not. Every other header is hashed
+# whole. The cross_compile_skel ``dependencies=`` list still declares the whole
+# header for build/include correctness, and the resident skel fingerprint in
 # hexagon_cross still folds the whole abi.h so resident-Q8 keeps an independent
 # identity that includes the new evidence content.
-_ABI_RESIDENT_MARKER = b"/* resident FD+offset entrypoint (F-A2.2) */"
+from . import legacy_identity as _li
 
 
 def _legacy_dep_digest(path: Path) -> str:
-    """SHA over a legacy build's real dependency on ``path``. For the shared
-    ABI header, only the base region (bytes before the resident marker) counts;
-    every other header is hashed whole."""
+    """SHA over a legacy build's real dependency on ``path``. For the shared ABI
+    header the digest is the compatibility projection
+    ``sha256(current_base_region + frozen_cf57_resident_suffix)`` -- which
+    reconstructs the pre-F-A3 header exactly -- so a resident-side edit cannot
+    drift the legacy identity while a base-region edit still does. Every other
+    header is hashed whole."""
     data = path.read_bytes()
     if path.name == "helion_hexagon_abi.h":
-        idx = data.find(_ABI_RESIDENT_MARKER)
-        if idx != -1:
-            data = data[:idx]
+        # Structural guard: the marker must appear exactly once. A missing or
+        # duplicated marker means a mislayered header, and the legacy identity
+        # must not be computed from it (fails loud in split_current_abi).
+        base, resident = _li.split_current_abi(data)
+        # Structural guard: every identifier defined in the CURRENT resident
+        # region must be resident-only namespaced. A legacy identifier here is a
+        # real legacy dependency living in the frozen (excluded) region; hashing
+        # only the base would silently drop it, so refuse and demand it move.
+        for name in _RESIDENT_DEFINE_RE.findall(resident):
+            if not name.decode().startswith(_li.RESIDENT_ONLY_PREFIXES):
+                raise _li.LegacyIdentityMaterialError(
+                    f"legacy identifier {name.decode()!r} defined in the "
+                    "resident region of helion_hexagon_abi.h; a legacy "
+                    "fused/partial dependency must live in the base region "
+                    "(before the resident marker), not the frozen suffix")
+        data = base + _li.frozen_cf57_resident_suffix()
     return hashlib.sha256(data).hexdigest()
 
 
+# Matches the identifier of a ``#define`` (object- or function-like macro).
+_RESIDENT_DEFINE_RE = re.compile(rb"^\s*#\s*define\s+(\w+)", re.MULTILINE)
+
+
 def _legacy_deps_sha(deps: "list[Path]") -> str:
-    """The legacy fused/partial build-cache deps hash, scoped so a resident-side
-    abi.h edit cannot drift it (see ``_legacy_dep_digest``)."""
+    """The legacy fused/partial build-cache deps hash, projected so a
+    resident-side abi.h edit cannot drift it (see ``_legacy_dep_digest``)."""
     return _sha_text("|".join(
         f"{p.name}:{_legacy_dep_digest(p)}" for p in deps))
 

@@ -1,34 +1,39 @@
-"""F-A3.5 Gate 2 fix: the legacy mode-512 runtime identity must not drift when
-the RESIDENT region of ``helion_hexagon_abi.h`` is edited.
+"""F-A3.5 Gate 2 fix (route (b), compatibility identity projection): the legacy
+mode-512 fused / mode-256 partial runtime identity must equal its pre-F-A3
+``cf57b575`` value EXACTLY, and stay immune to resident-side ``abi.h`` edits.
 
+Background
+----------
 B's Gate 2 finding (``legacy_mode512_runtime_identity_drift``) proved that
 ``device_jit._q8_fused_build_key`` / ``_q8_partial_build_key`` fold the ENTIRE
 ``helion_hexagon_abi.h`` into ``deps_sha256`` -> ``cache_id`` (== ``build_id``,
 the ``_builds`` cache key AND the ``pool.acquire`` session-pool key for
-``MODE_Q8_FUSED_PROJECTION_SLOW == 512``). F-A3.4's additive resident-evidence
-``#define``s therefore drifted the mode-512 fused/partial build-cache + pool
-identity even though the legacy kernel references none of those defines.
+``MODE_Q8_FUSED_PROJECTION_SLOW == 512`` / ``MODE_Q8_PARTIAL_DEVICE``). F-A3's
+additive resident-evidence ``#define``s therefore drifted the legacy build-cache
++ pool identity even though the legacy kernel references none of those defines.
 
-B's endorsed fix (verbatim): "Scope the fused/partial build-id deps_sha to only
-the headers/regions the legacy mode-512 TU actually depends on ... the fix is
-dependency-hashing scope, not kernel/ABI/native change." And the acceptance bar
-B stated is IMMUNITY, not a restored historical value:
-``no_consumer_persists_recomputed_cid: true`` + hazard = "every future
-resident-side abi.h edit will silently re-drift the legacy mode-512 runtime
-cache/pool identity".
+The Tech Lead chose route (b): PRESERVE the full pre-F-A3 legacy runtime
+identity WITHOUT rebaselining, via a *compatibility identity projection*. The
+legacy dependency digest for ``abi.h`` is computed over
 
-This suite pins that bar, board-free, WITHOUT depending on any frozen cid
-literal (the historical value already drifted and B does not ask to restore it):
+    current_base_region + FROZEN_CF57_RESIDENT_SUFFIX
 
-* mutating ONLY the resident region of abi.h (everything at/after the
-  ``resident FD+offset entrypoint (F-A2.2)`` marker) leaves the legacy
-  fused/partial ``deps_sha256`` / ``cache_id`` / derived pool key BYTE-IDENTICAL;
-* mutating the BASE region (version / in-out counts / HEX_ERR_* codes -- what
-  the legacy TU actually compiles against) DOES change them, proving the scope
-  still covers the legacy TU's real dependency rather than hashing a constant;
-* the resident skel fingerprint (hexagon_cross.build_fingerprint) DOES change
-  under a resident-region edit, so resident-Q8 keeps an INDEPENDENT identity
-  that still includes the new ABI/evidence content;
+The base region is byte-identical at ``cf57b575`` and today, so the projection
+reconstructs the pre-F-A3 header byte-for-byte, restoring the full legacy
+``deps_sha`` AND the final ``cid`` to their exact pre-F-A3 values.
+
+This suite pins the acceptance bar (verbatim from the work order):
+
+* fused/partial FULL ``deps_sha256``, ``cid``/``build_id``, ``_builds`` key and
+  session-pool key equal the ``cf57b575`` values EXACTLY;
+* editing the BASE region of abi.h DOES move the legacy identity (real ABI break
+  still caught -- not a frozen constant);
+* editing the current RESIDENT region does NOT move the legacy identity;
+* the resident skel fingerprint (hexagon_cross.build_fingerprint) still folds
+  the WHOLE current abi.h, so resident-Q8 keeps an independent identity that
+  includes the new ABI/evidence content and changes with it;
+* the frozen compatibility material is intact (length/sha256/marker), and the
+  structural guards (marker exactly once, suffix resident-only) hold;
 * the frozen canonical ``15483e9e`` build id and the mode 1/2/513/514 bindings
   do not move.
 """
@@ -45,6 +50,7 @@ from helion._compiler.qualcomm import q8_fused_projection_emit as qfe
 from helion._compiler.qualcomm import q8_partial_device as qpd
 from helion._compiler.qualcomm import q8_partial_emit as qpe
 from helion._compiler.qualcomm import phase_e_projection as pep
+from helion._compiler.qualcomm import legacy_identity as li
 from helion._compiler.qualcomm.device import abi
 from helion._compiler.qualcomm.device import hexagon_cross as hx
 from helion._compiler.qualcomm.device_jit import HelionDeviceJitRunner
@@ -54,6 +60,17 @@ from test.test_qualcomm_phase_d_projection import CFC_K, CFC_N
 
 _ABI_H = "helion_hexagon_abi.h"
 _RESIDENT_MARKER = "/* resident FD+offset entrypoint (F-A2.2) */"
+
+# The pre-F-A3 ``cf57b575`` legacy runtime identity that route (b) preserves.
+# Computed under the canonical spec (M=1, N=CFC_N, K=CFC_K, "slow"), symbols,
+# and v73 toolchain at detached commit cf57b575 -- the values the compatibility
+# projection MUST reconstruct exactly.
+CF57_FUSED_DEPS = (
+    "64c5f4a8e2f9bafc19c24f8d57ada8a16cbdf739ed5953a06660030af7679e44")
+CF57_FUSED_CID = "33897e46a1dc2ef1ab0823ed46f6c3ed"
+CF57_PARTIAL_DEPS = (
+    "5b080e76b4caa7271500e12f072d538552846633b74ddf08ba6a6045c9b614c8")
+CF57_PARTIAL_CID = "df07e63cbe2e3223eaec05e84fc3f385"
 
 
 def _real_device_dir() -> Path:
@@ -139,9 +156,48 @@ def _pool_key_of(build_id: str) -> str:
                        build_id, "slow", "v73")
 
 
+class TestLegacyIdentityEqualsPreFA3Baseline(unittest.TestCase):
+    """Route (b): the full legacy runtime identity (deps_sha, cid == build_id ==
+    ``_builds`` key, session-pool key) must EQUAL the pre-F-A3 ``cf57b575``
+    value -- reconstructed by the compatibility projection, not rebaselined."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory(prefix="helion_f_a3_5_g2eq_")
+        self.root = Path(self._td.name)
+        self.runner = HelionDeviceJitRunner(workdir=self.root / "jit",
+                                            session_capacity=1)
+        self.probe = _KeyProbe(self.runner)
+        self.dev = _real_device_dir()
+
+    def tearDown(self):
+        self.runner.close()
+        self._td.cleanup()
+
+    def test_fused_full_identity_equals_cf57(self):
+        k = self.probe.fused_key(self.dev)
+        self.assertEqual(k.deps_sha256, CF57_FUSED_DEPS,
+                         "fused deps_sha256 must equal the pre-F-A3 cf57 value")
+        # cid == build_id == _builds key (all three are cache_id in device_jit)
+        self.assertEqual(k.cache_id, CF57_FUSED_CID,
+                         "fused cid/build_id/_builds key must equal cf57")
+        self.assertEqual(_pool_key_of(k.cache_id),
+                         _pool_key_of(CF57_FUSED_CID),
+                         "fused session-pool key must equal cf57")
+
+    def test_partial_full_identity_equals_cf57(self):
+        k = self.probe.partial_key(self.dev)
+        self.assertEqual(k.deps_sha256, CF57_PARTIAL_DEPS,
+                         "partial deps_sha256 must equal the pre-F-A3 cf57 value")
+        self.assertEqual(k.cache_id, CF57_PARTIAL_CID,
+                         "partial cid/build_id/_builds key must equal cf57")
+        self.assertEqual(_pool_key_of(k.cache_id),
+                         _pool_key_of(CF57_PARTIAL_CID),
+                         "partial session-pool key must equal cf57")
+
+
 class TestLegacyIdentityImmuneToResidentEdit(unittest.TestCase):
     """Editing the resident region of abi.h must NOT move the mode-512 fused /
-    partial runtime identity (deps_sha / cid / pool key)."""
+    partial runtime identity; editing the base region MUST."""
 
     def setUp(self):
         self._td = tempfile.TemporaryDirectory(prefix="helion_f_a3_5_g2_")
@@ -204,6 +260,59 @@ class TestLegacyIdentityImmuneToResidentEdit(unittest.TestCase):
         self.assertNotEqual(base_fp.get("abi_header_sha256"),
                             res_fp.get("abi_header_sha256"),
                             "resident fingerprint must fold the whole abi.h")
+
+
+class TestFrozenCompatibilityMaterial(unittest.TestCase):
+    """The versioned compatibility material and the structural guards that make
+    the projection sound must hold."""
+
+    def test_frozen_suffix_material_is_intact(self):
+        data = li.frozen_cf57_resident_suffix()
+        self.assertEqual(len(data), li.FROZEN_SUFFIX_BYTES)
+        import hashlib
+        self.assertEqual(hashlib.sha256(data).hexdigest(),
+                         li.FROZEN_SUFFIX_SHA256)
+        self.assertTrue(data.startswith(li.ABI_RESIDENT_MARKER))
+
+    def test_projection_reconstructs_pre_fa3_abi_byte_for_byte(self):
+        # current base + frozen suffix must equal the pre-F-A3 whole header,
+        # which is WHY the full deps_sha/cid come back to their cf57 values.
+        import hashlib
+        abi_bytes = (_real_device_dir() / _ABI_H).read_bytes()
+        base, _res = li.split_current_abi(abi_bytes)
+        recon = base + li.frozen_cf57_resident_suffix()
+        # d2ab0aeb… is the cf57b575 whole-abi.h sha256
+        self.assertEqual(
+            hashlib.sha256(recon).hexdigest(),
+            "d2ab0aebb5dd9d8c3ecdaab62ee4082618be79abc951fec8d0fbea458ee58d9c")
+
+    def test_marker_must_appear_exactly_once(self):
+        abi_bytes = (_real_device_dir() / _ABI_H).read_bytes()
+        # sane header: exactly one marker, split succeeds
+        base, res = li.split_current_abi(abi_bytes)
+        self.assertTrue(res.startswith(li.ABI_RESIDENT_MARKER))
+        # duplicate marker must fail loud (a mislayered header)
+        with self.assertRaises(li.LegacyIdentityMaterialError):
+            li.split_current_abi(abi_bytes + li.ABI_RESIDENT_MARKER)
+        # missing marker must fail loud
+        with self.assertRaises(li.LegacyIdentityMaterialError):
+            li.split_current_abi(b"no marker here")
+
+    def test_current_resident_suffix_is_all_resident_only_namespace(self):
+        # every #define after the marker must be in the resident-only namespace;
+        # a legacy identifier there would be a real legacy dep in the frozen
+        # region and must be caught (guard #3).
+        import re
+        abi_bytes = (_real_device_dir() / _ABI_H).read_bytes()
+        _base, res = li.split_current_abi(abi_bytes)
+        names = re.findall(rb"^\s*#\s*define\s+(\w+)", res, re.MULTILINE)
+        self.assertTrue(names, "expected #defines in the resident suffix")
+        for n in names:
+            name = n.decode()
+            self.assertTrue(
+                name.startswith(li.RESIDENT_ONLY_PREFIXES),
+                f"{name!r} in the resident suffix is not resident-only "
+                "namespaced; a legacy dep must be moved into the base region")
 
 
 class TestFrozenAnchorsUnmoved(unittest.TestCase):
