@@ -37,6 +37,31 @@ int helion_resident_bias_add(
         const unsigned char *in1, int in1_elements,
         unsigned char *out0, int out0_elements);
 
+/* Provided by helion_resident_mlp_native.c (single-sourced, F-A4.2). The four
+ * native MLP kernels live in their OWN translation unit; the frozen 513/514
+ * source is untouched. 517 forwards to helion_resident_q8_projection above but
+ * carries its own symbol/call-graph node. 515/519 are fp32 elementwise; 516
+ * writes the full u8+qparam resident envelope with the u8-domain zp. */
+int helion_resident_gelu_new_f32(
+        int M, int N,
+        const unsigned char *in0, int in0_elements,
+        unsigned char *out0, int out0_elements);
+int helion_resident_requant_u8(
+        int M, int N,
+        const unsigned char *in0, int in0_elements,
+        unsigned char *out0, int out0_elements);
+int helion_resident_cproj_q8_projection(
+        int M, int N, int K,
+        const unsigned char *in0, int in0_elements,
+        const unsigned char *in1, int in1_elements,
+        const unsigned char *in2, int in2_elements,
+        unsigned char *out0, int out0_elements);
+int helion_resident_residual_add_f32(
+        int M, int N,
+        const unsigned char *in0, int in0_elements,
+        const unsigned char *in1, int in1_elements,
+        unsigned char *out0, int out0_elements);
+
 /* F-A2.3/F-A3.4: element counts are the numel PARSED FROM THE DESCRIPTOR
  * (product of shape[0..rank-1]) passed in by the skel wrapper -- NOT re-derived
  * as in_bytes/sizeof(T). The wrapper has already run helion_resident_validate_
@@ -73,6 +98,23 @@ int helion_resident_kernel_entry(int mode, int M, int N, int K, float eps,
     }
     if (mode == HELION_RESIDENT_MODE_F_A3_BIAS_ADD_F32) {
         return helion_resident_bias_add(
+            M, N, in0, in0_elements, in1, in1_elements, out0, out0_elements);
+    }
+    if (mode == HELION_RESIDENT_MODE_F_A4_GELU_NEW_F32) {
+        return helion_resident_gelu_new_f32(
+            M, N, in0, in0_elements, out0, out0_elements);
+    }
+    if (mode == HELION_RESIDENT_MODE_F_A4_REQUANT_U8) {
+        return helion_resident_requant_u8(
+            M, N, in0, in0_elements, out0, out0_elements);
+    }
+    if (mode == HELION_RESIDENT_MODE_F_A4_CPROJ_Q8_PROJECTION_M1) {
+        return helion_resident_cproj_q8_projection(
+            M, N, K, in0, in0_elements, in1, in1_elements,
+            in2, in2_elements, out0, out0_elements);
+    }
+    if (mode == HELION_RESIDENT_MODE_F_A4_RESIDUAL_ADD_F32) {
+        return helion_resident_residual_add_f32(
             M, N, in0, in0_elements, in1, in1_elements, out0, out0_elements);
     }
     return HEX_ERR_BAD_MODE;

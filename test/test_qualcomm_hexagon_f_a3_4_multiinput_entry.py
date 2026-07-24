@@ -137,10 +137,14 @@ def _build_entry_native() -> ctypes.CDLL:
     srcs = [entry_c, shim_c,
             _DEVICE_DIR / "helion_resident.c",
             _DEVICE_DIR / "helion_resident_kernels.c",
-            _DEVICE_DIR / "helion_resident_q8_native.c"]
+            _DEVICE_DIR / "helion_resident_q8_native.c",
+            # F-A4.2: the dispatcher now references the four native MLP kernels;
+            # their translation unit must be linked in or the .so has undefined
+            # symbols. -lm for the fp64 tanh in the GELU kernel.
+            _DEVICE_DIR / "helion_resident_mlp_native.c"]
     r = subprocess.run(
         ["cc", "-std=c11", "-fPIC", "-shared", "-ffp-contract=off",
-         "-I", str(_DEVICE_DIR), *[str(s) for s in srcs], "-o", str(so)],
+         "-I", str(_DEVICE_DIR), *[str(s) for s in srcs], "-o", str(so), "-lm"],
         capture_output=True, text=True)
     if r.returncode != 0:
         raise AssertionError(f"native entry build failed:\n{r.stderr}")

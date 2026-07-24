@@ -193,6 +193,10 @@ def build_fingerprint(
         # every resident skel; a change to it must invalidate the object.
         "resident_q8_native_sha256": _sha256_file(
             d / "helion_resident_q8_native.c"),
+        # F-A4.2: the four native MLP kernels link into every resident skel; a
+        # change to their source must invalidate the object just like the Q8 one.
+        "resident_mlp_native_sha256": _sha256_file(
+            d / "helion_resident_mlp_native.c"),
         # F-A3.9: the DSP-side cache-maintenance layer is #included (with IMPL)
         # into skel_wrapper.c and compiled into every resident object; since
         # wrapper_sha256 hashes only skel_wrapper.c and not its transitive
@@ -286,6 +290,11 @@ def cross_compile_skel(
         # Q8 projection + bias-add, rendered from the proven cores. It links into
         # every resident skel beside the dispatcher.
         d / "helion_resident_q8_native.c",
+        # F-A4.2: the four native MLP kernels (515 GELU / 516 requant / 517 c_proj
+        # projection / 519 residual-add) live in their OWN translation unit; the
+        # dispatcher routes those modes here. It links into every resident skel
+        # beside the dispatcher and the frozen Q8 source (which 517 forwards to).
+        d / "helion_resident_mlp_native.c",
     ]
     if not omit_adapter_c:
         sources.append(adapter_path)
