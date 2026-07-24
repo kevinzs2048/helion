@@ -15,13 +15,20 @@ or Worker-B judge material.
 |---|---|---|
 | F-A3.9 DSP-side K3 dcache maintenance | **5/5 silicon bit-exact — STABLE POINT** | code `dc5cac7c` / HANDOFF `05b07e34` |
 | F-A3.11 four-role two-arm production pool | real-board **lifecycle soak PASS** | code `94dfbd0f` / final `4f1eca7c` |
-| Performance (12-pair AB/BA) | **candidate NO_PROMOTE — NOT yet archived as final** | pending B entry/evidence provenance audit |
+| Performance (12-pair AB/BA) | **NO_PROMOTE — FORMALLY ARCHIVED** | Worker-B commit `fc657a1d` |
 
-The 17.76% median wall-gain result is recorded here as a **candidate** only.
-It becomes the final archived performance conclusion **after** Worker-B closes
-the F-B4.9 measurement-provenance audit (tested-driver identity == saved
-script, measurement semantics unchanged, median/CI95/verdict re-derivable from
-the 12-pair raw). Until that closes, do not cite 17.76% as a settled verdict.
+Worker-B has closed the F-B4.9 measurement-provenance audit and formally
+archived the result at commit `fc657a1d`. The 12-pair AB/BA trial over the
+formal pooled entry (`b_board_perf_pooled.py`, B-maintained) is the **one and
+only valid performance result**:
+
+- correctness / residency / lifecycle: **PASS**
+- performance: **NO_PROMOTE**
+- reason: `paired_median_gain_below_20_percent`
+- median wall gain **17.76%** (< 20% median bar → FAIL); speedup CI95 lower
+  bound **1.146** (≥ 1.0 → PASS)
+
+Not re-run; the 20% bar is unchanged.
 
 ## 1. Environment
 
@@ -128,17 +135,21 @@ complete end to end.
   live_after_close=0). Pool exhaustion (the F-B4.7
   `PERF_INFRA_ERROR / resident_pool_exhausted`) is **gone** on silicon.
 
-## 5. Performance — candidate, pending B provenance audit
+## 5. Performance — FORMALLY ARCHIVED (Worker-B `fc657a1d`)
 
-The one authorized 12-pair AB/BA trial over the sealed four-role pool produced a
-**candidate NO_PROMOTE**: median wall gain **17.76%** (< 20% median bar → FAIL);
-speedup CI95 lower bound **1.146** (≥ 1.0 → PASS). Recorded here as candidate
-only. It is written as the final archived performance conclusion **after**
-Worker-B closes the F-B4.9 measurement-provenance audit (tested-driver identity
-matches the saved script, measurement semantics unchanged, median/CI95/verdict
-independently re-derivable from the raw). If that provenance cannot be shown,
-the trial is classified an experiment-validity ERROR rather than any PROMOTE /
-NO_PROMOTE.
+Worker-B closed the F-B4.9 measurement-provenance audit (tested-driver identity
+matches the saved formal pooled entry `b_board_perf_pooled.py`, measurement
+semantics unchanged, median/CI95/verdict independently re-derived from the
+12-pair raw) and formally archived the verdict at commit `fc657a1d`:
+
+- correctness / residency / lifecycle: **PASS**
+- performance: **NO_PROMOTE**, reason `paired_median_gain_below_20_percent`
+- one-and-only valid result: median wall gain **17.76%** (< 20% median bar);
+  speedup CI95 lower bound **1.146** (≥ 1.0).
+
+Not re-run; the 20% bar is unchanged. The resident path does not clear the 20%
+median wall-gain bar on this fused single-layer chain — motivating the longer
+multi-kernel MLP chain surveyed in `PHASE_F_A4A_MLP_RESIDENCY_DESIGN.md`.
 
 ## 6. What this file does NOT do
 
