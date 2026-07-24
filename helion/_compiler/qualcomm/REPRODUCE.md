@@ -4,6 +4,9 @@
 
 # Phase F-A3 Q8 Residency — Reproduction Guide
 
+> A Chinese companion translation is available at `REPRODUCE.zh.md`. This English
+> file is canonical; the Chinese file tracks it for reference.
+
 This document is the single reproduction entry point for the frozen Phase F-A3
 Q8-residency evidence chain on the Qualcomm Hexagon (DSP6 v73) backend. It is
 **documentation only** — it changes no compiler code, driver, protocol, golden,
