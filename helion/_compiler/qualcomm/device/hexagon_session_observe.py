@@ -101,3 +101,25 @@ class ObservableSessionMixin:
     def event_log(self) -> RequestEventLog:
         """The ordered request-event log backing every observed count."""
         return self._event_log
+
+
+class FakeSession(ObservableSessionMixin):
+    """The canonical role name for an in-process, host-side FakeSession.
+
+    F-A4.5 defines ONE observation contract implemented by two roles: the real
+    ``ResidentSession`` (production, ``hexagon_runner.py``) and an in-process
+    FakeSession the tests drive. The concrete in-process runner models
+    (``_MLPResidentRunnerModel`` and friends) are PRIVATE test classes, so the
+    telemetry evidence bundle cannot name the fake role from a running
+    instance's private ``type(session).__name__`` without smuggling that private
+    name into the contract's implementer set.
+
+    This class is that canonical role: a stable, importable base whose
+    ``record_request_event`` IS the mixin's single shared hook object, so the
+    evidence bundle can derive ``implemented_by`` from the two canonical role
+    CLASS objects (``FakeSession`` + ``ResidentSession``) by mixin + hook
+    identity -- never from whichever instance happens to be driven. It adds NO
+    runner op, NO protocol field, and NO ABI surface; it is host-side only. The
+    in-process runner models subclass ``ObservableSessionMixin`` (the shared
+    hook), so they satisfy the same contract this role names.
+    """

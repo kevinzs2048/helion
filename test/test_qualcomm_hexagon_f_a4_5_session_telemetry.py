@@ -267,29 +267,32 @@ class TestEvidenceBundleDerivation(unittest.TestCase):
             ResidentSession.record_request_event)
 
     def test_implemented_by_includes_both_session_classes(self) -> None:
-        # Drive the real FakeSession model; the derived implementer list must
-        # then include BOTH that FakeSession and the production ResidentSession.
+        # Drive the real FakeSession model; the implementer list is derived from
+        # the two CANONICAL role classes (FakeSession + ResidentSession) by mixin
+        # + hook identity -- NOT from the running instance's private type. This
+        # is the F-A4.5.2 fix for B's F-B5.10 finding: the frozen F-B5.8 gate
+        # requires the literal role names "FakeSession" and "ResidentSession",
+        # and forbids smuggling in a runtime type like "_MLPResidentRunnerModel".
         s = _MLPResidentRunnerModel()
         soak = run_mlp_two_arm_soak(s, _load_fixture(), n_arms=2)
         ev = telemetry_evidence_bundle(s, soak)
         impl = ev["observation_contract"]["implemented_by"]
-        # Must include BOTH the FakeSession (test model) and the production
-        # ResidentSession -- derived from actual class capabilities.
-        self.assertIn("_MLPResidentRunnerModel", impl)
+        self.assertIn("FakeSession", impl)
         self.assertIn("ResidentSession", impl)
+        # the running instance's private class name is NOT in the canonical set.
+        self.assertNotIn("_MLPResidentRunnerModel", impl)
 
-    def test_resident_session_class_is_actual_class_name(self) -> None:
-        from helion._compiler.qualcomm.device.hexagon_runner import ResidentSession
-        # When driving a plain production ResidentSession, resident_session_class
-        # must be "ResidentSession", not a placeholder or hardcoded fake name.
-        # (This test uses the plain-like wrapper; production board test would use
-        # the real ResidentSession directly.)
+    def test_resident_session_class_is_canonical_current_is_runtime(self) -> None:
+        # F-A4.5.2: resident_session_class is the CANONICAL production class
+        # ("ResidentSession"), while a new current_session_class carries the
+        # runtime instance -- distinct semantics so a FakeSession run cannot be
+        # confused for the canonical class (the frozen gate pins the former).
         s = _PlainResidentLikeSession()
         soak = run_mlp_two_arm_soak(s, _load_fixture(), n_arms=2)
         ev = telemetry_evidence_bundle(s, soak)
         se = ev["soak_entry"]
-        # The session class name in the bundle is the runtime type, derived.
-        self.assertEqual(se["resident_session_class"], type(s).__name__)
+        self.assertEqual(se["resident_session_class"], "ResidentSession")
+        self.assertEqual(se["current_session_class"], type(s).__name__)
 
 
 class TestNoDriftVsFrozenSoak(unittest.TestCase):

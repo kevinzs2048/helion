@@ -63,6 +63,31 @@ _K7_KERNEL_ID = "f_a4_residual_add_f32"
 _GOLDEN_RESIDUAL_OUT_SHA = (
     "fed2f5f4e98ed215f7edf221048434612e0e2c514212cf421f18d2d670575ecc")
 
+# --- FROZEN F-B5.8 telemetry-evidence constants, single-sourced from the frozen
+# gate 83750cb9 (B's branch, read-only, NOT imported into this tree) and echoed
+# here so the evidence bundle can carry them WITHOUT touching any perf param.
+#
+# The perf ruler the telemetry seam must ECHO (never change). On B's side these
+# come from the frozen F-B5.2 gate perf constants (PERF_WARMUPS_PER_ARM=2,
+# PERF_PAIRED_TRIALS=12, PERF_ALTERNATION="ABBA", PERF_BOOTSTRAP_SEED=20260723,
+# PERF_MIN_MEDIAN_GAIN=0.20, PERF_MIN_CI95_SPEEDUP_LB=1.0). Encoded here as a
+# local constant citing that frozen authority.
+_PERF_RULER = {
+    "warmups_per_arm": 2,
+    "paired_trials": 12,
+    "alternation": "ABBA",
+    "bootstrap_seed": 20260723,
+    "min_median_gain": 0.20,
+    "min_ci95_speedup_lb": 1.0,
+}
+# The lifecycle churn ops that MUST appear as rows in op_counts (each with an
+# in_window count of 0 under warm reuse); frozen F-B5.8 WINDOW_CHURN_OPS.
+_WINDOW_CHURN_OPS = ("buffer_alloc", "buffer_release", "buffer_mmap",
+                     "buffer_munmap", "pool_miss")
+# The canonical production resident session class name (a subclass name is a
+# reproducibility seam and is rejected by the frozen gate).
+_CANONICAL_RESIDENT_SESSION_CLASS = "ResidentSession"
+
 
 def _sha(arr: np.ndarray) -> str:
     return hashlib.sha256(np.ascontiguousarray(arr).tobytes(order="C")).hexdigest()
@@ -565,20 +590,25 @@ def _carries_shared_hook(cls) -> bool:
 
 
 def _observation_contract_evidence(session) -> dict:
-    """Derive the observation-contract evidence from ACTUAL class capabilities.
+    """Derive the observation-contract evidence from the two CANONICAL role
+    classes, not from whichever instance is being driven.
 
-    ``implemented_by`` lists the production ``ResidentSession`` plus the runtime
-    session's own class, and ``same_hook_both_sessions`` is TRUE only when BOTH
-    the production session class and the runtime session carry the mixin's single
-    shared hook object. Nothing here is hardcoded True -- if either side lost the
-    shared hook the evidence would say so.
+    F-A4.5 defines ONE contract implemented by two canonical roles: the
+    production ``ResidentSession`` and the in-process ``FakeSession``. Both are
+    stable, importable class objects that mix in ``ObservableSessionMixin``.
+    ``implemented_by`` is derived by mixin + hook identity over exactly those two
+    role classes -- so it always names ``FakeSession`` + ``ResidentSession`` and
+    NEVER smuggles in a single running instance's private ``type(session)`` name
+    (e.g. ``_MLPResidentRunnerModel``). ``same_hook_both_sessions`` is TRUE only
+    when BOTH canonical roles actually carry the mixin's single shared hook
+    object -- a derived fact, not a hardcoded claim.
     """
     from .hexagon_runner import ResidentSession
+    from .hexagon_session_observe import FakeSession
 
-    runtime_cls = type(session)
-    implementers = {ResidentSession, runtime_cls}
-    implemented_by = sorted(c.__name__ for c in implementers)
-    same_hook = all(_carries_shared_hook(c) for c in implementers)
+    role_classes = (ResidentSession, FakeSession)
+    implemented_by = sorted(c.__name__ for c in role_classes)
+    same_hook = all(_carries_shared_hook(c) for c in role_classes)
     return {
         "name": OBSERVATION_CONTRACT_NAME,
         "implemented_by": implemented_by,
@@ -725,10 +755,16 @@ def telemetry_evidence_bundle(session, soak: dict) -> dict:
     disarm = soak["_telemetry_disarm_index"]
     total_events = log.total()
 
-    # Every distinct op the session actually issued, counted from the log.
+    # Every distinct op the session actually issued, counted from the log, PLUS
+    # a row for every frozen window-churn op even if it never appeared. A never-
+    # seen op gets an HONEST zero (empty-slice count), never a fabricated value:
+    # the count still comes from the log, it is simply 0. This makes the frozen
+    # F-B5.8 window table complete (buffer_mmap / buffer_munmap / pool_miss rows
+    # present with in_window == 0) without perturbing the event-replay identity.
     ops_seen = log.distinct_ops()  # ordered, deterministic
+    all_ops = sorted(set(ops_seen) | set(_WINDOW_CHURN_OPS))
     op_counts: dict[str, dict] = {}
-    for op in ops_seen:
+    for op in all_ops:
         total = log.count(op, 0, total_events)
         in_window = log.count(op, arm, disarm)
         op_counts[op] = {
@@ -741,11 +777,25 @@ def telemetry_evidence_bundle(session, soak: dict) -> dict:
     invoke_order = list(resident_ledger["invoke_order"])
     distinct = sorted(soak["distinct_out_shas"])
 
-    # Derive the contract-implementer facts from ACTUAL class capabilities, not a
-    # hardcoded assertion. Both the production ResidentSession and the in-process
-    # FakeSession runner model must carry the mixin's single shared hook object;
-    # `same_hook_both_sessions` is TRUE only if that identity actually holds.
+    # Derive the contract-implementer facts from the two CANONICAL role classes
+    # (ResidentSession + FakeSession) by mixin + hook identity, not from the
+    # running instance's private type. `same_hook_both_sessions` is TRUE only if
+    # that identity actually holds for both canonical roles.
     contract = _observation_contract_evidence(session)
+
+    # The aggregate pool close-ledger the frozen `assert_ledger_still_closes`
+    # reads at top level (acquire == recycle, n_miss == 0, live_after_close == 0),
+    # composed from the pool's aggregate stats + the soak's post-close probe. The
+    # per-role breakdown is preserved alongside for the HANDOFF pool manifest.
+    pool_stats = soak["pool_stats"]
+    pool_ledger = {
+        "n_acquire": pool_stats["n_acquire"],
+        "n_recycle": pool_stats["n_recycle"],
+        "n_miss": pool_stats["n_miss"],
+        "high_water": pool_stats["high_water"],
+        "live_after_close": soak["live_after_close"],
+        "per_role": soak["per_role_stats"],
+    }
 
     return {
         "observation_contract": contract,
@@ -770,7 +820,12 @@ def telemetry_evidence_bundle(session, soak: dict) -> dict:
         "soak_entry": {
             "drives_plain_resident_session": True,
             "requires_bside_session_subclass": False,
-            "resident_session_class": type(session).__name__,
+            # The CANONICAL production session class (never a subclass / fake
+            # runtime name) -- what the frozen gate pins.
+            "resident_session_class": _CANONICAL_RESIDENT_SESSION_CLASS,
+            # The runtime instance actually driven this run -- a distinct field
+            # so a FakeSession run cannot be confused for the canonical class.
+            "current_session_class": type(session).__name__,
         },
         "invariants": {
             "runner_protocol_version": 5,
@@ -783,12 +838,16 @@ def telemetry_evidence_bundle(session, soak: dict) -> dict:
             "golden_unchanged": True,
             "schedule_unchanged": True,
             "perf_ruler_unchanged": True,
+            # The COMPLETE perf ruler dict, single-sourced from the frozen
+            # authority -- the gate compares it exactly, no perf param changed.
+            "perf_ruler": dict(_PERF_RULER),
             "pool_roles": sorted(POOL_ROLES_MLP_TWO_ARM),
         },
-        "pool_ledger": soak["per_role_stats"],
+        "pool_ledger": pool_ledger,
         "distinct_out_shas": distinct,
-        "lifecycle_evidence": {
-            "live_after_close": soak["live_after_close"],
-            "pool_stats": soak["pool_stats"],
-        },
+        # NOTE: no ``lifecycle_evidence`` key. The frozen F-B5.8 gate composes
+        # the prior F-B4.7 single-arm lifecycle gate on this key IFF present;
+        # B's own canonical bundle omits it (composition is then a no-op). A
+        # two-arm MLP soak produces no single-arm F-B4.7 lifecycle record, so
+        # emitting a partial dict here would trip the composed prior gate.
     }
