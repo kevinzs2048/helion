@@ -232,7 +232,14 @@ class TestResidentPathSourceGuard(unittest.TestCase):
     def test_invoke_resident_uses_run_resident_and_fastrpc_mmap(self):
         block = self._invoke_resident_block()
         self.assertIn("helion_hexagon_run_resident", block)
-        self.assertIn("fastrpc_mmap", block)
+        # SUPERSEDED BY F-A3.7: the fd is still registered via fastrpc_mmap, but
+        # the map/unmap lifecycle moved OUT of this hot path into the persistent
+        # registry (mapped once at buffer_alloc, out of the measurement window).
+        # The invoke block now does a map-HIT lookup only; fastrpc_mmap lives at
+        # the registry map hook, still present in the runner TU.
+        src = (_DEVICE_DIR / "runner.cpp").read_text()
+        self.assertIn("fastrpc_mmap", src)
+        self.assertIn("helion_resident_registry_lookup", block)
         self.assertNotIn("helion_hexagon_run(", block)
         self.assertIn("fd_offset_dsp_map", block)
 

@@ -46,6 +46,11 @@ extern "C" {
  * C, no fastrpc dependency; the impl is emitted in THIS translation unit. */
 #define HELION_RESIDENT_MAP_PLAN_IMPL
 #include "helion_resident_map_plan.h"
+/* F-A3.7: persistent (fd, generation) mapping registry. A storage is mapped
+ * once out of the measurement window (buffer_alloc); invoke_resident does a
+ * map-HIT lookup only; release/reset unmap. Pure C, impl emitted here. */
+#define HELION_RESIDENT_MAP_REGISTRY_IMPL
+#include "helion_resident_map_registry.h"
 }
 #include "rpcmem.h"
 
@@ -737,6 +742,25 @@ void resident_clear() {
     while (!g_resident.empty()) resident_erase(g_resident.size() - 1);
 }
 
+/* F-A3.7: the persistent (fd, generation) mapping registry. A storage's fd is
+ * fastrpc_mmap-ed exactly once at buffer_alloc (out of the measurement window)
+ * and fastrpc_munmap-ed exactly once at buffer_release / context_reset / close;
+ * invoke_resident only looks up a HIT. The map hook recovers the allocation
+ * base (mem) from g_resident by fd -- the registry stores only (fd, generation,
+ * storage) so it stays a pure, board-free-testable table. */
+helion_resident_registry g_map_registry;
+
+int registry_map_hook(void * /*ctx*/, long long fd, long long storage_bytes) {
+    const int i = resident_find_by_fd((int)fd);
+    if (i < 0) return -1;  /* no backing allocation -- cannot map */
+    return fastrpc_mmap(CDSP_DOMAIN_ID, (int)fd, g_resident[(size_t)i].mem, 0,
+                        (size_t)storage_bytes, FASTRPC_MAP_FD);
+}
+
+void registry_unmap_hook(void * /*ctx*/, long long fd) {
+    fastrpc_munmap(CDSP_DOMAIN_ID, (int)fd, nullptr, 0);
+}
+
 /* One operand descriptor as parsed off the invoke_resident request.
  *
  * The host sends inputs:[{desc},...] and output:{desc} -- NESTED objects the
@@ -1108,6 +1132,9 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
     const int orc = helion_hexagon_open(helion_hexagon_URI "&_dom=cdsp", &h);
     if (orc != 0) protocol_abort("open rc=" + std::to_string(orc));
     ++g_domain_opens;
+    /* F-A3.7: start the session's persistent mapping registry empty. Each
+     * buffer_alloc maps once into it; invoke_resident is lookup-only. */
+    helion_resident_registry_init(&g_map_registry);
 
     long long last_request = 0;
     std::string line;
@@ -1136,6 +1163,11 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
 
         if (op == "close") {
             cache_clear();  /* rpcmem is freed on the way out, not left to exit */
+            /* F-A3.7: unmap every registry storage before the domain dies --
+             * symmetric with context_reset, so a close leaves no fastrpc
+             * mapping outstanding. */
+            helion_resident_registry_reset(&g_map_registry, registry_unmap_hook,
+                                           nullptr);
             resident_clear();  /* every resident buffer dies with the domain */
             helion_hexagon_close(h);
             ++g_domain_closes;
@@ -1357,6 +1389,29 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
             rb.generation = g_mapping_generation;
             g_resident.push_back(rb);
             ++g_res_allocs;
+            /* F-A3.7: map this storage ONCE, here, out of the measurement
+             * window. invoke_resident later does a lookup-only HIT and never
+             * calls fastrpc_mmap on the hot path. The registry storage_bytes is
+             * nb -- exactly what resolve_operand requires the descriptor to
+             * carry -- so the warm lookup identity matches bit-for-bit. A map
+             * failure here rolls back the registry entry (prepare is
+             * all-or-nothing); we then drop the rpcmem buffer and abort so no
+             * half-mapped storage is ever advertised as resident. */
+            {
+                helion_resident_map_operand op;
+                op.fd = fd;
+                op.generation = rb.generation;
+                op.storage_bytes = nb;
+                const int prc = helion_resident_registry_prepare(
+                    &g_map_registry, &op, 1,
+                    registry_map_hook, registry_unmap_hook, nullptr);
+                if (prc != HEX_OK) {
+                    g_resident.pop_back();
+                    rpc_free(mem);
+                    protocol_abort("buffer_alloc: registry map failed rc=" +
+                                   std::to_string(prc));
+                }
+            }
             std::printf(
                 "{\"op\":\"buffer_alloc\",\"session_id\":\"%s\","
                 "\"request_id\":%lld,\"allocation_id\":\"%s\",\"fd\":%d,"
@@ -1445,6 +1500,21 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
                                " (double free or wrong id -- residency holds " +
                                std::to_string(g_resident.size()) + " buffers)");
             }
+            /* F-A3.7: unmap this storage's fd exactly once, symmetric with the
+             * single fastrpc_mmap buffer_alloc performed. The registry release
+             * fails loud on an unknown fd (a double free the host bypasses),
+             * matching the allocation-id guard above. Release BEFORE freeing the
+             * rpcmem buffer so the fd is still valid for fastrpc_munmap. */
+            {
+                const long long fd = g_resident[(size_t)i].fd;
+                const int rrc = helion_resident_registry_release(
+                    &g_map_registry, fd, registry_unmap_hook, nullptr);
+                if (rrc != HEX_OK) {
+                    protocol_abort("buffer_release: registry release fd=" +
+                                   std::to_string(fd) + " rc=" +
+                                   std::to_string(rrc));
+                }
+            }
             resident_erase((size_t)i);
             std::printf(
                 "{\"op\":\"buffer_release\",\"session_id\":\"%s\","
@@ -1462,6 +1532,11 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
             long long want_gen = 0;
             json_num(line, "mapping_generation", &want_gen);
             ++g_mapping_generation;
+            /* F-A3.7: unmap every live storage (reverse order) and clear the
+             * registry before freeing the rpcmem buffers -- the whole session's
+             * mappings go at once on the reset/close path. */
+            helion_resident_registry_reset(&g_map_registry, registry_unmap_hook,
+                                           nullptr);
             resident_clear();
             std::printf(
                 "{\"op\":\"context_reset\",\"session_id\":\"%s\","
@@ -1557,16 +1632,16 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
                 (void)abiv;
                 /* F-A2.2/F-A3.4c: the resident path uses the FD+offset
                  * entrypoint, NOT the legacy pointer helion_hexagon_run. Each
-                 * PRESENT operand fd is registered with fastrpc_mmap so the DSP
-                 * can HAP_mmap it, and the operand is addressed on the DSP as
+                 * PRESENT operand fd was registered ONCE at buffer_alloc so the
+                 * DSP can HAP_mmap it, and the operand is addressed on the DSP as
                  * dsp_base + byte_offset. The packed descriptor carries fd/
-                 * generation/storage/offset/length. Every parsed input is mapped
-                 * and passed (K1: three inputs; K2: two; scalar modes: one) --
-                 * in1/in2 are NO LONGER fd = -1 placeholders. NOTHING is freed
-                 * here: outb stays registered so the next kernel reads it by fd
-                 * -- that is residency. The fastrpc_mmap registration is
-                 * per-invoke and released with fastrpc_munmap after the call;
-                 * the underlying rpcmem buffer stays resident. */
+                 * generation/storage/offset/length. Every parsed input is passed
+                 * (K1: three inputs; K2: two; scalar modes: one) -- in1/in2 are
+                 * NO LONGER fd = -1 placeholders. NOTHING is freed here: outb
+                 * stays registered so the next kernel reads it by fd -- that is
+                 * residency. F-A3.7: the registration lives in the persistent
+                 * session registry, mapped out of the measurement window; this
+                 * hot path only looks up a HIT and never maps or unmaps. */
                 unsigned char d_in[3][HELION_RESIDENT_OPERAND_DESC_BYTES];
                 unsigned char d_out[HELION_RESIDENT_OPERAND_DESC_BYTES];
                 for (int i = 0; i < n_inputs; ++i) {
@@ -1582,80 +1657,41 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
                  * reads it as "no DSP evidence". */
                 unsigned char evidence[HELION_RESIDENT_EVIDENCE_BYTES] = {0};
 
-                /* F-A3.6: register every UNIQUE (fd, generation) exactly once.
-                 * Two aliasing views of one resident allocation share an fd
-                 * (B's real-board P1: activation and qparam are one buffer), so
-                 * a per-operand fastrpc_mmap double-registered that fd and the
-                 * DSP rejected it. The alias-aware plan collapses aliasing
-                 * operands to one mapping while every operand keeps its own
-                 * descriptor + evidence. Consistency (same fd -> same
-                 * generation + storage) is enforced by the plan; a mismatch is
-                 * an abi-band reject and the kernel never runs. */
+                /* F-A3.7: the hot path MAPS NOTHING. Every storage was
+                 * registered once at buffer_alloc, out of the measurement
+                 * window, into the persistent registry. Here we only build the
+                 * operand list and do a map-HIT LOOKUP: each operand must name
+                 * an already-registered (fd, generation, storage) -- aliasing
+                 * views (same fd) collapse to the same entry, a stale generation
+                 * or inconsistent storage is an abi-band reject, and an fd that
+                 * was never prepared is HEX_ERR_RES_UNKNOWN_FD (a PREPARE-contract
+                 * violation, never a lazy map). No DSP map/unmap syscall runs in
+                 * this window -- that is the whole F-A3.7 gain. */
                 helion_resident_map_operand map_ops[
-                    HELION_RESIDENT_MAP_MAX_OPERANDS];
-                ResidentBuffer *rb_by_operand[
                     HELION_RESIDENT_MAP_MAX_OPERANDS];
                 for (int i = 0; i < n_inputs; ++i) {
                     map_ops[i].fd = in_desc[i].fd;
                     map_ops[i].generation = in_desc[i].mapping_generation;
                     map_ops[i].storage_bytes = in_desc[i].storage_bytes;
-                    rb_by_operand[i] = ins[i];
                 }
                 map_ops[n_inputs].fd = out_desc.fd;
                 map_ops[n_inputs].generation = out_desc.mapping_generation;
                 map_ops[n_inputs].storage_bytes = out_desc.storage_bytes;
-                rb_by_operand[n_inputs] = outb;
                 const int n_map_ops = n_inputs + 1;
 
-                helion_resident_map_plan plan;
-                helion_resident_build_map_plan(map_ops, n_map_ops, &plan);
-
-                /* Per unique slot: the allocation base + logical length to
-                 * register. unique_operand_index[u] is the first operand that
-                 * introduced the slot -- its ResidentBuffer holds mem/nbytes. */
-                struct MapCtx {
-                    unsigned char *mem[HELION_RESIDENT_MAP_MAX_OPERANDS];
-                    size_t nbytes[HELION_RESIDENT_MAP_MAX_OPERANDS];
-                } mctx;
-                for (int u = 0; u < plan.n_unique; ++u) {
-                    ResidentBuffer *rb =
-                        rb_by_operand[plan.unique_operand_index[u]];
-                    mctx.mem[u] = rb->mem;
-                    mctx.nbytes[u] = (size_t)rb->nbytes;
-                }
-
-                int mapped_ok = 0;
-                int map_rc = plan.rc;
-                if (plan.rc == HEX_OK) {
-                    /* map/unmap hooks are non-capturing so they convert to the
-                     * plan's C function-pointer types; the executor maps each
-                     * unique fd once and, on any failure, rolls back every fd
-                     * it already registered so the kernel cannot run. */
-                    map_rc = helion_resident_map_plan_apply(
-                        &plan,
-                        [](void *c, int ui, long long fd) -> int {
-                            MapCtx *m = (MapCtx *)c;
-                            return fastrpc_mmap(CDSP_DOMAIN_ID, (int)fd,
-                                                m->mem[ui], 0, m->nbytes[ui],
-                                                FASTRPC_MAP_FD);
-                        },
-                        [](void *c, int ui, long long fd) {
-                            (void)c; (void)ui;
-                            fastrpc_munmap(CDSP_DOMAIN_ID, (int)fd, nullptr, 0);
-                        },
-                        &mctx, &mapped_ok);
-                }
-                const bool all_mapped = (map_rc == HEX_OK);
+                const int lookup_rc = helion_resident_registry_lookup(
+                    &g_map_registry, map_ops, n_map_ops);
+                const bool all_mapped = (lookup_rc == HEX_OK);
                 const char *mapping = all_mapped ? "hit" : "miss";
 
                 const long long t0_us = now_us();
                 int rc;
                 if (!all_mapped) {
-                    /* an fd could not be registered, or two aliasing operands
+                    /* an operand was not resident, or two aliasing operands
                      * disagreed on generation/storage: the kernel never runs,
-                     * the reply is the abi-band reject, the session lives. Any
-                     * unique fd that DID register was already rolled back. */
-                    rc = map_rc;
+                     * the reply is the abi-band reject, the session lives. The
+                     * registry mapped nothing here, so there is nothing to undo. */
+                    rc = lookup_rc;
                 } else {
                     /* Absent inputs (past n_inputs) pass fd = -1 + null desc:
                      * the DSP entry counts the dense present operands and never
@@ -1674,17 +1710,9 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
                         evidence, HELION_RESIDENT_EVIDENCE_BYTES);
                 }
                 const long long invoke_us = now_us() - t0_us;
-                /* Release each UNIQUE fd exactly once -- symmetric with the
-                 * once-per-unique registration above. On the map-failure path
-                 * the executor already rolled back, so there is nothing live to
-                 * release here (mapped_ok == 0). */
-                if (all_mapped) {
-                    for (int u = 0; u < plan.n_unique; ++u) {
-                        fastrpc_munmap(CDSP_DOMAIN_ID, (int)plan.unique_fd[u],
-                                       nullptr, 0);
-                    }
-                }
-                (void)mapped_ok;
+                /* F-A3.7: NO per-invoke unmap. The storage stays mapped in the
+                 * registry across invokes and is released once at
+                 * buffer_release / context_reset / close. */
                 if (rc == HEX_OK) ++g_invoke_ok; else ++g_invoke_fail;
                 ++g_res_invokes;
 

@@ -314,11 +314,20 @@ class TestRunnerRoutesThroughPlanner(unittest.TestCase):
         return src[s:e]
 
     def test_runner_includes_and_calls_planner(self):
+        # SUPERSEDED BY F-A3.7: the per-operand dedup still routes through the
+        # frozen planner, but the map/unmap lifecycle moved OUT of the
+        # invoke_resident hot path into the persistent registry. The planner is
+        # now driven by helion_resident_registry_prepare at buffer_alloc (out of
+        # the measurement window); the hot path only does a map-HIT LOOKUP. So
+        # the planner include + call survive in the TU, but no longer inside the
+        # invoke_resident block. See test_qualcomm_hexagon_f_a3_7_persistent_
+        # mapping.py::TestRunnerPreparesOutOfWindow for the current invariant.
         src = (_DEVICE_DIR / "runner.cpp").read_text()
         self.assertIn("helion_resident_map_plan.h", src)
-        block = self._resident_block()
-        self.assertIn("helion_resident_build_map_plan", block)
-        self.assertIn("helion_resident_map_plan_apply", block)
+        # The planner is still reached -- now through the registry that reuses it
+        # (helion_resident_registry_prepare -> helion_resident_build_map_plan
+        # inside the registry header) for per-prepare operand dedup + consistency.
+        self.assertIn("helion_resident_registry_prepare", src)
 
     def test_runner_no_longer_maps_per_operand(self):
         block = self._resident_block()
