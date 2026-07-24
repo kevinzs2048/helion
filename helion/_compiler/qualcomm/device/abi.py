@@ -163,6 +163,7 @@ HEX_ERR_RES_BAD_DTYPE = 1107  # dtype_code unknown or unsupported for this PoC
 HEX_ERR_RES_BAD_RANK = 1108  # rank outside [1, RESIDENT_MAX_RANK]
 HEX_ERR_RES_BAD_SHAPE = 1109  # numel*itemsize != logical_bytes, or a negative dim
 HEX_ERR_RES_MISALIGNED = 1110  # byte_offset / logical_bytes not a multiple of itemsize
+HEX_ERR_RES_CACHE_MAINT = 1111  # DSP dcache invalidate/flush op failed (K3)
 
 # --- resident residency evidence (F-A2.3 item 2) ---------------------------
 # The DSP fills this fixed-layout record AFTER it maps each fd and resolves each
@@ -297,6 +298,7 @@ ERROR_NAMES = {
     HEX_ERR_RES_BAD_RANK: "resident operand rank outside supported range",
     HEX_ERR_RES_BAD_SHAPE: "resident operand shape disagrees with byte length",
     HEX_ERR_RES_MISALIGNED: "resident byte fields not aligned to element size",
+    HEX_ERR_RES_CACHE_MAINT: "resident DSP dcache maintenance op failed",
 }
 
 # --- dtype rules -------------------------------------------------------------
@@ -384,6 +386,7 @@ def render_c_header() -> str:
             ("HEX_ERR_RES_BAD_RANK", HEX_ERR_RES_BAD_RANK),
             ("HEX_ERR_RES_BAD_SHAPE", HEX_ERR_RES_BAD_SHAPE),
             ("HEX_ERR_RES_MISALIGNED", HEX_ERR_RES_MISALIGNED),
+            ("HEX_ERR_RES_CACHE_MAINT", HEX_ERR_RES_CACHE_MAINT),
         )
     )
     # resident kernel-id -> mode selector: the C dispatcher switches on these

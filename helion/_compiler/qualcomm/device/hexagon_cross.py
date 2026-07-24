@@ -100,10 +100,21 @@ class CrossToolchain:
         )
 
     def include_flags(self, device_dir: Path) -> list[str]:
+        # The QURT compute-arch include dir carries qurt_memory.h (the DSP
+        # dcache-maintenance primitive qurt_mem_cache_clean, F-A3.9 K3). It is
+        # keyed by the DSP arch -- "v73" -> "computev73" -- and holds every
+        # qurt_* sibling the header angle-includes, so a single -I resolves the
+        # whole chain. Absent this, an on-board (`__hexagon__`) build of the
+        # resident skel cannot find <qurt_memory.h> and the native-artifact
+        # gate's cross-compile fails loud.
+        qurt_inc = (
+            f"{self.sdk_root}/rtos/qurt/compute{self.dsp_arch}/include/qurt"
+        )
         return [
             f"-I{self.sdk_root}/incs",
             f"-I{self.sdk_root}/incs/stddef",
             f"-I{self.sdk_root}/ipc/fastrpc/incs",
+            f"-I{qurt_inc}",
             f"-I{device_dir}",
         ]
 
@@ -182,6 +193,13 @@ def build_fingerprint(
         # every resident skel; a change to it must invalidate the object.
         "resident_q8_native_sha256": _sha256_file(
             d / "helion_resident_q8_native.c"),
+        # F-A3.9: the DSP-side cache-maintenance layer is #included (with IMPL)
+        # into skel_wrapper.c and compiled into every resident object; since
+        # wrapper_sha256 hashes only skel_wrapper.c and not its transitive
+        # headers, this header must be fingerprinted on its own or an edit to it
+        # would leave a stale object trusted.
+        "resident_cache_maint_sha256": _sha256_file(
+            d / "helion_resident_cache_maint.h"),
         "compiler": str(toolchain.clang),
         "compiler_version": toolchain.version,
         "dsp_arch": toolchain.dsp_arch,

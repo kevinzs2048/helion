@@ -33,6 +33,7 @@
 #define HEX_ERR_RES_BAD_RANK       1108    /* resident operand rank outside supported range */
 #define HEX_ERR_RES_BAD_SHAPE      1109    /* resident operand shape disagrees with byte length */
 #define HEX_ERR_RES_MISALIGNED     1110    /* resident byte fields not aligned to element size */
+#define HEX_ERR_RES_CACHE_MAINT    1111    /* resident DSP dcache maintenance op failed */
 
 /* resident kernel-id -> DSP mode selector (F-A2.6). The resident dispatcher
  * selects a kernel by mode, not by the kernel-id string; mode 0 is "unset" and

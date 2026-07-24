@@ -145,6 +145,53 @@ static void _desc_dims(const unsigned char *d, long long *shape,
     }
 }
 
+/* F-A3.9: DSP-side cache maintenance (K3). B's C1-C6 silicon matrix proved that
+ * neither the map ORDER (F-A3.7) nor the uncached alloc FLAG (F-A3.8) is a
+ * sufficient condition for K1 bit-exactness; the only fully-passing mechanism is
+ * to invalidate the DCache over each input range before the kernel reads it and
+ * flush the DCache over the output range after it writes. The maintenance LAYER
+ * (range merge by fd + 64B cache-line alignment + strict input-invalidate ->
+ * output-flush ordering) is pure C and compiled everywhere; only the op HOOK
+ * that reaches the DSP primitive is board-only. */
+#define HELION_RESIDENT_CACHE_MAINT_IMPL
+#include "helion_resident_cache_maint.h"
+
+/* DCache maintenance alignment on this v73 target: QURT_SYSENV_L2_CACHE_LINE_SIZE
+ * is 64 bytes (queried at runtime on the board; pinned here per the work order). */
+#define HELION_RESIDENT_CACHE_LINE 64
+
+#ifdef __hexagon__
+/* On the DSP the op hook is the SDK-official primitive qurt_mem_cache_clean over
+ * QURT_MEM_DCACHE (Hexagon SDK 6.5.0.0, rtos/qurt/compute<arch>/include/qurt).
+ * We include qurt_memory.h directly rather than the umbrella qurt.h: it is the
+ * one header that declares qurt_mem_cache_clean + the qurt_mem_cache_op_t/type
+ * enums, and it pulls only qurt_error.h/qurt_types.h/stddef.h (all resolved by
+ * the single QURT -I), so the resident skel does not drag in the 40+ unrelated
+ * qurt_* headers the umbrella carries. There is NO host per-range cache-sync
+ * API in this SDK, so the maintenance runs here on the DSP; the F-A3.8 uncached
+ * flag is not relied on as a correctness proof. */
+#include <qurt_memory.h>
+static int helion_resident_dcache_op(void *ctx, long long addr, long long size,
+                                     int op) {
+    (void)ctx;
+    qurt_mem_cache_op_t qop =
+        (op == HELION_RESIDENT_CACHE_OP_INVALIDATE) ? QURT_MEM_CACHE_INVALIDATE
+      : (op == HELION_RESIDENT_CACHE_OP_FLUSH)      ? QURT_MEM_CACHE_FLUSH
+                                                    : QURT_MEM_CACHE_FLUSH_INVALIDATE;
+    return qurt_mem_cache_clean((qurt_addr_t)addr, (qurt_size_t)size, qop,
+                                QURT_MEM_DCACHE);
+}
+#else
+/* Off-board (host unit builds): there is no DSP cache to maintain, so the op is
+ * a success no-op. This exercises the pure-C ordering/merge/alignment logic
+ * without a QURT dependency and leaves numeric results unperturbed. */
+static int helion_resident_dcache_op(void *ctx, long long addr, long long size,
+                                     int op) {
+    (void)ctx; (void)addr; (void)size; (void)op;
+    return 0;
+}
+#endif
+
 /* F-A2.2 resident FD+offset entrypoint. Each operand arrives as an rpcmem fd +
  * a packed descriptor; the fd is mapped on the DSP with HAP_mmap_get and the
  * operand is addressed strictly as (mapped base) + byte_offset via the pure-C
@@ -313,15 +360,53 @@ int helion_hexagon_run_resident(
     }
 
     if (rc == HEX_OK) {
-        /* Pass every resolved input pointer + its descriptor numel into the
-         * dispatcher. Absent inputs stay null/0 -- the scalar modes read only
-         * in0, the Q8 modes read all three. */
-        rc = helion_resident_kernel_entry(
-            mode, M, N, K, eps,
-            (const unsigned char *)in_ptr[0], (int)in_numel[0],
-            (const unsigned char *)in_ptr[1], (int)in_numel[1],
-            (const unsigned char *)in_ptr[2], (int)in_numel[2],
-            (unsigned char *)ptrOut, (int)nO);
+        /* F-A3.9 INPUT seam: before the kernel reads, invalidate the DCache
+         * over every input range so the DSP core observes the freshly-copied
+         * host bytes rather than a stale cached line. Ranges sharing an fd (the
+         * act + qparam sub-ranges of the 776B envelope) merge into a single
+         * 64B-aligned invalidate; distinct fds stay separate. A maintenance
+         * failure is HEX_ERR_RES_CACHE_MAINT -- the kernel does NOT run. */
+        helion_resident_cache_ledger cache_ledger;
+        helion_resident_cache_ledger_init(&cache_ledger);
+        helion_resident_cache_range in_ranges[3];
+        for (int i = 0; i < n_inputs; ++i) {
+            in_ranges[i].fd = in_fds[i];
+            in_ranges[i].addr = in_ptr[i];
+            in_ranges[i].byte_offset =
+                _desc_i64(in_descs[i], HELION_RESIDENT_DESC_OFF_BYTE_OFFSET);
+            in_ranges[i].span =
+                _desc_i64(in_descs[i], HELION_RESIDENT_DESC_OFF_LOGICAL_BYTES);
+            in_ranges[i].storage_bytes =
+                _desc_i64(in_descs[i], HELION_RESIDENT_DESC_OFF_STORAGE_BYTES);
+        }
+        rc = helion_resident_cache_invalidate_inputs(
+            in_ranges, n_inputs, HELION_RESIDENT_CACHE_LINE,
+            helion_resident_dcache_op, 0, &cache_ledger);
+
+        if (rc == HEX_OK) {
+            /* Pass every resolved input pointer + its descriptor numel into the
+             * dispatcher. Absent inputs stay null/0 -- the scalar modes read
+             * only in0, the Q8 modes read all three. */
+            rc = helion_resident_kernel_entry(
+                mode, M, N, K, eps,
+                (const unsigned char *)in_ptr[0], (int)in_numel[0],
+                (const unsigned char *)in_ptr[1], (int)in_numel[1],
+                (const unsigned char *)in_ptr[2], (int)in_numel[2],
+                (unsigned char *)ptrOut, (int)nO);
+        }
+
+        if (rc == HEX_OK) {
+            /* F-A3.9 OUTPUT seam: after the kernel wrote the output, flush the
+             * DCache over its range so the host readback (and a K1->K2 hand-off
+             * that consumes the output by reference) sees the DSP's writes. */
+            rc = helion_resident_cache_flush_output(
+                fdOut, ptrOut,
+                _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_BYTE_OFFSET),
+                _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_LOGICAL_BYTES),
+                _desc_i64(descOut, HELION_RESIDENT_DESC_OFF_STORAGE_BYTES),
+                HELION_RESIDENT_CACHE_LINE, helion_resident_dcache_op, 0,
+                &cache_ledger);
+        }
     }
 
     for (int i = 0; i < n_inputs; ++i) HAP_mmap_put(in_fds[i]);

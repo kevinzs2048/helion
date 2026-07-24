@@ -98,15 +98,23 @@ class TestWrapperSourceGuard(unittest.TestCase):
 
     def test_resident_entry_is_not_conditional_on_the_mode(self):
         # run_resident is the supported path in BOTH modes -- it must not sit
-        # inside a HELION_RESIDENT_ONLY guard.
+        # inside a HELION_RESIDENT_ONLY guard. Walk the preprocessor directive
+        # stack up to the entry and assert no RESIDENT_ONLY guard is still open;
+        # unrelated conditionals (e.g. the K3 `#ifdef __hexagon__` cache-op
+        # seam) are tracked on the stack but do not trip this check.
         src = self._src()
         entry = src.index("int helion_hexagon_run_resident(")
-        # no #ifdef/#ifndef HELION_RESIDENT_ONLY opens before the entry and
-        # stays unclosed across it.
-        head = src[:entry]
-        self.assertEqual(head.count("#ifdef HELION_RESIDENT_ONLY"),
-                         head.count("#endif") - head.count("#ifndef HELION_RESIDENT_ONLY"),
-                         "run_resident must not be inside a resident-only guard")
+        stack: list[bool] = []  # one entry per open #if*, True iff RESIDENT_ONLY
+        for line in src[:entry].splitlines():
+            s = line.strip()
+            if s.startswith("#ifdef") or s.startswith("#ifndef") or s.startswith("#if"):
+                stack.append("HELION_RESIDENT_ONLY" in s)
+            elif s.startswith("#endif"):
+                if stack:
+                    stack.pop()
+        self.assertFalse(
+            any(stack),
+            "run_resident must not be inside a resident-only guard")
 
 
 def _build_wrapper_native(resident_only: bool) -> ctypes.CDLL:
