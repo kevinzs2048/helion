@@ -32,6 +32,7 @@ from .hexagon_cross import CrossCompileError
 from .hexagon_cross import _sha256_file
 from .hexagon_cross import _sha256_text
 from .hexagon_cross import device_dir
+from .hexagon_session_observe import ObservableSessionMixin
 
 RUNNER_NAME = "helion_runner"
 # Version of the host<->runner JSON control protocol. SEPARATE from the wire ABI
@@ -458,7 +459,7 @@ class SessionState(str, Enum):
     INVALIDATED = "invalidated"
 
 
-class ResidentSession:
+class ResidentSession(ObservableSessionMixin):
     """One long-lived runner process holding one FastRPC domain handle.
 
     Opening a domain is expensive, so production wants it held across invokes.
@@ -495,6 +496,12 @@ class ResidentSession:
         self.runner_bin = runner_bin
         self.build_id = build_id
         self.session_id = session_id or ("s" + uuid.uuid4().hex[:12])
+        # F-A4.5.1: the production session carries the SAME host-side observation
+        # contract as the FakeSession runner models -- one named event log, the
+        # single shared `record_request_event` hook. Counts for the two-arm soak
+        # window then derive from this session's REAL request events, so the soak
+        # entry drives a plain ResidentSession (no B-authored recording subclass).
+        self._init_observation()
         # Authoritative provenance: this session owns a real adb/FastRPC
         # transport to a live DSP, so a resident success it reports is a board
         # result and must carry the DSP-sourced FD+offset marker. An in-process
@@ -582,6 +589,11 @@ class ResidentSession:
 
     def _request(self, payload: dict[str, object], timeout: float) -> dict[str, object]:
         assert self._proc is not None and self._proc.stdin is not None
+        # F-A4.5.1: record one real request event per request, at the SAME
+        # timepoint as the FakeSession (top of `_request`, before the write), so
+        # each request is recorded exactly once. Host-side only -- the recorded
+        # op name is the payload's own `op`; nothing is added to the wire payload.
+        self.record_request_event(payload["op"])
         self._request_id += 1
         payload = {
             **payload,

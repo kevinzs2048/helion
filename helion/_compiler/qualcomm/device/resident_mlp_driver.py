@@ -550,6 +550,45 @@ def _event_count(session, op: str, start: int = 0, end: int | None = None) -> in
     return session.event_log.count(op, start, end)
 
 
+def _carries_shared_hook(cls) -> bool:
+    """True iff ``cls`` inherits the ONE mixin hook object (method identity).
+
+    A class satisfies the contract only by mixing in ``ObservableSessionMixin``
+    -- so its ``record_request_event`` IS the mixin's single method object, not a
+    parallel re-implementation. This is what makes ``same_hook_both_sessions``
+    a derived fact rather than a hardcoded claim.
+    """
+    from .hexagon_session_observe import ObservableSessionMixin
+    return (getattr(cls, "OBSERVATION_CONTRACT", None) == OBSERVATION_CONTRACT_NAME
+            and getattr(cls, OBSERVATION_HOOK_NAME, None)
+            is ObservableSessionMixin.record_request_event)
+
+
+def _observation_contract_evidence(session) -> dict:
+    """Derive the observation-contract evidence from ACTUAL class capabilities.
+
+    ``implemented_by`` lists the production ``ResidentSession`` plus the runtime
+    session's own class, and ``same_hook_both_sessions`` is TRUE only when BOTH
+    the production session class and the runtime session carry the mixin's single
+    shared hook object. Nothing here is hardcoded True -- if either side lost the
+    shared hook the evidence would say so.
+    """
+    from .hexagon_runner import ResidentSession
+
+    runtime_cls = type(session)
+    implementers = {ResidentSession, runtime_cls}
+    implemented_by = sorted(c.__name__ for c in implementers)
+    same_hook = all(_carries_shared_hook(c) for c in implementers)
+    return {
+        "name": OBSERVATION_CONTRACT_NAME,
+        "implemented_by": implemented_by,
+        "hook": OBSERVATION_HOOK_NAME,
+        "same_hook_both_sessions": same_hook,
+        "counts_source": "request_events",
+        "derived_from_ops_list_attribute": False,
+    }
+
+
 def run_mlp_two_arm_soak(session, fixture: dict, n_arms: int = 28) -> dict:
     """Run the REAL 7-kernel two-arm perf schedule over ONE sealed 10-role pool,
     board-free. Half resident + half baseline arms, AB/BA. The warm window does
@@ -702,15 +741,14 @@ def telemetry_evidence_bundle(session, soak: dict) -> dict:
     invoke_order = list(resident_ledger["invoke_order"])
     distinct = sorted(soak["distinct_out_shas"])
 
+    # Derive the contract-implementer facts from ACTUAL class capabilities, not a
+    # hardcoded assertion. Both the production ResidentSession and the in-process
+    # FakeSession runner model must carry the mixin's single shared hook object;
+    # `same_hook_both_sessions` is TRUE only if that identity actually holds.
+    contract = _observation_contract_evidence(session)
+
     return {
-        "observation_contract": {
-            "name": OBSERVATION_CONTRACT_NAME,
-            "implemented_by": [type(session).__name__],
-            "hook": OBSERVATION_HOOK_NAME,
-            "same_hook_both_sessions": True,
-            "counts_source": "request_events",
-            "derived_from_ops_list_attribute": False,
-        },
+        "observation_contract": contract,
         "event_derivation": {
             "counts_match_event_replay": (
                 sum(c["total"] for c in op_counts.values()) == total_events),

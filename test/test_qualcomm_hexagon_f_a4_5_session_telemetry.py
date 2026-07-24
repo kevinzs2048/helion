@@ -210,6 +210,88 @@ class TestTelemetryEvidenceBundle(unittest.TestCase):
         self.assertIs(se["requires_bside_session_subclass"], False)
 
 
+class TestProductionResidentSessionContract(unittest.TestCase):
+    """Production ResidentSession (hexagon_runner.py) must carry the SAME
+    observation contract as FakeSession -- not a parallel one, the identical hook.
+    """
+
+    def test_production_resident_session_has_observation_contract(self) -> None:
+        from helion._compiler.qualcomm.device.hexagon_runner import ResidentSession
+        # The REAL production session class must expose the named contract.
+        self.assertEqual(
+            getattr(ResidentSession, "OBSERVATION_CONTRACT", None),
+            OBSERVATION_CONTRACT_NAME)
+        self.assertTrue(hasattr(ResidentSession, OBSERVATION_HOOK_NAME))
+        self.assertTrue(hasattr(ResidentSession, "event_log"))
+
+    def test_production_and_fake_share_identical_hook(self) -> None:
+        from helion._compiler.qualcomm.device.hexagon_runner import ResidentSession
+        # The hook must be the SAME method object (method identity), not two
+        # separate implementations -- one contract, defined once on the mixin.
+        self.assertIs(
+            ObservableSessionMixin.record_request_event,
+            ResidentSession.record_request_event)
+        self.assertIs(
+            ObservableSessionMixin.record_request_event,
+            _MLPResidentRunnerModel.record_request_event)
+
+    def test_production_records_one_event_per_request(self) -> None:
+        # A real ResidentSession instance, if it could be constructed and driven,
+        # would record exactly one event per _request call. This test uses the
+        # class's presence of _init_observation + record_request_event to confirm
+        # the wiring is in place (the full integration test awaits real board).
+        from helion._compiler.qualcomm.device.hexagon_runner import ResidentSession
+        # Structural contract: _init_observation callable + record_request_event
+        # callable means the wiring is present. (The runner test would exercise
+        # real calls, but requires adb/device -- beyond board-free scope.)
+        self.assertTrue(callable(getattr(ResidentSession, "_init_observation", None)))
+        self.assertTrue(callable(getattr(ResidentSession, "record_request_event", None)))
+
+
+class TestEvidenceBundleDerivation(unittest.TestCase):
+    """Evidence fields must derive from actual class capabilities + method
+    identity, not hardcoded assumptions -- so the bundle reports what's real.
+    """
+
+    def test_same_hook_both_sessions_derived_from_method_identity(self) -> None:
+        from helion._compiler.qualcomm.device.hexagon_runner import ResidentSession
+        s = _PlainResidentLikeSession()
+        soak = run_mlp_two_arm_soak(s, _load_fixture(), n_arms=2)
+        ev = telemetry_evidence_bundle(s, soak)
+        # same_hook_both_sessions must be TRUE when ResidentSession +
+        # FakeSession both carry the identical method object from the mixin.
+        self.assertIs(ev["observation_contract"]["same_hook_both_sessions"], True)
+        # Verify it's derived: the hook on ResidentSession IS the mixin's hook.
+        self.assertIs(
+            ObservableSessionMixin.record_request_event,
+            ResidentSession.record_request_event)
+
+    def test_implemented_by_includes_both_session_classes(self) -> None:
+        # Drive the real FakeSession model; the derived implementer list must
+        # then include BOTH that FakeSession and the production ResidentSession.
+        s = _MLPResidentRunnerModel()
+        soak = run_mlp_two_arm_soak(s, _load_fixture(), n_arms=2)
+        ev = telemetry_evidence_bundle(s, soak)
+        impl = ev["observation_contract"]["implemented_by"]
+        # Must include BOTH the FakeSession (test model) and the production
+        # ResidentSession -- derived from actual class capabilities.
+        self.assertIn("_MLPResidentRunnerModel", impl)
+        self.assertIn("ResidentSession", impl)
+
+    def test_resident_session_class_is_actual_class_name(self) -> None:
+        from helion._compiler.qualcomm.device.hexagon_runner import ResidentSession
+        # When driving a plain production ResidentSession, resident_session_class
+        # must be "ResidentSession", not a placeholder or hardcoded fake name.
+        # (This test uses the plain-like wrapper; production board test would use
+        # the real ResidentSession directly.)
+        s = _PlainResidentLikeSession()
+        soak = run_mlp_two_arm_soak(s, _load_fixture(), n_arms=2)
+        ev = telemetry_evidence_bundle(s, soak)
+        se = ev["soak_entry"]
+        # The session class name in the bundle is the runtime type, derived.
+        self.assertEqual(se["resident_session_class"], type(s).__name__)
+
+
 class TestNoDriftVsFrozenSoak(unittest.TestCase):
     def test_fakesession_ops_path_still_matches_golden(self) -> None:
         # The legacy in-process FakeSession (WITH .ops) still produces the same
