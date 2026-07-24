@@ -8,13 +8,24 @@
 Q8-驻留证据链的唯一复现入口。它**仅为文档** —— 不改动任何 compiler 代码、
 driver、protocol、golden 或 Worker-B 判据物料。
 
-## 0. 撰写时状态（2026-07-24）
+## 0. 撰写时状态（2026-07-25）
 
 | 项目 | 状态 | 锚点 |
 |---|---|---|
 | F-A3.9 DSP 侧 K3 dcache 维护 | **5/5 硅片 bit-exact —— 稳定点** | code `dc5cac7c` / HANDOFF `05b07e34` |
 | F-A3.11 四角色双臂生产池 | 真板 **生命周期 soak PASS** | code `94dfbd0f` / final `4f1eca7c` |
-| 性能（12 对 AB/BA） | **NO_PROMOTE —— 已正式归档** | Worker-B commit `fc657a1d` |
+| F-A3 性能（12 对 AB/BA，融合单层 Q8） | **NO_PROMOTE —— 已正式归档** | Worker-B commit `fc657a1d` |
+| **F-A4 七核 MLP thin-slice** | 真板 **正确性 + 生命周期 + 性能 PASS → PROMOTE** | code `835ae585` / HANDOFF `cdcbd3f7`；B 证据 `f36c18e8` |
+
+七核 GPT-2 layer-0 MLP thin-slice（F-A4：
+`c_fc+bias → GELU → requant → c_proj+bias → residual`，M=1）现已在硅片
+（QCS8550 / Hexagon v73）上**越过冻结的性能门** —— 见 §7。这是 Phase F 首个
+PROMOTE。它取代了 §5 中融合单层 Q8 链的 F-A3 NO_PROMOTE 结果：更长的驻留 MLP 链
+消除了把融合链封顶在 17.76% 的六次中间态 host 往返。
+
+**PROMOTE 的范围：** 它认证的是**相对 host-roundtrip baseline 的 M=1 单层 MLP
+thin-slice**。它**不**认证 attention、KV / 激活驻留、完整 decode 或端到端
+token/s。Phase F **未**结题。
 
 Worker-B 已关闭 F-B4.9 测量溯源审计，并在 commit `fc657a1d` 正式归档结果。
 基于正式池化入口（`b_board_perf_pooled.py`，B 维护）的 12 对 AB/BA 试验是
@@ -144,12 +155,40 @@ Worker-B 关闭了 F-B4.9 测量溯源审计（被测 driver 身份与保存的�
 —— 这正是 `PHASE_F_A4A_MLP_RESIDENCY_DESIGN.md` 中所勘察的更长多内核 MLP 链的
 动机。
 
-## 6. 本文件不做什么
+## 7. F-A4 七核 MLP thin-slice —— 真板 PROMOTE（Worker-B `f36c18e8`）
+
+F-A4 链把 §2–§5 的融合单层 Q8 切片扩展为完整的 GPT-2 layer-0 MLP 子段，作为
+经 `__torch_dispatch__` 的七核驻留链运行（冻结 F-B5.2 invoke 顺序
+`513 → 514 → 515 → 516 → 517 → 514 → 519`；mode 514 被两次 bias-add 复用）。
+Worker-A 的无板候选为 `835ae585`（code）+ `cdcbd3f7`（HANDOFF）；其在单一密封
+10 角色 / 12 bucket 池上的 28 臂双臂 soak 由
+`test/test_qualcomm_hexagon_f_a4_4_two_arm_soak.py` 无板复现。
+
+Worker-B 绑定该候选对象、用自有 driver 独立重导账本、在 QCS8550 / Hexagon v73
+上跑板试验，并在 commit **`f36c18e8`** 归档裁决（Worker-A 记录于此以备溯源；
+Worker-A 不跑板）：
+
+- 确定性 smoke：dispatcher 顺序 + 最终 residual_out 字节精确
+  （`fed2f5f4…575ecc`），传输账本 2 H2D / 1 D2H / 0 中间态 —— **PASS**
+- 单 session 28 臂生命周期 soak：window 零物理变化、池无容量增长、
+  acquire == recycle、close 后归零 —— **PASS**
+- 冻结性能试验（2 warmup/arm + 12 对 AB/BA，20% 中位门，加速比 CI95
+  下界 ≥ 1.0）：**PROMOTE**
+  - 配对**中位墙钟增益 29.81%**（≥ 20% 中位门 → PASS）
+  - **加速比 CI95 下界 1.3755**（≥ 1.0 → PASS）
+
+**解读。** 这是相对 host-roundtrip baseline 测得的 M=1 单层 MLP thin-slice
+（baseline 臂把六个中间态边界逐个 D2H → 池化 host scratch → H2D）。29.81% 增益
+是驻留链把这六个边界留在设备上的优势。它只认证 MLP 微流水 —— 不认证 attention、
+KV 驻留或端到端 decode。
+
+## 8. 本文件不做什么
 
 - 不改动 pool、dispatcher、driver、protocol、golden 或 statistics。
-- 不改动任何 Worker-B-bound A 候选（`94dfbd0f` / `4f1eca7c`）。
+- 不改动任何 Worker-B-bound A 候选（F-A3 的 `94dfbd0f` / `4f1eca7c`；
+  F-A4 的 `835ae585` / `cdcbd3f7`）。
 - 作为独立的 **docs-only** 提交提交。
 
-**Phase F 未结题** —— 完整 decode、KV/激活驻留、端到端 token/s 仍未完成，
-且这条融合单层链上 20% 中位性能门未达成。
+**Phase F 未结题。** F-A4 PROMOTE 只认证 M=1 单层 MLP thin-slice。attention、
+KV / 激活驻留、完整 decode 与端到端 token/s 仍未实现。
 

@@ -12,13 +12,26 @@ Q8-residency evidence chain on the Qualcomm Hexagon (DSP6 v73) backend. It is
 **documentation only** — it changes no compiler code, driver, protocol, golden,
 or Worker-B judge material.
 
-## 0. Status at time of writing (2026-07-24)
+## 0. Status at time of writing (2026-07-25)
 
 | item | state | anchor |
 |---|---|---|
 | F-A3.9 DSP-side K3 dcache maintenance | **5/5 silicon bit-exact — STABLE POINT** | code `dc5cac7c` / HANDOFF `05b07e34` |
 | F-A3.11 four-role two-arm production pool | real-board **lifecycle soak PASS** | code `94dfbd0f` / final `4f1eca7c` |
-| Performance (12-pair AB/BA) | **NO_PROMOTE — FORMALLY ARCHIVED** | Worker-B commit `fc657a1d` |
+| F-A3 performance (12-pair AB/BA, fused single-layer Q8) | **NO_PROMOTE — FORMALLY ARCHIVED** | Worker-B commit `fc657a1d` |
+| **F-A4 seven-kernel MLP thin-slice** | real-board **correctness + lifecycle + performance PASS → PROMOTE** | code `835ae585` / HANDOFF `cdcbd3f7`; B evidence `f36c18e8` |
+
+The seven-kernel GPT-2 layer-0 MLP thin-slice (F-A4:
+`c_fc+bias → GELU → requant → c_proj+bias → residual`, M=1) has now **cleared
+the frozen performance bar on silicon (QCS8550 / Hexagon v73)** — see §7. This
+is the first Phase-F PROMOTE. It supersedes the F-A3 NO_PROMOTE result for the
+fused single-layer Q8 chain (§5): the longer resident MLP chain removes the six
+intermediate host round-trips that capped the fused chain at 17.76%.
+
+**Scope of the PROMOTE:** it certifies the **M=1 single-layer MLP thin-slice**
+relative to a host-roundtrip baseline. It does **not** certify attention, KV /
+activation residency, full decode, or end-to-end token/s. Phase F is **not**
+concluded.
 
 Worker-B has closed the F-B4.9 measurement-provenance audit and formally
 archived the result at commit `fc657a1d`. The 12-pair AB/BA trial over the
@@ -154,13 +167,44 @@ Not re-run; the 20% bar is unchanged. The resident path does not clear the 20%
 median wall-gain bar on this fused single-layer chain — motivating the longer
 multi-kernel MLP chain surveyed in `PHASE_F_A4A_MLP_RESIDENCY_DESIGN.md`.
 
-## 6. What this file does NOT do
+## 7. F-A4 seven-kernel MLP thin-slice — real-board PROMOTE (Worker-B `f36c18e8`)
+
+The F-A4 chain extends the fused single-layer Q8 slice of §2–§5 to the full
+GPT-2 layer-0 MLP subsegment, run as a seven-kernel resident chain through
+`__torch_dispatch__` (frozen F-B5.2 invoke order
+`513 → 514 → 515 → 516 → 517 → 514 → 519`; mode 514 reused for both bias-adds).
+Worker-A's board-free candidate is `835ae585` (code) + `cdcbd3f7` (HANDOFF);
+its 28-arm two-arm soak over one sealed 10-role / 12-bucket pool is reproduced
+board-free by `test/test_qualcomm_hexagon_f_a4_4_two_arm_soak.py`.
+
+Worker-B bound that candidate object, re-derived the ledgers with its own
+driver, ran the board trial on QCS8550 / Hexagon v73, and archived the verdict
+at commit **`f36c18e8`** (Worker-A records it here for provenance; Worker-A does
+not run the board):
+
+- deterministic smoke: dispatcher order + final residual_out byte-exact
+  (`fed2f5f4…575ecc`), transfer ledger 2 H2D / 1 D2H / 0 intermediate — **PASS**
+- single-session 28-arm lifecycle soak: window zero physical churn, pool no
+  capacity growth, acquire == recycle, close-to-zero — **PASS**
+- frozen performance trial (2 warmup/arm + 12 AB/BA pairs, 20% median bar,
+  CI95 speedup lower-bound ≥ 1.0): **PROMOTE**
+  - paired **median wall gain 29.81%** (≥ 20% median bar → PASS)
+  - **speedup CI95 lower bound 1.3755** (≥ 1.0 → PASS)
+
+**Interpretation.** This is the M=1 single-layer MLP thin-slice measured against
+a host-roundtrip baseline (the baseline arm bounces each of the six inter-kernel
+boundaries D2H → pooled host scratch → H2D). The 29.81% gain is the resident
+chain's advantage from keeping those six boundaries on-device. It certifies the
+MLP micro-pipeline only — not attention, KV residency, or end-to-end decode.
+
+## 8. What this file does NOT do
 
 - It does not modify pool, dispatcher, driver, protocol, golden, or statistics.
-- It does not change any Worker-B-bound A candidate (`94dfbd0f` / `4f1eca7c`).
+- It does not change any Worker-B-bound A candidate (`94dfbd0f` / `4f1eca7c`
+  for F-A3; `835ae585` / `cdcbd3f7` for F-A4).
 - It is committed as an independent **docs-only** commit.
 
-**Phase F is not concluded** — full decode, KV/activation residency, and
-end-to-end token/s remain, and the 20% median perf bar is unmet on this fused
-single-layer chain.
+**Phase F is not concluded.** The F-A4 PROMOTE certifies only the M=1
+single-layer MLP thin-slice. Attention, KV / activation residency, full decode,
+and end-to-end token/s remain unimplemented.
 
