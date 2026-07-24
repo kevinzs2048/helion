@@ -1,0 +1,152 @@
+<!-- Worker-A docs-only. Board-free, no compiler/driver/B-file changes. This
+     file records HOW to reproduce the frozen Phase F-A3 residency evidence; it
+     does NOT alter any B-bound A candidate (code 94dfbd0f / final 4f1eca7c). -->
+
+# Phase F-A3 Q8 Residency — Reproduction Guide
+
+This document is the single reproduction entry point for the frozen Phase F-A3
+Q8-residency evidence chain on the Qualcomm Hexagon (DSP6 v73) backend. It is
+**documentation only** — it changes no compiler code, driver, protocol, golden,
+or Worker-B judge material.
+
+## 0. Status at time of writing (2026-07-24)
+
+| item | state | anchor |
+|---|---|---|
+| F-A3.9 DSP-side K3 dcache maintenance | **5/5 silicon bit-exact — STABLE POINT** | code `dc5cac7c` / HANDOFF `05b07e34` |
+| F-A3.11 four-role two-arm production pool | real-board **lifecycle soak PASS** | code `94dfbd0f` / final `4f1eca7c` |
+| Performance (12-pair AB/BA) | **candidate NO_PROMOTE — NOT yet archived as final** | pending B entry/evidence provenance audit |
+
+The 17.76% median wall-gain result is recorded here as a **candidate** only.
+It becomes the final archived performance conclusion **after** Worker-B closes
+the F-B4.9 measurement-provenance audit (tested-driver identity == saved
+script, measurement semantics unchanged, median/CI95/verdict re-derivable from
+the 12-pair raw). Until that closes, do not cite 17.76% as a settled verdict.
+
+## 1. Environment
+
+- Repo: `/home/kevin/helion-torch`, branch `phase-f-device-tensor`.
+- Conda env `main` (PyTorch 2.12 nightly). Activate:
+  `source ~/miniconda3/etc/profile.d/conda.sh; conda activate main`.
+- Board-free reproduction needs **no silicon** — the `_Q8ResidentRunnerModel`
+  faithful op-recording model stands in for the runner.
+- Silicon reproduction (§4) needs the Hexagon v73 board; see Worker-B's board
+  access notes. Worker-A does **not** run the board (standing constraint).
+
+## 2. Golden material — one-time bit-exact regeneration
+
+The residency executor consumes only the *quantized* material (776 B activation
+envelope + int8 weight blob + fp32 bias), so the golden fixture is generated
+**once** from an A-owned GPT-2 checkpoint and committed; unit tests load the
+fixture rather than re-running the model.
+
+**Source checkpoint (A-owned, no Worker-B branch dependency):** cached
+HuggingFace `openai-community/gpt2`
+(`~/.cache/huggingface/hub/models--openai-community--gpt2/…/607a30d7…`,
+blob `248dfc39…`) + torchao 0.17 + transformers 5.0.
+
+**Quantization recipe (reproduces B's frozen F-B3.1 golden):** torchao
+`Int8DynamicActivationIntxWeightConfig` — weight int8, `PerGroup(256)`,
+SYMMETRIC; activation ASYMMETRIC int8 `[-128,127]`. `a_u8 = q_s8 + 128`,
+`zp_u8 = zp_s8 + 128` (cast q to int64 **before** `+128` — `int8+128`
+overflows). Activation = layer-0 `mlp.c_fc` forward-pre-hook input, last token
+of prompt `"The DSP runs the projections."`.
+
+**Numeric definition:**
+`pre_bias = ascale · Σ_d wscale·fp32(corrected)`, D ascending, separate mul/add,
+`ascale` applied once at the end; `corrected = raw_u8_dot − zp_u8·sumw`.
+`final = pre_bias + bias`, op-by-op fp32.
+Content SHA = `sha256(np.ascontiguousarray(x).tobytes(order="C"))` (NOT `.npy`
+bytes).
+
+**Frozen golden content-byte SHAs (all 10, bit-exact):**
+
+| tensor | sha256 (prefix) |
+|---|---|
+| act_u8 | `e621e220…` |
+| act_qs8 | `664b3735…` |
+| ascale | `3e713bff…` |
+| azp_s8 | `cf27bd0d…` |
+| azp_u8 | `cfc66af7…` |
+| wscale | `76d94346…` |
+| w_logical | `ec6e4c78…` |
+| bias | `d71a74a2…` |
+| **pre_bias** (K1 output) | `fa009507…` |
+| **final** (K2 output, golden Z) | `6c26bf5a9db3bfcdf380d4aec901242301acc86f287779135db1164765cfc00c` |
+
+The golden Z SHA `6c26bf5a…cfc00c` is the invariant every board-free and
+silicon reproduction below asserts against.
+
+## 3. Board-free reproduction
+
+Slice dimensions: `_M=1` (single decode token), `_K=768` (GPT-2 hidden),
+`_N=3072` (MLP inner, 4×768). Activation envelope = 776 B (768 B act uint8 +
+8 B qparam). K1 = mode 513 `q8_projection_m1`; K2 = mode 514 `bias_add_f32`.
+
+### 3.1 F-A3.9 correctness (stable point)
+
+```bash
+source ~/miniconda3/etc/profile.d/conda.sh; conda activate main
+cd /home/kevin/helion-torch
+python -m pytest test/test_qualcomm_hexagon_f_a3_3_driver.py -q
+```
+Reproduces the K1→K2 chain through `__torch_dispatch__` (dispatch trace
+513→514) and asserts final == golden Z `6c26bf5a…cfc00c`.
+
+### 3.2 F-A3.11 four-role two-arm pool soak (board-free)
+
+```bash
+python -m pytest test/test_qualcomm_hexagon_f_a3_11_two_arm_pool.py -q
+```
+Drives `run_q8_two_arm_soak(_Q8ResidentRunnerModel(), _load_fixture(), n_arms=28)`
+— 14 resident + 14 baseline arms, AB/BA counterbalanced, one sealed session.
+Expected ledger:
+
+| quantity | value |
+|---|---|
+| window buffer_alloc / release / mmap / munmap | 0 / 0 / 0 / 0 |
+| per-role acquire (env / pre_bias / final / host_roundtrip_temp) | 28 / 28 / 28 / 14 |
+| per-role recycle | == acquire |
+| n_miss | 0 |
+| high_water | 3 (reported actual) |
+| all_bitexact vs golden Z | True |
+| live_after_close | 0 |
+
+## 4. Silicon reproduction (Worker-B track — recorded for provenance)
+
+Worker-A does not run the board. These are the frozen Worker-B silicon results
+that anchor the two claims in §0; recorded here so the reproduction chain is
+complete end to end.
+
+- **F-A3.9 correctness (5/5 stable):** live Hexagon v73 (`192.168.31.249:5555`),
+  5/5 bit-exact board smoke — pre_bias `fa009507…`, final `6c26bf5a…`. K3 DSP
+  cache PASS; `qurt_mem_cache_clean` resolved on-DSP (undefined-external `U`,
+  not a host stub). Archived `FA39_CORRECTNESS_PASS.json` (F-B4.7 `3e6619e9`).
+- **F-A3.11 lifecycle soak (PASS):** 28-arm board soak on Hexagon v73, silicon
+  op ledger **identical** to the board-free ledger in §3.2 (window 0 churn,
+  per-role 28/28/28/14, n_miss=0, high_water=3, both arms bit-exact vs golden Z,
+  live_after_close=0). Pool exhaustion (the F-B4.7
+  `PERF_INFRA_ERROR / resident_pool_exhausted`) is **gone** on silicon.
+
+## 5. Performance — candidate, pending B provenance audit
+
+The one authorized 12-pair AB/BA trial over the sealed four-role pool produced a
+**candidate NO_PROMOTE**: median wall gain **17.76%** (< 20% median bar → FAIL);
+speedup CI95 lower bound **1.146** (≥ 1.0 → PASS). Recorded here as candidate
+only. It is written as the final archived performance conclusion **after**
+Worker-B closes the F-B4.9 measurement-provenance audit (tested-driver identity
+matches the saved script, measurement semantics unchanged, median/CI95/verdict
+independently re-derivable from the raw). If that provenance cannot be shown,
+the trial is classified an experiment-validity ERROR rather than any PROMOTE /
+NO_PROMOTE.
+
+## 6. What this file does NOT do
+
+- It does not modify pool, dispatcher, driver, protocol, golden, or statistics.
+- It does not change any Worker-B-bound A candidate (`94dfbd0f` / `4f1eca7c`).
+- It is committed as an independent **docs-only** commit.
+
+**Phase F is not concluded** — full decode, KV/activation residency, and
+end-to-end token/s remain, and the 20% median perf bar is unmet on this fused
+single-layer chain.
+
