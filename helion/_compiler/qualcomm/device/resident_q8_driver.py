@@ -33,7 +33,9 @@ import torch
 
 from . import abi
 from . import hexagon_torch as ht
+from .hexagon_device_tensor import HexagonAllocator
 from .hexagon_device_tensor import HexagonDeviceContext
+from .hexagon_device_tensor import HexagonSessionPool
 
 _M, _K, _N = 1, 768, 3072
 _K1_KERNEL_ID = "f_a3_q8_projection_m1"
@@ -49,6 +51,31 @@ _GOLDEN_Z_SHA = (
     "6c26bf5a9db3bfcdf380d4aec901242301acc86f287779135db1164765cfc00c")
 _PRE_BIAS_REF_SHA = (
     "fa00950724fb110b0701f2ad7aa1ece51ef2c464abef1d2f0b21c015e26353fe")
+
+# F-A3.10: the two churning outputs the dispatched chain acquires from the
+# host-side pool -- K1's resident pre_bias and K2's resident final, both
+# fp32[M,N]. They are DISTINCT roles: byte-identical footprint, but a pool must
+# never hand one role's slot to the other. (baseline_temp, a third fp32[M,N]
+# role, lives only in the perf harness's host-roundtrip baseline, not in this
+# resident chain.)
+POOL_ROLES = {
+    ht.POOL_ROLE_PRE_BIAS: {
+        "role": ht.POOL_ROLE_PRE_BIAS, "dtype": "fp32", "shape": (_M, _N)},
+    ht.POOL_ROLE_FINAL: {
+        "role": ht.POOL_ROLE_FINAL, "dtype": "fp32", "shape": (_M, _N)},
+}
+
+
+def reserve_q8_pool(pool: HexagonSessionPool, count: int = 1) -> None:
+    """Physically reserve one slot per churning role -- pre-warmup, pre-seal.
+
+    This is the ONLY place the residency chain does ``buffer_alloc`` for its
+    outputs: after ``pool.seal()`` the 28-chain warm window acquires/recycles
+    these slots on the host with no runner traffic at all.
+    """
+    for role, spec in POOL_ROLES.items():
+        pool.reserve(role=role, dtype=spec["dtype"], shape=spec["shape"],
+                     count=count)
 
 
 def _sha(b: bytes) -> str:
@@ -79,22 +106,40 @@ def _descriptor_identity(tensor, device: str) -> dict:
     }
 
 
-def run_q8_residency_chain(session, fixture: dict) -> dict:
+def run_q8_residency_chain(session, fixture: dict,
+                           pool: HexagonSessionPool | None = None) -> dict:
     """Drive the real Q8 residency chain over ``session`` and return evidence.
 
     ``fixture`` carries the committed real material: ``blob`` (packed weight),
     ``bias`` (fp32 [N]), ``envelope`` (776B: act_u8 + azp int32 + ascale fp32).
+
+    When ``pool`` is given (F-A3.10), the module is built over the POOL's context
+    so the role-keyed slots it hands out live in the same domain, and the two
+    churning outputs (K1 ``pre_bias``, K2 ``final``) are acquired from the pool
+    instead of freshly allocated. They are explicitly released and recycled at
+    chain end -- pre_bias only after K2 has consumed it, final only after the
+    D2H. Absent, the chain runs exactly as the frozen F-A3.3 driver did.
     """
-    ctx = HexagonDeviceContext(session)
-    # The main chain runs through the PyTorch dispatcher, so it is driven by a
-    # HexagonDeviceModule (context + allocator + ledger), NOT by calling
-    # ``ctx.invoke_resident`` directly. Preload and H2D/D2H are host
-    # orchestration (allocation + transfers); the two KERNEL INVOKES are reached
-    # only as ``torch.ops.helion_hexagon.*`` entering ``__torch_dispatch__``.
-    module = ht.HexagonDeviceModule(ctx)
+    if pool is not None:
+        # Share the pool's context so acquired slots match the module's domain
+        # (generation), and attach the pool so the handlers acquire role-keyed
+        # outputs instead of calling ``allocator.empty``.
+        ctx = pool.context
+        module = ht.HexagonDeviceModule(ctx, pool=pool)
+    else:
+        ctx = HexagonDeviceContext(session)
+        # The main chain runs through the PyTorch dispatcher, so it is driven by
+        # a HexagonDeviceModule (context + allocator + ledger), NOT by calling
+        # ``ctx.invoke_resident`` directly. Preload and H2D/D2H are host
+        # orchestration (allocation + transfers); the two KERNEL INVOKES are
+        # reached only as ``torch.ops.helion_hexagon.*`` entering
+        # ``__torch_dispatch__``.
+        module = ht.HexagonDeviceModule(ctx)
     alloc = module.allocator
     device = "hexagon"
     is_board = ctx.is_board
+    pool_acquire_before = pool.stats()["n_acquire"] if pool is not None else 0
+    pool_recycle_before = pool.stats()["n_recycle"] if pool is not None else 0
 
     blob = fixture["blob"]
     bias = fixture["bias"]
@@ -148,9 +193,25 @@ def run_q8_residency_chain(session, fixture: dict) -> dict:
         final_dt = torch.ops.helion_hexagon.bias_add_f32(pre_dt, bias_dt)
         k2_in = _descriptor_identity(s_pre, device)
 
+        # K2 has consumed the resident pre_bias by reference; it is now dead.
+        # With a pool, release it (baseline+1 -> baseline, NOT a buffer_release)
+        # and recycle the slot to the host free-list. Ordering is load-bearing:
+        # the recycle happens strictly AFTER K2, never between the two kernels.
+        if pool is not None:
+            s_pre.release()
+            pool.recycle(s_pre.storage)
+
         # --- WINDOW CLOSE: single 12288B D2H of the final.
-        raw_final = alloc.copy_to_host(final_dt.resident)
+        s_final = final_dt.resident
+        raw_final = alloc.copy_to_host(s_final)
         final = np.frombuffer(raw_final, dtype=np.float32).reshape(_M, _N)
+
+        # The final is home; with a pool, release + recycle its slot too. Again
+        # strictly AFTER the D2H -- releasing before the pull would strand the
+        # result. No buffer_release: the physical slot stays mapped for reuse.
+        if pool is not None:
+            s_final.release()
+            pool.recycle(s_final.storage)
 
     # The dispatch trace is the machine-readable proof that the main chain went
     # through the PyTorch dispatcher: two ordered __torch_dispatch__ events, the
@@ -185,6 +246,15 @@ def run_q8_residency_chain(session, fixture: dict) -> dict:
         "legacy_invoke_used": False,
         "host_bias_used": False,
         "output_delivery": "device_storage",
+        # --- F-A3.10 pool provenance: how many role-keyed slots this chain
+        # acquired from / recycled to the host-side pool (0 when no pool). ---
+        "pool_attached": pool is not None,
+        "pool_acquire_count": (
+            pool.stats()["n_acquire"] - pool_acquire_before
+            if pool is not None else 0),
+        "pool_recycle_count": (
+            pool.stats()["n_recycle"] - pool_recycle_before
+            if pool is not None else 0),
         # --- dispatcher provenance (DERIVED from the actual dispatch trace, not
         # a caller-passed flag): the main chain reached the resident kernels by
         # entering __torch_dispatch__ twice, in order, at the two public torch
@@ -250,3 +320,120 @@ def run_q8_residency_chain(session, fixture: dict) -> dict:
             "qparam_byte_offset": v_qparam.desc().byte_offset,
         },
     }
+
+
+def run_q8_residency_soak(session, fixture: dict, n_chains: int = 28) -> dict:
+    """Run ``n_chains`` Q8 residency chains over ONE sealed host-side pool and
+    prove the warm window has ZERO physical storage churn.
+
+    This is the F-A3.10 perf invariant made board-free. The lifecycle mirrors a
+    decode loop: the weight blob and bias are cold-loaded ONCE and stay resident
+    for every chain; the output pool (``pre_bias`` + ``final``) is reserved and
+    ``seal``'d BEFORE the measurement window. Then the window is armed (the
+    session op ledger is snapshotted) and ``n_chains`` chains run, each acquiring
+    its two outputs from the pool and recycling them at chain end. Because the
+    activation envelope is a persistent-resident input in this soak (a real
+    decode re-H2Ds it per token; here we hold it to isolate the OUTPUT-pool
+    invariant), the window does no ``buffer_alloc``/``buffer_release`` at all.
+
+    Returns an evidence record with the per-chain correctness (every chain
+    bit-exact vs the frozen golden), the warm-window physical churn (must be 0),
+    the pool stats (no miss, constant high-water), and the after-close live count
+    (physical storage + mapping go to zero once inputs are released and the pool
+    is closed).
+    """
+    ctx = HexagonDeviceContext(session)
+    alloc = HexagonAllocator(ctx)
+    pool = HexagonSessionPool(alloc)
+    module = ht.HexagonDeviceModule(ctx, pool=pool)
+    device = "hexagon"
+
+    blob = fixture["blob"]
+    bias = fixture["bias"]
+    envelope = fixture["envelope"]
+
+    # --- BEFORE the window: reserve + seal the fixed output pool. This is the
+    # only place the chain's outputs are physically allocated + mapped.
+    reserve_q8_pool(pool)
+    pool.seal()
+
+    # --- BEFORE the window: cold-load the persistent-resident inputs ONCE. In a
+    # decode loop these are the weights/bias that stay resident across tokens.
+    s_blob = alloc.copy_from_host(blob, (len(blob),), "int8")
+    s_bias = alloc.copy_from_host(bias, (_N,), "fp32")
+    s_env = alloc.copy_from_host(envelope, (_ENVELOPE_NBYTES,), "uint8")
+    v_act = s_env.view((_M, _K), byte_offset=0)
+    v_qparam = s_env.view((_QPARAM_NBYTES,), byte_offset=_ACT_NBYTES)
+    blob_dt = ht.HexagonDeviceTensor(s_blob, module)
+    bias_dt = ht.HexagonDeviceTensor(s_bias, module)
+
+    # --- ARM the window: everything physical is now in place. From here to
+    # close, the runner must see NO buffer_alloc / buffer_release.
+    alloc_at_arm = _session_count(session, "buffer_alloc")
+    release_at_arm = _session_count(session, "buffer_release")
+
+    z_shas: set[str] = set()
+    all_bitexact = True
+    for _ in range(n_chains):
+        # Fresh device-tensor wrappers over the SAME resident inputs each chain;
+        # wrapping is pure host bookkeeping (no allocation, no transfer).
+        act_dt = ht.HexagonDeviceTensor(v_act, module)
+        qparam_dt = ht.HexagonDeviceTensor(v_qparam, module)
+
+        # K1 (513): acquires pre_bias from the pool inside the handler.
+        pre_dt = torch.ops.helion_hexagon.q8_projection_m1(
+            act_dt, blob_dt, qparam_dt, _M, _N, _K)
+        s_pre = pre_dt.resident
+        # K2 (514): reads the resident pre_bias by reference, acquires final.
+        final_dt = torch.ops.helion_hexagon.bias_add_f32(pre_dt, bias_dt)
+
+        # pre_bias is dead once K2 consumed it: release + recycle (host only).
+        s_pre.release()
+        pool.recycle(s_pre.storage)
+
+        # Pull the final home, then release + recycle its slot.
+        s_final = final_dt.resident
+        raw_final = alloc.copy_to_host(s_final)
+        final = np.frombuffer(raw_final, dtype=np.float32).reshape(_M, _N)
+        z_shas.add(_sha(np.ascontiguousarray(final).tobytes(order="C")))
+        if _sha(np.ascontiguousarray(final).tobytes(order="C")) != _GOLDEN_Z_SHA:
+            all_bitexact = False
+        s_final.release()
+        pool.recycle(s_final.storage)
+
+    window_buffer_alloc = _session_count(session, "buffer_alloc") - alloc_at_arm
+    window_buffer_release = (
+        _session_count(session, "buffer_release") - release_at_arm)
+    pool_stats = pool.stats()
+    # Capture the manifest BEFORE close (close clears the buckets).
+    pool_manifest = pool.manifest()
+
+    # --- CLOSE: release the persistent inputs, then close the pool. Every
+    # physical storage (inputs + reserved slots) goes back once; live -> 0.
+    for view in (v_act, v_qparam):
+        view.release()
+    for s in (s_blob, s_bias, s_env):
+        s.release()
+    pool.close()
+    live_after_close = len(ctx.live_allocation_ids())
+
+    return {
+        "n_chains": n_chains,
+        "all_bitexact": all_bitexact,
+        "distinct_z_shas": z_shas,
+        "window_buffer_alloc": window_buffer_alloc,
+        "window_buffer_release": window_buffer_release,
+        "pool_stats": pool_stats,
+        "pool_manifest": pool_manifest,
+        "live_after_close": live_after_close,
+        "device": device,
+    }
+
+
+def _session_count(session, op: str) -> int:
+    """How many times ``op`` crossed the (fake or real) wire so far.
+
+    The off-board runner models record every op in ``session.ops``; a board
+    session does not expose this, so the soak is board-free by construction.
+    """
+    return session.ops.count(op)

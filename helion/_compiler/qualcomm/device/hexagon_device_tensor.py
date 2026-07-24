@@ -137,6 +137,29 @@ class DeviceKernelError(DeviceDispatchError):
         super().__init__("kernel-status", rc, detail)
 
 
+class ResidentPoolError(DeviceDispatchError):
+    """A host-side session-pool contract was violated.
+
+    Distinct from the storage-level errors above: nothing on the device is
+    wrong: the misuse is in the HOST pool that recycles resident storage across
+    a residency chain. Every one of these names a bug the pool must never paper
+    over by degrading to a fresh physical allocation on the hot path:
+
+    * ``reserve`` after ``seal`` (the pool is fixed once the window is armed);
+    * an ``acquire`` that misses -- no free slot for that role, an unreserved
+      role, a dtype/layout the role never reserved, or a stale generation;
+    * a ``recycle`` of storage that is still live (its tensor or a view of it
+      holds a reference), was never reserved by this pool, or is already free;
+    * a ``close`` while a slot is still checked out.
+
+    A pool miss is a sizing bug to surface before the perf trial, not a slow
+    path to hide behind a runtime ``buffer_alloc``.
+    """
+
+    def __init__(self, detail: str) -> None:
+        super().__init__("resident-pool", 0, detail)
+
+
 def dtype_nbytes(dtype: str) -> int:
     """Bytes one element of ``dtype`` occupies, or fail loud.
 
@@ -933,3 +956,263 @@ class HexagonAllocator:
         """
         return self._ctx.buffer_copy_d2h(
             tensor.storage, tensor.logical_bytes, tensor.byte_offset)
+
+
+# --- host-side session-scoped resident storage pool --------------------------
+
+
+class _PoolBucket:
+    """One role's reserved slots: fixed-size free-list of resident storages.
+
+    A bucket is identified by ``(role, dtype, shape, strides)`` and stamped with
+    the mapping generation live when it was reserved. Every storage it holds was
+    physically allocated once by ``reserve`` and carries the pool's single
+    baseline reference (refcount == 1 when free). Handing one out to a tensor
+    raises the refcount above the baseline; only when it returns to the baseline
+    is the slot recyclable.
+    """
+
+    def __init__(self, role: str, dtype: str, shape: tuple[int, ...],
+                 strides: tuple[int, ...], generation: int) -> None:
+        self.role = role
+        self.dtype = dtype
+        self.shape = shape
+        self.strides = strides
+        self.generation = generation
+        self.capacity = 0
+        self.free: list[HexagonStorage] = []
+        self.all_storages: list[HexagonStorage] = []
+
+
+class HexagonSessionPool:
+    """A host-side, session-scoped pool of resident storage that recycles.
+
+    The physical rpcmem buffer and its FastRPC mapping already persist within a
+    session (F-A3.7); what churns per residency chain is the *logical* tensor:
+    every K1 ``pre_bias``, every K2 ``final`` and every host-roundtrip
+    ``baseline_temp`` was a fresh ``buffer_alloc`` and, on last reference, a
+    physical ``buffer_release``. This pool removes that churn WITHOUT a new
+    runner op: it reserves a fixed set of physical storages before warmup and
+    hands out / takes back logical tensors over them entirely on the host.
+
+    Lifecycle:
+
+    * ``reserve(role, dtype, shape, count)`` -- BEFORE warmup, the ONLY place
+      physical ``buffer_alloc`` happens. Each slot takes the pool's baseline
+      reference so it stays alive on the free-list without a tensor holding it.
+    * ``seal()`` -- fixes the pool. ``reserve`` after ``seal`` is refused, so the
+      warm window can never trigger a physical allocation.
+    * ``acquire(role, dtype, shape)`` -- pops a free slot and wraps it in a
+      tensor. Pure host bookkeeping: NO runner request. A miss (role exhausted,
+      unreserved role, dtype/layout mismatch, stale generation) FAILS LOUD --
+      never degrades to a fresh physical allocation.
+    * ``recycle(storage)`` -- returns a slot to the free-list. NO
+      ``buffer_release``, and no faking of coherency state: the slot's next full
+      H2D or full DSP overwrite updates the coherency state machine naturally.
+      A storage whose tensor or a view of it is still live (refcount above the
+      baseline) is NOT recyclable -- ownership is explicit, never via Python GC.
+    * ``close()`` -- drops the baseline reference on every reserved storage,
+      which brings each to zero refs and releases it ONCE through the existing
+      ``buffer_release``. Refused while a slot is still checked out.
+
+    The pool key is ``(role, dtype, shape, strides)`` plus the context
+    generation (validated per-acquire) -- NOT nbytes. Byte-identical roles
+    (``pre_bias`` / ``final`` / ``baseline_temp`` are all fp32[1,3072]) never
+    share a slot.
+    """
+
+    # The refcount a reserved storage carries while it sits free on the list:
+    # the pool's own single reference. A handed-out slot is at baseline + 1 (the
+    # tensor), plus one more per live view. Recyclable iff back at the baseline.
+    _BASELINE = 1
+
+    def __init__(self, allocator: HexagonAllocator) -> None:
+        self._allocator = allocator
+        self._ctx = allocator.context
+        self._buckets: dict[tuple, _PoolBucket] = {}
+        # id(storage) -> (bucket, storage) for every slot currently handed out.
+        self._checked_out: dict[int, tuple[_PoolBucket, HexagonStorage]] = {}
+        self._sealed = False
+        self._closed = False
+        # manifest / soak counters
+        self._n_acquire = 0
+        self._n_recycle = 0
+        self._n_miss = 0
+        self._n_checked_out = 0
+        self._high_water = 0
+
+    @property
+    def sealed(self) -> bool:
+        return self._sealed
+
+    @property
+    def allocator(self) -> HexagonAllocator:
+        return self._allocator
+
+    @property
+    def context(self) -> HexagonDeviceContext:
+        return self._ctx
+
+    @staticmethod
+    def _key(role: str, dtype: str, shape: tuple[int, ...],
+             strides: tuple[int, ...]) -> tuple:
+        return (role, dtype, shape, strides)
+
+    def reserve(self, role: str, dtype: str, shape: tuple[int, ...],
+                count: int = 1) -> None:
+        """Physically allocate ``count`` slots for ``role`` -- pre-warmup only.
+
+        The one place ``buffer_alloc`` is called. Each slot is stamped with the
+        live generation and given the pool's baseline reference so it survives on
+        the free-list with no tensor holding it.
+        """
+        if self._closed:
+            raise ResidentPoolError("reserve on a closed pool")
+        if self._sealed:
+            raise ResidentPoolError(
+                f"reserve(role={role!r}) after seal(): the pool is fixed once "
+                "the warm window is armed -- growing it would be a physical "
+                "buffer_alloc on the hot path")
+        if count <= 0:
+            raise ResidentPoolError(f"reserve needs count > 0, got {count}")
+        shape_t = tuple(shape)
+        strides = _contiguous_strides(shape_t)
+        esize = dtype_nbytes(dtype)
+        numel = 1
+        for d in shape_t:
+            if d < 0:
+                raise ResidentPoolError(f"negative dim in shape {shape_t}")
+            numel *= d
+        nbytes = numel * esize
+        if nbytes == 0:
+            raise ResidentPoolError(
+                f"cannot reserve a zero-byte role {role!r} for shape {shape_t}")
+        gen = self._ctx.mapping_generation
+        key = self._key(role, dtype, shape_t, strides)
+        bucket = self._buckets.get(key)
+        if bucket is None:
+            bucket = _PoolBucket(role, dtype, shape_t, strides, gen)
+            self._buckets[key] = bucket
+        for _ in range(count):
+            storage = self._ctx.buffer_alloc(nbytes)  # refcount 0
+            storage.incref()  # the pool's baseline reference -> refcount 1
+            bucket.free.append(storage)
+            bucket.all_storages.append(storage)
+        bucket.capacity += count
+
+    def seal(self) -> None:
+        """Freeze the pool: no more ``reserve``; misses now fail loud."""
+        if self._closed:
+            raise ResidentPoolError("seal on a closed pool")
+        self._sealed = True
+
+    def acquire(self, role: str, dtype: str,
+                shape: tuple[int, ...]) -> HexagonTensor:
+        """Hand out a free slot for ``role`` as a tensor -- no runner request.
+
+        A miss fails loud (``ResidentPoolError``): there is deliberately no
+        fallback to a fresh ``buffer_alloc``, because a pool miss is a sizing bug
+        to surface before the perf trial, not a slow path to hide.
+        """
+        if self._closed:
+            raise ResidentPoolError("acquire on a closed pool")
+        shape_t = tuple(shape)
+        strides = _contiguous_strides(shape_t)
+        key = self._key(role, dtype, shape_t, strides)
+        bucket = self._buckets.get(key)
+        if bucket is None:
+            self._n_miss += 1
+            raise ResidentPoolError(
+                f"pool miss: no reserved slots for (role={role!r}, dtype="
+                f"{dtype!r}, shape={shape_t}); an unreserved role or a "
+                "dtype/layout the role never reserved -- refused, no physical "
+                "allocation")
+        gen = self._ctx.mapping_generation
+        if bucket.generation != gen:
+            self._n_miss += 1
+            raise ResidentPoolError(
+                f"pool miss: role {role!r} slots carry generation "
+                f"{bucket.generation}, context is at {gen} (the domain was "
+                "rebuilt; the pool is stale and must be re-reserved)")
+        if not bucket.free:
+            self._n_miss += 1
+            raise ResidentPoolError(
+                f"pool miss: role {role!r} exhausted (capacity {bucket.capacity}, "
+                "all checked out) -- reserve more before seal, no physical "
+                "allocation on the hot path")
+        storage = bucket.free.pop()
+        tensor = HexagonTensor(storage, dtype, shape_t)  # incref -> baseline + 1
+        self._checked_out[id(storage)] = (bucket, storage)
+        self._n_acquire += 1
+        self._n_checked_out += 1
+        if self._n_checked_out > self._high_water:
+            self._high_water = self._n_checked_out
+        return tensor
+
+    def recycle(self, storage: HexagonStorage) -> None:
+        """Return a checked-out slot to the free-list -- no ``buffer_release``.
+
+        Refused unless the slot is one this pool handed out AND it is back at the
+        baseline reference (its tensor and every view of it released). A live or
+        escaped tensor never enters the free-list.
+        """
+        if self._closed:
+            raise ResidentPoolError("recycle on a closed pool")
+        entry = self._checked_out.get(id(storage))
+        if entry is None:
+            raise ResidentPoolError(
+                f"recycle of storage {storage.allocation_id} not checked out "
+                "from this pool (foreign, or already recycled)")
+        bucket, st = entry
+        if storage.refcount != self._BASELINE:
+            raise ResidentPoolError(
+                f"recycle of live storage {storage.allocation_id}: refcount "
+                f"{storage.refcount} != baseline {self._BASELINE}; a tensor or a "
+                "view of it is still referenced -- release it before recycling, "
+                "no reliance on GC")
+        del self._checked_out[id(storage)]
+        bucket.free.append(st)
+        self._n_recycle += 1
+        self._n_checked_out -= 1
+
+    def close(self) -> None:
+        """Release every reserved physical storage once; refuse if any is out."""
+        if self._closed:
+            return
+        if self._n_checked_out > 0:
+            raise ResidentPoolError(
+                f"close with {self._n_checked_out} slot(s) still checked out -- "
+                "recycle them first, closing would strand live tensors")
+        for bucket in self._buckets.values():
+            for storage in bucket.all_storages:
+                # Drop the pool's baseline reference: refcount 1 -> 0 releases
+                # the physical buffer through the existing buffer_release.
+                storage.decref()
+        self._buckets.clear()
+        self._checked_out.clear()
+        self._closed = True
+
+    def stats(self) -> dict[str, int]:
+        """Soak-gate counters: acquires, recycles, misses, and high-water."""
+        return {
+            "n_acquire": self._n_acquire,
+            "n_recycle": self._n_recycle,
+            "n_miss": self._n_miss,
+            "n_checked_out": self._n_checked_out,
+            "high_water": self._high_water,
+        }
+
+    def manifest(self) -> list[dict[str, object]]:
+        """A description of every reserved bucket (for the HANDOFF pool manifest)."""
+        out: list[dict[str, object]] = []
+        for bucket in self._buckets.values():
+            out.append({
+                "role": bucket.role,
+                "dtype": bucket.dtype,
+                "shape": bucket.shape,
+                "strides": bucket.strides,
+                "capacity": bucket.capacity,
+                "generation": bucket.generation,
+                "free": len(bucket.free),
+            })
+        return out

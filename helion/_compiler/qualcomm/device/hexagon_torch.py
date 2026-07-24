@@ -39,6 +39,7 @@ import torch
 from . import abi
 from .hexagon_device_tensor import HexagonAllocator
 from .hexagon_device_tensor import HexagonDeviceContext
+from .hexagon_device_tensor import HexagonSessionPool
 from .hexagon_device_tensor import HexagonTensor
 from .hexagon_device_tensor import dtype_nbytes
 from ..hexagon_device import DeviceDispatchError
@@ -59,6 +60,27 @@ K2_KERNEL_ID = "f_a1_k2_mul_scalar"
 # and writes the resident final -- the path B found missing.
 F_A3_PROJECTION_KERNEL_ID = "f_a3_q8_projection_m1"
 F_A3_BIAS_ADD_KERNEL_ID = "f_a3_bias_add_f32"
+
+# F-A3.10 pool roles for the two churning dispatched outputs. A handler acquires
+# its output under its role when the module carries a pool; the role is part of
+# the pool key, so K1's pre_bias and K2's final never share a slot even though
+# both are fp32[M,N].
+POOL_ROLE_PRE_BIAS = "pre_bias"
+POOL_ROLE_FINAL = "final"
+
+
+def _acquire_output(module: HexagonDeviceModule, role: str,
+                    shape: tuple[int, ...], dtype: str) -> HexagonTensor:
+    """The output storage for a dispatched kernel.
+
+    With a pool attached, take the role's reserved slot (pure host bookkeeping,
+    no runner request). Without one, allocate fresh exactly as before. A pool
+    miss fails loud inside ``acquire`` -- it never degrades to a physical
+    ``buffer_alloc`` here.
+    """
+    if module.pool is not None:
+        return module.pool.acquire(role=role, dtype=dtype, shape=shape)
+    return module.allocator.empty(shape, dtype)
 
 _BACKEND_NAME = "hexagon"
 _backend_registered = False
@@ -153,11 +175,18 @@ class HexagonDeviceModule:
     its own fake session in, and two modules never share resident buffers.
     """
 
-    def __init__(self, ctx: HexagonDeviceContext) -> None:
+    def __init__(self, ctx: HexagonDeviceContext,
+                 pool: HexagonSessionPool | None = None) -> None:
         ensure_backend()
         self._ctx = ctx
         self._alloc = HexagonAllocator(ctx)
         self.ledger = ResidencyLedger()
+        # Optional host-side resident storage pool (F-A3.10). When attached, a
+        # handler acquires its role-keyed output from the pool (pure host
+        # bookkeeping, no runner request) instead of a fresh ``allocator.empty``
+        # (a physical ``buffer_alloc``). Absent, the handlers behave exactly as
+        # before -- every prior F-A3 dispatcher test is unaffected.
+        self._pool = pool
 
     @property
     def context(self) -> HexagonDeviceContext:
@@ -166,6 +195,10 @@ class HexagonDeviceModule:
     @property
     def allocator(self) -> HexagonAllocator:
         return self._alloc
+
+    @property
+    def pool(self) -> HexagonSessionPool | None:
+        return self._pool
 
 
 # --- the wrapper subclass: a REAL device tensor, not a CPU tensor in disguise --
@@ -401,7 +434,7 @@ def _handle_q8_projection(func, args, kwargs):
         raise DeviceDispatchError(
             "shape", 0,
             f"{func} activation shape {tuple(a.shape)} != declared (M,K)=({M},{K})")
-    out = module.allocator.empty((M, N), "fp32")
+    out = _acquire_output(module, POOL_ROLE_PRE_BIAS, (M, N), "fp32")
     mode = abi.resident_mode_for(F_A3_PROJECTION_KERNEL_ID)
     module.context.invoke_resident(
         F_A3_PROJECTION_KERNEL_ID, [a.desc(), b.desc(), q.desc()], out.desc(),
@@ -432,7 +465,7 @@ def _handle_bias_add(func, args, kwargs):
         raise DeviceDispatchError(
             "shape", 0,
             f"{func} bias shape {tuple(bvec.shape)} != (N,)=({N},)")
-    out = module.allocator.empty((M, N), "fp32")
+    out = _acquire_output(module, POOL_ROLE_FINAL, (M, N), "fp32")
     mode = abi.resident_mode_for(F_A3_BIAS_ADD_KERNEL_ID)
     module.context.invoke_resident(
         F_A3_BIAS_ADD_KERNEL_ID, [p.desc(), bvec.desc()], out.desc(),
