@@ -62,6 +62,48 @@ int helion_resident_residual_add_f32(
         const unsigned char *in1, int in1_elements,
         unsigned char *out0, int out0_elements);
 
+/* Provided by helion_resident_attention_native.c (single-sourced, F-A5.2). The
+ * seven native attention/KV kernels live in their OWN translation unit; the
+ * frozen 513/514 + 515/516/517/519 sources are untouched. 520/525 forward to
+ * helion_resident_q8_projection and 526 to helion_resident_requant_u8 above, but
+ * each carries its own symbol/call-graph node. 521 appends the decode row into a
+ * fixed fp32 slab; 522/523/524 are the QK/softmax/V-aggregate fp32 stages. */
+int helion_resident_c_attn_q8_projection(
+        int M, int N, int K,
+        const unsigned char *in0, int in0_elements,
+        const unsigned char *in1, int in1_elements,
+        const unsigned char *in2, int in2_elements,
+        unsigned char *out0, int out0_elements);
+int helion_resident_kv_append_read(
+        int M, int N, int K,
+        const unsigned char *in0, int in0_elements,
+        const unsigned char *in1, int in1_elements,
+        unsigned char *out0, int out0_elements);
+int helion_resident_qk_scaled(
+        int M, int N, int K, float scale,
+        const unsigned char *in0, int in0_elements,
+        const unsigned char *in1, int in1_elements,
+        unsigned char *out0, int out0_elements);
+int helion_resident_softmax_causal_f32(
+        int M, int N,
+        const unsigned char *in0, int in0_elements,
+        unsigned char *out0, int out0_elements);
+int helion_resident_v_aggregate(
+        int M, int N, int K,
+        const unsigned char *in0, int in0_elements,
+        const unsigned char *in1, int in1_elements,
+        unsigned char *out0, int out0_elements);
+int helion_resident_attn_cproj_q8_projection(
+        int M, int N, int K,
+        const unsigned char *in0, int in0_elements,
+        const unsigned char *in1, int in1_elements,
+        const unsigned char *in2, int in2_elements,
+        unsigned char *out0, int out0_elements);
+int helion_resident_ctx_requant_u8(
+        int M, int N,
+        const unsigned char *in0, int in0_elements,
+        unsigned char *out0, int out0_elements);
+
 /* F-A2.3/F-A3.4: element counts are the numel PARSED FROM THE DESCRIPTOR
  * (product of shape[0..rank-1]) passed in by the skel wrapper -- NOT re-derived
  * as in_bytes/sizeof(T). The wrapper has already run helion_resident_validate_
@@ -116,6 +158,42 @@ int helion_resident_kernel_entry(int mode, int M, int N, int K, float eps,
     if (mode == HELION_RESIDENT_MODE_F_A4_RESIDUAL_ADD_F32) {
         return helion_resident_residual_add_f32(
             M, N, in0, in0_elements, in1, in1_elements, out0, out0_elements);
+    }
+    /* F-A5.2 attention/KV. 520/525 forward to the Q8 core, 526 to the requant
+     * core (own identity); 521 KV append+read carries the shape triple (M =
+     * append_pos, N = row_elems, K = capacity); 522/524 carry the head-dim K and
+     * the scale rides in eps for 522; 523 softmax reads in0 only. 518 is not a
+     * branch -- it stays a bad mode. */
+    if (mode == HELION_RESIDENT_MODE_F_A5_C_ATTN_Q8_PROJECTION_M1) {
+        return helion_resident_c_attn_q8_projection(
+            M, N, K, in0, in0_elements, in1, in1_elements,
+            in2, in2_elements, out0, out0_elements);
+    }
+    if (mode == HELION_RESIDENT_MODE_F_A5_KV_APPEND_READ) {
+        return helion_resident_kv_append_read(
+            M, N, K, in0, in0_elements, in1, in1_elements, out0, out0_elements);
+    }
+    if (mode == HELION_RESIDENT_MODE_F_A5_QK_SCALED) {
+        return helion_resident_qk_scaled(
+            M, N, K, eps, in0, in0_elements, in1, in1_elements,
+            out0, out0_elements);
+    }
+    if (mode == HELION_RESIDENT_MODE_F_A5_SOFTMAX_CAUSAL_F32) {
+        return helion_resident_softmax_causal_f32(
+            M, N, in0, in0_elements, out0, out0_elements);
+    }
+    if (mode == HELION_RESIDENT_MODE_F_A5_V_AGGREGATE) {
+        return helion_resident_v_aggregate(
+            M, N, K, in0, in0_elements, in1, in1_elements, out0, out0_elements);
+    }
+    if (mode == HELION_RESIDENT_MODE_F_A5_ATTN_CPROJ_Q8_PROJECTION_M1) {
+        return helion_resident_attn_cproj_q8_projection(
+            M, N, K, in0, in0_elements, in1, in1_elements,
+            in2, in2_elements, out0, out0_elements);
+    }
+    if (mode == HELION_RESIDENT_MODE_F_A5_CTX_REQUANT_U8) {
+        return helion_resident_ctx_requant_u8(
+            M, N, in0, in0_elements, out0, out0_elements);
     }
     return HEX_ERR_BAD_MODE;
 }
