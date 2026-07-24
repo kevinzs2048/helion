@@ -147,6 +147,21 @@ RESIDENT_KERNEL_MODES = {
     "f_a4_requant_u8": 516,  # fp32[1,N] -> u8 + (azp i32, ascale f32) asymmetric
     "f_a4_cproj_q8_projection_m1": 517,  # c_proj resident Q8 projection (K3072/N768)
     "f_a4_residual_add_f32": 519,  # residual add: fp32 tensor-tensor (x + proj)
+    # F-A5 GPT-2 layer-0 M=1 attention + KV thin-slice (F-B6 single-value
+    # contract 8cb53c7e). Frozen invoke order:
+    #   520 -> 514 -> 521 -> 522 -> 523 -> 524 -> 526 -> 525 -> 514 -> 519.
+    # c_attn (520) and attn-c_proj (525) reuse the Q8 packed-blob framework but
+    # each carries its OWN identity, distinct from the c_fc (513) and mlp-c_proj
+    # (517) projections. The c_attn/c_proj bias-adds REUSE the shape-generic 514;
+    # the attention residual REUSES the shape-generic 519 -- no new bias/residual
+    # id. Mode 518 stays DELETED (F-B5.2) and must never be bound.
+    "f_a5_c_attn_q8_projection_m1": 520,  # c_attn Q8 projection (K768/N2304)
+    "f_a5_kv_append_read": 521,  # append decode K/V into fixed slab, read [T+1,H,D]
+    "f_a5_qk_scaled": 522,  # QK^T * scale -> scores [H,1,T+1]
+    "f_a5_softmax_causal_f32": 523,  # causal fp32 softmax over keys -> probs
+    "f_a5_v_aggregate": 524,  # probs @ V -> context [1,H*D]
+    "f_a5_attn_cproj_q8_projection_m1": 525,  # attn c_proj Q8 projection (K768/N768)
+    "f_a5_ctx_requant_u8": 526,  # context fp32[1,768] -> u8 + (azp i32, ascale f32)
 }
 # the set of selectors the DSP dispatcher actually honors (0 is not among them).
 RESIDENT_VALID_MODES = frozenset(RESIDENT_KERNEL_MODES.values())
