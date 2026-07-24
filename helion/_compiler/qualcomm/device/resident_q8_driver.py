@@ -78,6 +78,40 @@ def reserve_q8_pool(pool: HexagonSessionPool, count: int = 1) -> None:
                      count=count)
 
 
+# F-A3.11: the FULL set of per-arm churning storages the real two-arm perf
+# schedule produces -- the two dispatched outputs above PLUS the per-arm
+# activation envelope (uint8[776], both arms) and the host-roundtrip scratch
+# (fp32[M,N], baseline arm only, holds pre_bias re-uploaded from the host). All
+# four are distinct roles: a pool must never hand one role's slot to another,
+# even where footprints coincide (pre_bias / final / host_roundtrip_temp are all
+# fp32[M,N]).
+POOL_ROLES_TWO_ARM = {
+    ht.POOL_ROLE_ENVELOPE: {
+        "role": ht.POOL_ROLE_ENVELOPE, "dtype": "uint8",
+        "shape": (_ENVELOPE_NBYTES,)},
+    ht.POOL_ROLE_PRE_BIAS: {
+        "role": ht.POOL_ROLE_PRE_BIAS, "dtype": "fp32", "shape": (_M, _N)},
+    ht.POOL_ROLE_FINAL: {
+        "role": ht.POOL_ROLE_FINAL, "dtype": "fp32", "shape": (_M, _N)},
+    ht.POOL_ROLE_HOST_ROUNDTRIP: {
+        "role": ht.POOL_ROLE_HOST_ROUNDTRIP, "dtype": "fp32",
+        "shape": (_M, _N)},
+}
+
+
+def reserve_q8_two_arm_pool(pool: HexagonSessionPool, count: int = 1) -> None:
+    """Reserve one slot per two-arm churning role -- pre-warmup, pre-seal.
+
+    The four roles the real perf schedule churns per measurement: the activation
+    envelope and the two dispatched outputs (every arm), plus the host-roundtrip
+    scratch (baseline arm only). This is the ONLY physical allocation in the
+    two-arm soak; after ``seal`` the whole 28-arm window is host free-list only.
+    """
+    for role, spec in POOL_ROLES_TWO_ARM.items():
+        pool.reserve(role=role, dtype=spec["dtype"], shape=spec["shape"],
+                     count=count)
+
+
 def _sha(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()
 
@@ -427,6 +461,188 @@ def run_q8_residency_soak(session, fixture: dict, n_chains: int = 28) -> dict:
         "pool_manifest": pool_manifest,
         "live_after_close": live_after_close,
         "device": device,
+    }
+
+
+def _two_arm_wrap_inputs(module, s_blob, s_bias, v_act, v_qparam):
+    """Fresh device-tensor wrappers over the resident inputs -- host bookkeeping,
+    no allocation, no transfer."""
+    return (
+        ht.HexagonDeviceTensor(v_act, module),
+        ht.HexagonDeviceTensor(s_blob, module),
+        ht.HexagonDeviceTensor(v_qparam, module),
+        ht.HexagonDeviceTensor(s_bias, module),
+    )
+
+
+def _run_resident_arm(module, pool, blob_dt, bias_dt, act_dt, qparam_dt):
+    """Resident arm (A): K1 -> resident pre_bias, K2 reads it BY REFERENCE ->
+    final. Returns the fp32 final ndarray. pre_bias/final come from the pool and
+    are released + recycled at arm end (pre_bias strictly after K2)."""
+    alloc = module.allocator
+    pre_dt = torch.ops.helion_hexagon.q8_projection_m1(
+        act_dt, blob_dt, qparam_dt, _M, _N, _K)
+    s_pre = pre_dt.resident
+    final_dt = torch.ops.helion_hexagon.bias_add_f32(pre_dt, bias_dt)
+    # pre_bias consumed by reference; dead after K2 -> release + recycle.
+    s_pre.release()
+    pool.recycle(s_pre.storage)
+    s_final = final_dt.resident
+    raw = alloc.copy_to_host(s_final)
+    final = np.frombuffer(raw, dtype=np.float32).reshape(_M, _N)
+    s_final.release()
+    pool.recycle(s_final.storage)
+    return final
+
+
+def _run_baseline_arm(module, pool, blob_dt, bias_dt, act_dt, qparam_dt):
+    """Host-roundtrip baseline arm (B): K1 -> pre_bias, pull it to the host,
+    re-upload into a POOLED host_roundtrip_temp slot, K2 reads THAT -> final.
+
+    The scratch slot is filled with ``buffer_copy_h2d`` INTO the pre-reserved
+    storage -- never ``copy_from_host``, which would allocate and defeat the
+    pool. Numerically identical to the resident arm (the byte round-trip is
+    exact), so the baseline is bit-exact vs the same frozen golden."""
+    alloc = module.allocator
+    ctx = module.context
+    pre_dt = torch.ops.helion_hexagon.q8_projection_m1(
+        act_dt, blob_dt, qparam_dt, _M, _N, _K)
+    s_pre = pre_dt.resident
+    # Baseline round-trip: pull pre_bias home, re-upload into a pooled scratch.
+    raw_pre = alloc.copy_to_host(s_pre)
+    s_pre.release()
+    pool.recycle(s_pre.storage)
+    rt = pool.acquire(role=ht.POOL_ROLE_HOST_ROUNDTRIP, dtype="fp32",
+                      shape=(_M, _N))
+    ctx.buffer_copy_h2d(rt.storage, raw_pre, rt.byte_offset)
+    rt_dt = ht.HexagonDeviceTensor(rt, module)
+    final_dt = torch.ops.helion_hexagon.bias_add_f32(rt_dt, bias_dt)
+    # scratch consumed by K2; dead -> release + recycle.
+    rt.release()
+    pool.recycle(rt.storage)
+    s_final = final_dt.resident
+    raw = alloc.copy_to_host(s_final)
+    final = np.frombuffer(raw, dtype=np.float32).reshape(_M, _N)
+    s_final.release()
+    pool.recycle(s_final.storage)
+    return final
+
+
+def _two_arm_schedule(n_arms: int) -> list[str]:
+    """Counterbalanced AB/BA order: alternate the leading arm each pair so the
+    resident and baseline arms are balanced and never systematically first."""
+    arms: list[str] = []
+    for pair in range(n_arms // 2):
+        arms.extend(("A", "B") if pair % 2 == 0 else ("B", "A"))
+    return arms
+
+
+def run_q8_two_arm_soak(session, fixture: dict, n_arms: int = 28) -> dict:
+    """Run the REAL two-arm perf schedule over ONE sealed pool, board-free.
+
+    F-A3.11: the frozen ``run_q8_residency_soak`` pooled only the two dispatched
+    OUTPUTS and ran a single arm. The real perf harness runs two arms per
+    measurement -- a resident arm and a host-roundtrip baseline arm -- and each
+    arm also churns a per-arm activation envelope; the baseline arm additionally
+    churns a host-roundtrip scratch. This soak pools ALL FOUR roles: over
+    ``n_arms`` arms (half resident, half baseline, AB/BA) the warm window does
+    ZERO physical alloc/release, per-role acquire/recycle are env/pre_bias/final
+    every arm and host_roundtrip baseline-only, both arms are bit-exact vs the
+    frozen golden, and everything returns to baseline after close.
+    """
+    ctx = HexagonDeviceContext(session)
+    alloc = HexagonAllocator(ctx)
+    pool = HexagonSessionPool(alloc)
+    module = ht.HexagonDeviceModule(ctx, pool=pool)
+
+    blob = fixture["blob"]
+    bias = fixture["bias"]
+    envelope = fixture["envelope"]
+
+    # --- BEFORE the window: reserve + seal the four-role pool (only physical
+    # allocation), then cold-load the session-resident material ONCE.
+    reserve_q8_two_arm_pool(pool)
+    pool.seal()
+    s_blob = alloc.copy_from_host(blob, (len(blob),), "int8")
+    s_bias = alloc.copy_from_host(bias, (_N,), "fp32")
+    blob_dt = ht.HexagonDeviceTensor(s_blob, module)
+    bias_dt = ht.HexagonDeviceTensor(s_bias, module)
+
+    # --- ARM the window: no buffer_alloc / buffer_release may follow.
+    alloc_at_arm = _session_count(session, "buffer_alloc")
+    release_at_arm = _session_count(session, "buffer_release")
+    mmap_at_arm = _session_count(session, "buffer_mmap")
+    munmap_at_arm = _session_count(session, "buffer_munmap")
+
+    schedule = _two_arm_schedule(n_arms)
+    z_shas: set[str] = set()
+    all_bitexact = True
+    n_resident = n_baseline = 0
+    for arm in schedule:
+        # Per-arm activation envelope: acquire a pooled slot, stage the bytes
+        # INTO it (buffer_copy_h2d, not copy_from_host -> no allocation), take
+        # the two views. Released + recycled at arm end.
+        env = pool.acquire(role=ht.POOL_ROLE_ENVELOPE, dtype="uint8",
+                           shape=(_ENVELOPE_NBYTES,))
+        ctx.buffer_copy_h2d(env.storage, envelope, env.byte_offset)
+        v_act = env.view((_M, _K), byte_offset=0)
+        v_qparam = env.view((_QPARAM_NBYTES,), byte_offset=_ACT_NBYTES)
+        act_dt = ht.HexagonDeviceTensor(v_act, module)
+        qparam_dt = ht.HexagonDeviceTensor(v_qparam, module)
+
+        if arm == "A":
+            final = _run_resident_arm(
+                module, pool, blob_dt, bias_dt, act_dt, qparam_dt)
+            n_resident += 1
+        else:
+            final = _run_baseline_arm(
+                module, pool, blob_dt, bias_dt, act_dt, qparam_dt)
+            n_baseline += 1
+
+        sha = _sha(np.ascontiguousarray(final).tobytes(order="C"))
+        z_shas.add(sha)
+        if sha != _GOLDEN_Z_SHA:
+            all_bitexact = False
+
+        # envelope dead: release both views + the tensor, then recycle.
+        v_act.release()
+        v_qparam.release()
+        env.release()
+        pool.recycle(env.storage)
+
+    window_buffer_alloc = _session_count(session, "buffer_alloc") - alloc_at_arm
+    window_buffer_release = (
+        _session_count(session, "buffer_release") - release_at_arm)
+    window_mmap = _session_count(session, "buffer_mmap") - mmap_at_arm
+    window_munmap = _session_count(session, "buffer_munmap") - munmap_at_arm
+    pool_stats = pool.stats()
+    per_role = pool.per_role_stats()
+    pool_manifest = pool.manifest()
+
+    # --- CLOSE: release the session-resident inputs, then close the pool.
+    for s in (s_blob, s_bias):
+        s.release()
+    pool.close()
+    live_after_close = len(ctx.live_allocation_ids())
+
+    return {
+        "n_arms": n_arms,
+        "n_resident_arms": n_resident,
+        "n_baseline_arms": n_baseline,
+        "all_bitexact": all_bitexact,
+        "distinct_z_shas": z_shas,
+        "window_buffer_alloc": window_buffer_alloc,
+        "window_buffer_release": window_buffer_release,
+        "window_mmap": window_mmap,
+        "window_munmap": window_munmap,
+        "pool_enabled": module.pool is not None,
+        "pool_stats": pool_stats,
+        "per_role_acquire": {r: s["n_acquire"] for r, s in per_role.items()},
+        "per_role_recycle": {r: s["n_recycle"] for r, s in per_role.items()},
+        "per_role_stats": per_role,
+        "pool_manifest": pool_manifest,
+        "live_after_close": live_after_close,
+        "device": "hexagon",
     }
 
 

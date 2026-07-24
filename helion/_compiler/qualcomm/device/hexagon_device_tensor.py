@@ -982,6 +982,15 @@ class _PoolBucket:
         self.capacity = 0
         self.free: list[HexagonStorage] = []
         self.all_storages: list[HexagonStorage] = []
+        # Per-role soak ledger (F-A3.11): how many times this role was handed
+        # out / returned, and the peak concurrent checkout of THIS role. The
+        # global counters aggregate across roles; these attribute the traffic
+        # so a two-arm soak can prove each role was pooled the expected number
+        # of times (env/pre_bias/final every arm; host_roundtrip baseline-only).
+        self.n_acquire = 0
+        self.n_recycle = 0
+        self.checked_out = 0
+        self.high_water = 0
 
 
 class HexagonSessionPool:
@@ -1147,6 +1156,10 @@ class HexagonSessionPool:
         self._n_checked_out += 1
         if self._n_checked_out > self._high_water:
             self._high_water = self._n_checked_out
+        bucket.n_acquire += 1
+        bucket.checked_out += 1
+        if bucket.checked_out > bucket.high_water:
+            bucket.high_water = bucket.checked_out
         return tensor
 
     def recycle(self, storage: HexagonStorage) -> None:
@@ -1174,6 +1187,8 @@ class HexagonSessionPool:
         bucket.free.append(st)
         self._n_recycle += 1
         self._n_checked_out -= 1
+        bucket.n_recycle += 1
+        bucket.checked_out -= 1
 
     def close(self) -> None:
         """Release every reserved physical storage once; refuse if any is out."""
@@ -1215,4 +1230,22 @@ class HexagonSessionPool:
                 "generation": bucket.generation,
                 "free": len(bucket.free),
             })
+        return out
+
+    def per_role_stats(self) -> dict[str, dict[str, int]]:
+        """Per-role soak ledger: acquire/recycle/capacity/high-water by role.
+
+        Attributes the pool traffic to each role so a two-arm soak can prove
+        exactly which roles were pooled and how often (the global ``stats`` only
+        gives the aggregate). Read BEFORE ``close`` -- close clears the buckets.
+        """
+        out: dict[str, dict[str, int]] = {}
+        for bucket in self._buckets.values():
+            out[bucket.role] = {
+                "n_acquire": bucket.n_acquire,
+                "n_recycle": bucket.n_recycle,
+                "capacity": bucket.capacity,
+                "high_water": bucket.high_water,
+                "free": len(bucket.free),
+            }
         return out

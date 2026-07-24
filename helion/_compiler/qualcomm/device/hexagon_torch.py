@@ -68,6 +68,15 @@ F_A3_BIAS_ADD_KERNEL_ID = "f_a3_bias_add_f32"
 POOL_ROLE_PRE_BIAS = "pre_bias"
 POOL_ROLE_FINAL = "final"
 
+# F-A3.11 pool roles for the two remaining per-arm churning storages the real
+# two-arm perf schedule produces (beyond the two dispatched outputs above):
+# the per-arm activation envelope (both arms open on a fresh activation H2D) and
+# the host-roundtrip scratch buffer the baseline arm re-uploads pre_bias into.
+# Both are distinct roles in the pool key, so none of the four fp32/uint8 slots
+# is ever handed to another role.
+POOL_ROLE_ENVELOPE = "activation_envelope"
+POOL_ROLE_HOST_ROUNDTRIP = "host_roundtrip_temp"
+
 
 def _acquire_output(module: HexagonDeviceModule, role: str,
                     shape: tuple[int, ...], dtype: str) -> HexagonTensor:
