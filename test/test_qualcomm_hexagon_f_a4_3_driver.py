@@ -32,6 +32,9 @@ import numpy as np
 from helion._compiler.qualcomm.device import abi
 from helion._compiler.qualcomm.device import resident_mlp_ref as mlp
 from helion._compiler.qualcomm.device import resident_q8_ref as rq8
+from helion._compiler.qualcomm.device.hexagon_session_observe import (
+    ObservableSessionMixin,
+)
 from helion._compiler.qualcomm.device.resident_mlp_driver import (
     run_mlp_residency_chain,
 )
@@ -69,13 +72,18 @@ def _sha(arr: np.ndarray) -> str:
     return mlp._sha(arr)
 
 
-class _MLPResidentRunnerModel:
+class _MLPResidentRunnerModel(ObservableSessionMixin):
     """Faithful off-board 7-mode runner: resolves every operand by fd+byte_offset,
     dispatches by mode through the host source of truth (resident_mlp_ref +
     resident_q8_ref oracles), leaves output resident.
 
     is_board = False -- an in-process numeric model may not claim the DSP
     FD+offset marker, so it returns rc=0 WITHOUT the board evidence record.
+
+    It mixes in the F-A4.5 ``ObservableSessionMixin`` so a FakeSession carries the
+    SAME named request-event contract as a production ``ResidentSession``. The
+    legacy ``.ops`` list is retained (additive) so the F-A4.4 fail-loud test that
+    reads ``session.ops`` is unaffected.
     """
 
     is_board = False
@@ -84,6 +92,7 @@ class _MLPResidentRunnerModel:
         from helion._compiler.qualcomm.device.hexagon_device_tensor import (
             RESIDENT_TENSOR_ABI_VERSION,
         )
+        self._init_observation()
         self.ready = {"resident_tensor_abi": RESIDENT_TENSOR_ABI_VERSION}
         self.ops: list[str] = []
         self.payloads: list[dict] = []
@@ -160,6 +169,7 @@ class _MLPResidentRunnerModel:
 
     def _request(self, payload: dict, timeout: float | None = None) -> dict:
         op = payload["op"]
+        self.record_request_event(op)
         self.ops.append(op)
         self.payloads.append(payload)
         if op == "buffer_alloc":

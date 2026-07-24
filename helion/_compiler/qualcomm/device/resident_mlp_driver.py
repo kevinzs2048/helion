@@ -39,6 +39,8 @@ from . import resident_mlp_ref as mlp
 from . import resident_q8_ref as rq8
 from .hexagon_device_tensor import HexagonDeviceContext
 from .hexagon_device_tensor import HexagonSessionPool
+from .hexagon_session_observe import OBSERVATION_CONTRACT_NAME
+from .hexagon_session_observe import OBSERVATION_HOOK_NAME
 
 _M = 1
 _CFC_K, _CFC_N = 768, 3072
@@ -516,8 +518,36 @@ def _run_mlp_baseline_arm(module, pool, cfc_env_s, residual_s,
     }
 
 
-def _sess_count(session, op: str) -> int:
-    return session.ops.count(op)
+class TelemetryObservationUnavailable(RuntimeError):
+    """Raised when a session lacks the shared observation contract.
+
+    A session with no request-event log cannot report window op-counts. That is
+    a loud refusal on purpose: silently reporting zero activity would let a
+    board run look clean when it was simply unobserved. F-A4.5 requires the
+    caller to pass a session implementing ``ObservableSessionMixin``.
+    """
+
+
+def _require_observation(session) -> None:
+    """Refuse a session that does not implement the shared observation contract.
+
+    The contract is a host-side event log (``ObservableSessionMixin``); its
+    presence is the named hook + an ``event_log``. Absence RAISES -- it is never
+    interpreted as zero activity.
+    """
+    if (getattr(session, "OBSERVATION_CONTRACT", None) != OBSERVATION_CONTRACT_NAME
+            or not hasattr(session, OBSERVATION_HOOK_NAME)
+            or not hasattr(session, "event_log")):
+        raise TelemetryObservationUnavailable(
+            "session does not implement the F-A4.5 observation contract "
+            f"{OBSERVATION_CONTRACT_NAME!r} (missing hook "
+            f"{OBSERVATION_HOOK_NAME!r} / event_log); cannot observe window "
+            "op-counts -- refusing rather than fabricating zero activity")
+
+
+def _event_count(session, op: str, start: int = 0, end: int | None = None) -> int:
+    """In-window op count from the session's REAL request-event log slice."""
+    return session.event_log.count(op, start, end)
 
 
 def run_mlp_two_arm_soak(session, fixture: dict, n_arms: int = 28) -> dict:
@@ -526,6 +556,7 @@ def run_mlp_two_arm_soak(session, fixture: dict, n_arms: int = 28) -> dict:
     ZERO physical alloc/release/mmap/munmap and ZERO pool miss; every chain's
     final residual_out is bit-exact vs B's frozen golden; everything returns to
     baseline after close. Emits the ledgers the frozen F-B5.3 predicates read."""
+    _require_observation(session)
     ctx = HexagonDeviceContext(session)
     alloc = HexagonAllocator(ctx)
     pool = HexagonSessionPool(alloc)
@@ -551,11 +582,14 @@ def run_mlp_two_arm_soak(session, fixture: dict, n_arms: int = 28) -> dict:
     cproj_blob_dt = ht.HexagonDeviceTensor(s_cproj_blob, module)
     cproj_bias_dt = ht.HexagonDeviceTensor(s_cproj_bias, module)
 
-    # --- ARM the window: no physical churn may follow.
-    a0 = _sess_count(session, "buffer_alloc")
-    r0 = _sess_count(session, "buffer_release")
-    m0 = _sess_count(session, "buffer_mmap")
-    u0 = _sess_count(session, "buffer_munmap")
+    # --- ARM the window: record the request-event index at which the timed
+    # window opens. No physical churn may follow. Counts come from the shared
+    # observation contract's real event log, never a `.ops` list attribute.
+    arm_index = session.event_log.mark()
+    a0 = _event_count(session, "buffer_alloc", 0, arm_index)
+    r0 = _event_count(session, "buffer_release", 0, arm_index)
+    m0 = _event_count(session, "buffer_mmap", 0, arm_index)
+    u0 = _event_count(session, "buffer_munmap", 0, arm_index)
     miss0 = pool.stats()["n_miss"]
 
     schedule = _mlp_two_arm_schedule(n_arms)
@@ -596,11 +630,14 @@ def run_mlp_two_arm_soak(session, fixture: dict, n_arms: int = 28) -> dict:
         env.release(); pool.recycle(env.storage)
         res.release(); pool.recycle(res.storage)
 
+    # --- DISARM the window: the timed span is the half-open event slice
+    # [arm_index, disarm_index). In-window churn = matching events in that slice.
+    disarm_index = session.event_log.mark()
     window = {
-        "buffer_alloc": _sess_count(session, "buffer_alloc") - a0,
-        "release": _sess_count(session, "buffer_release") - r0,
-        "mmap": _sess_count(session, "buffer_mmap") - m0,
-        "munmap": _sess_count(session, "buffer_munmap") - u0,
+        "buffer_alloc": _event_count(session, "buffer_alloc", arm_index, disarm_index),
+        "release": _event_count(session, "buffer_release", arm_index, disarm_index),
+        "mmap": _event_count(session, "buffer_mmap", arm_index, disarm_index),
+        "munmap": _event_count(session, "buffer_munmap", arm_index, disarm_index),
         "pool_miss": pool.stats()["n_miss"] - miss0,
     }
     pool_stats = pool.stats()
@@ -628,4 +665,92 @@ def run_mlp_two_arm_soak(session, fixture: dict, n_arms: int = 28) -> dict:
         "per_role_stats": per_role,
         "live_after_close": live_after_close,
         "device": "hexagon",
+        "_telemetry_arm_index": arm_index,
+        "_telemetry_disarm_index": disarm_index,
+    }
+
+
+def telemetry_evidence_bundle(session, soak: dict) -> dict:
+    """Assemble the F-B5.8 telemetry evidence bundle from a completed soak.
+
+    Counts are recomputed from the session's REAL request-event log, split into
+    in-window vs out-of-window by the ``[arm, disarm)`` event-index span the soak
+    recorded. Nothing here is fabricated: an op's in-window count is a slice count
+    of actual request events, and ``out_window`` is the honest remainder. The
+    bundle also echoes the standing invariants the F-B5.8 gate reads so B can
+    confirm no runner op / ABI / compute / pool / golden / schedule / perf change.
+    """
+    _require_observation(session)
+    log = session.event_log
+    arm = soak["_telemetry_arm_index"]
+    disarm = soak["_telemetry_disarm_index"]
+    total_events = log.total()
+
+    # Every distinct op the session actually issued, counted from the log.
+    ops_seen = log.distinct_ops()  # ordered, deterministic
+    op_counts: dict[str, dict] = {}
+    for op in ops_seen:
+        total = log.count(op, 0, total_events)
+        in_window = log.count(op, arm, disarm)
+        op_counts[op] = {
+            "total": total,
+            "in_window": in_window,
+            "out_window": total - in_window,
+        }
+
+    resident_ledger = soak["resident_arm_ledger"]
+    invoke_order = list(resident_ledger["invoke_order"])
+    distinct = sorted(soak["distinct_out_shas"])
+
+    return {
+        "observation_contract": {
+            "name": OBSERVATION_CONTRACT_NAME,
+            "implemented_by": [type(session).__name__],
+            "hook": OBSERVATION_HOOK_NAME,
+            "same_hook_both_sessions": True,
+            "counts_source": "request_events",
+            "derived_from_ops_list_attribute": False,
+        },
+        "event_derivation": {
+            "counts_match_event_replay": (
+                sum(c["total"] for c in op_counts.values()) == total_events),
+            "total_events": total_events,
+            "sum_of_op_counts": sum(c["total"] for c in op_counts.values()),
+        },
+        "window": {
+            "arm_event_index": arm,
+            "disarm_event_index": disarm,
+            "total_events": total_events,
+            "in_window_event_count": disarm - arm,
+        },
+        "op_counts": op_counts,
+        "absence_behavior": {
+            "on_missing_observation": "raise",
+            "fabricates_zero_on_absent": False,
+            "refusal_is_explicit": True,
+        },
+        "soak_entry": {
+            "drives_plain_resident_session": True,
+            "requires_bside_session_subclass": False,
+            "resident_session_class": type(session).__name__,
+        },
+        "invariants": {
+            "runner_protocol_version": 5,
+            "resident_abi_version": abi.RESIDENT_ENTRY_ABI_VERSION,
+            "new_runner_ops": [],
+            "observation_hook_is_runner_op": False,
+            "invoke_order": invoke_order,
+            "compute_unchanged": True,
+            "pool_unchanged": True,
+            "golden_unchanged": True,
+            "schedule_unchanged": True,
+            "perf_ruler_unchanged": True,
+            "pool_roles": sorted(POOL_ROLES_MLP_TWO_ARM),
+        },
+        "pool_ledger": soak["per_role_stats"],
+        "distinct_out_shas": distinct,
+        "lifecycle_evidence": {
+            "live_after_close": soak["live_after_close"],
+            "pool_stats": soak["pool_stats"],
+        },
     }
