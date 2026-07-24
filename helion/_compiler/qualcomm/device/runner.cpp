@@ -42,6 +42,10 @@ extern "C" {
  * resolver ships with, so the wire encoding is single-sourced -- runner and DSP
  * cannot disagree on the layout. */
 #include "helion_resident.h"
+/* F-A3.6: alias-aware unique (fd, generation) mapping plan. Header-only, pure
+ * C, no fastrpc dependency; the impl is emitted in THIS translation unit. */
+#define HELION_RESIDENT_MAP_PLAN_IMPL
+#include "helion_resident_map_plan.h"
 }
 #include "rpcmem.h"
 
@@ -1578,29 +1582,80 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
                  * reads it as "no DSP evidence". */
                 unsigned char evidence[HELION_RESIDENT_EVIDENCE_BYTES] = {0};
 
-                /* Map every present input fd + the output. mapped[i] tracks
-                 * which registrations succeeded so each is released exactly
-                 * once, whatever the map outcome. */
-                int m_in[3] = {0, 0, 0};
-                bool all_mapped = true;
+                /* F-A3.6: register every UNIQUE (fd, generation) exactly once.
+                 * Two aliasing views of one resident allocation share an fd
+                 * (B's real-board P1: activation and qparam are one buffer), so
+                 * a per-operand fastrpc_mmap double-registered that fd and the
+                 * DSP rejected it. The alias-aware plan collapses aliasing
+                 * operands to one mapping while every operand keeps its own
+                 * descriptor + evidence. Consistency (same fd -> same
+                 * generation + storage) is enforced by the plan; a mismatch is
+                 * an abi-band reject and the kernel never runs. */
+                helion_resident_map_operand map_ops[
+                    HELION_RESIDENT_MAP_MAX_OPERANDS];
+                ResidentBuffer *rb_by_operand[
+                    HELION_RESIDENT_MAP_MAX_OPERANDS];
                 for (int i = 0; i < n_inputs; ++i) {
-                    m_in[i] = fastrpc_mmap(
-                        CDSP_DOMAIN_ID, ins[i]->fd, ins[i]->mem, 0,
-                        (size_t)ins[i]->nbytes, FASTRPC_MAP_FD);
-                    if (m_in[i] != 0) all_mapped = false;
+                    map_ops[i].fd = in_desc[i].fd;
+                    map_ops[i].generation = in_desc[i].mapping_generation;
+                    map_ops[i].storage_bytes = in_desc[i].storage_bytes;
+                    rb_by_operand[i] = ins[i];
                 }
-                const int m_out = fastrpc_mmap(
-                    CDSP_DOMAIN_ID, outb->fd, outb->mem, 0,
-                    (size_t)outb->nbytes, FASTRPC_MAP_FD);
-                if (m_out != 0) all_mapped = false;
+                map_ops[n_inputs].fd = out_desc.fd;
+                map_ops[n_inputs].generation = out_desc.mapping_generation;
+                map_ops[n_inputs].storage_bytes = out_desc.storage_bytes;
+                rb_by_operand[n_inputs] = outb;
+                const int n_map_ops = n_inputs + 1;
+
+                helion_resident_map_plan plan;
+                helion_resident_build_map_plan(map_ops, n_map_ops, &plan);
+
+                /* Per unique slot: the allocation base + logical length to
+                 * register. unique_operand_index[u] is the first operand that
+                 * introduced the slot -- its ResidentBuffer holds mem/nbytes. */
+                struct MapCtx {
+                    unsigned char *mem[HELION_RESIDENT_MAP_MAX_OPERANDS];
+                    size_t nbytes[HELION_RESIDENT_MAP_MAX_OPERANDS];
+                } mctx;
+                for (int u = 0; u < plan.n_unique; ++u) {
+                    ResidentBuffer *rb =
+                        rb_by_operand[plan.unique_operand_index[u]];
+                    mctx.mem[u] = rb->mem;
+                    mctx.nbytes[u] = (size_t)rb->nbytes;
+                }
+
+                int mapped_ok = 0;
+                int map_rc = plan.rc;
+                if (plan.rc == HEX_OK) {
+                    /* map/unmap hooks are non-capturing so they convert to the
+                     * plan's C function-pointer types; the executor maps each
+                     * unique fd once and, on any failure, rolls back every fd
+                     * it already registered so the kernel cannot run. */
+                    map_rc = helion_resident_map_plan_apply(
+                        &plan,
+                        [](void *c, int ui, long long fd) -> int {
+                            MapCtx *m = (MapCtx *)c;
+                            return fastrpc_mmap(CDSP_DOMAIN_ID, (int)fd,
+                                                m->mem[ui], 0, m->nbytes[ui],
+                                                FASTRPC_MAP_FD);
+                        },
+                        [](void *c, int ui, long long fd) {
+                            (void)c; (void)ui;
+                            fastrpc_munmap(CDSP_DOMAIN_ID, (int)fd, nullptr, 0);
+                        },
+                        &mctx, &mapped_ok);
+                }
+                const bool all_mapped = (map_rc == HEX_OK);
                 const char *mapping = all_mapped ? "hit" : "miss";
 
                 const long long t0_us = now_us();
                 int rc;
                 if (!all_mapped) {
-                    /* an fd could not be registered: the kernel never runs,
-                     * the reply is an abi-band map failure, the session lives. */
-                    rc = HEX_ERR_RES_MAP_FAILED;
+                    /* an fd could not be registered, or two aliasing operands
+                     * disagreed on generation/storage: the kernel never runs,
+                     * the reply is the abi-band reject, the session lives. Any
+                     * unique fd that DID register was already rolled back. */
+                    rc = map_rc;
                 } else {
                     /* Absent inputs (past n_inputs) pass fd = -1 + null desc:
                      * the DSP entry counts the dense present operands and never
@@ -1619,11 +1674,17 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
                         evidence, HELION_RESIDENT_EVIDENCE_BYTES);
                 }
                 const long long invoke_us = now_us() - t0_us;
-                for (int i = 0; i < n_inputs; ++i) {
-                    if (m_in[i] == 0)
-                        fastrpc_munmap(CDSP_DOMAIN_ID, ins[i]->fd, nullptr, 0);
+                /* Release each UNIQUE fd exactly once -- symmetric with the
+                 * once-per-unique registration above. On the map-failure path
+                 * the executor already rolled back, so there is nothing live to
+                 * release here (mapped_ok == 0). */
+                if (all_mapped) {
+                    for (int u = 0; u < plan.n_unique; ++u) {
+                        fastrpc_munmap(CDSP_DOMAIN_ID, (int)plan.unique_fd[u],
+                                       nullptr, 0);
+                    }
                 }
-                if (m_out == 0) fastrpc_munmap(CDSP_DOMAIN_ID, outb->fd, nullptr, 0);
+                (void)mapped_ok;
                 if (rc == HEX_OK) ++g_invoke_ok; else ++g_invoke_fail;
                 ++g_res_invokes;
 
