@@ -1,5 +1,6 @@
 """Phase F-A5.1: host source of truth for the GPT-2 layer-0 M=1 attention + KV
-residency thin-slice (resident ABI v3, F-B6 single-value contract 8cb53c7e).
+residency thin-slice (resident ABI v3, F-B6 single-value contract
+72a8edb78dd0023310fbc1b64e7c62b6648a1229).
 
 Adds seven NEW numeric contracts on top of the frozen F-A3/F-A4 identities. The
 frozen ten-invoke order is:
@@ -51,7 +52,11 @@ from . import resident_q8_ref as q8ref
 _LAYOUT = pf.LAYOUT_HELION_Q8X4X2_KBLOCK_V1
 _K_BLOCK = pf.K_BLOCK  # 256
 
-# F-B6 frozen scenario (single-value, commit 8cb53c7e). Single-sourced here as
+# Complete F-B6 freeze authority. F-A5.1 seg1 cited the abbreviated ``8cb53c7e``;
+# F-A5.1.1 re-anchors every authoritative reference to the full 40-hex commit.
+FB6_FREEZE_COMMIT = "72a8edb78dd0023310fbc1b64e7c62b6648a1229"
+
+# F-B6 frozen scenario (single-value, commit 72a8edb7). Single-sourced here as
 # module constants; the B freeze dir is NOT in A's tree, so nothing is copied.
 HEADS = 12
 HEAD_DIM = 64
@@ -62,6 +67,96 @@ KV_CAPACITY = 16
 APPEND_POS = 6
 DECODE_M = 1
 SCALE = float(1.0 / np.sqrt(np.float64(HEAD_DIM)))  # 0.125, config-derived
+
+# The ten frozen invokes, in F-B6 order, keyed by invoke (NOT by mode -- the two
+# 514 bias-adds are distinct invokes). Each entry names the operator, its input
+# and output roles, and the golden key(s) the mode's boundary output reproduces.
+_MODE_OPERATOR_MAP = (
+    {"invoke_index": 0, "mode": 520, "operator": "resident_c_attn_q8_projection",
+     "input": "cattn_act_u8", "output": "cattn_pre_bias",
+     "golden_key": "cattn_pre_bias"},
+    {"invoke_index": 1, "mode": 514, "operator": "resident_bias_add",
+     "input": "cattn_pre_bias", "output": "qkv", "golden_key": "qkv"},
+    {"invoke_index": 2, "mode": 521, "operator": "resident_kv_append_read",
+     "input": "qkv", "output": "kv_read",
+     "golden_key": ("kv_k_read", "kv_v_read")},
+    {"invoke_index": 3, "mode": 522, "operator": "resident_qk_scaled",
+     "input": "kv_read", "output": "scores", "golden_key": "scores"},
+    {"invoke_index": 4, "mode": 523, "operator": "resident_softmax_causal_f32",
+     "input": "scores", "output": "probs", "golden_key": "probs"},
+    {"invoke_index": 5, "mode": 524, "operator": "resident_v_aggregate",
+     "input": "probs", "output": "ctx", "golden_key": "ctx"},
+    {"invoke_index": 6, "mode": 526, "operator": "resident_ctx_requant_u8",
+     "input": "ctx", "output": "ctx_act_u8", "golden_key": "ctx_act_u8"},
+    {"invoke_index": 7, "mode": 525,
+     "operator": "resident_attn_cproj_q8_projection",
+     "input": "ctx_act_u8", "output": "cproj_pre_bias",
+     "golden_key": "cproj_pre_bias"},
+    {"invoke_index": 8, "mode": 514, "operator": "resident_bias_add",
+     "input": "cproj_pre_bias", "output": "attn_pre_res",
+     "golden_key": "attn_pre_res"},
+    {"invoke_index": 9, "mode": 519, "operator": "resident_residual_add",
+     "input": "attn_pre_res", "output": "attn_out", "golden_key": "attn_out"},
+)
+
+
+def attention_kv_host_contract() -> dict:
+    """The structured attention+KV contract the future device path must satisfy.
+
+    These are CONTRACTS the device path must honour -- NOT claims of observing a
+    real fd or real board lifecycle. Every field is derived from the frozen
+    F-B6.1 scenario constants (single-sourced above), so the map stays 1:1 with
+    the freeze. ``transfer_ledger`` is explicitly a DEFERRED F-A5.2 runtime/pool
+    verification item and is never faked as device evidence here.
+    """
+    itemsize = 4  # float32
+    shape = (KV_CAPACITY, HEADS, HEAD_DIM)
+    byte_strides = (shape[1] * shape[2] * itemsize, shape[2] * itemsize, itemsize)
+    bytes_per_slab = shape[0] * shape[1] * shape[2] * itemsize
+    return {
+        "freeze_authority": FB6_FREEZE_COMMIT,
+        "kv_slab_descriptor": {
+            "separate_storage": True,
+            "storages": ("k", "v"),
+            "offset": 0,
+            "shape": shape,
+            "byte_strides": byte_strides,
+            "dtype": "float32",
+            "bytes_per_slab": bytes_per_slab,
+            "capacity": KV_CAPACITY,
+            "append_pos": APPEND_POS,
+            "append_byte_offset": APPEND_POS * byte_strides[0],
+        },
+        "head_layout": {
+            "heads": HEADS,
+            "head_dim": HEAD_DIM,
+            "qkv": {"shape": (DECODE_M, QKV_FANOUT), "dtype": "float32"},
+            "q": {"shape": (HEADS, HEAD_DIM), "dtype": "float32"},
+            "k": {"shape": (HEADS, HEAD_DIM), "dtype": "float32"},
+            "v": {"shape": (HEADS, HEAD_DIM), "dtype": "float32"},
+            "scores": {"shape": (HEADS, DECODE_M, APPEND_POS + 1),
+                       "dtype": "float32"},
+            "probs": {"shape": (HEADS, DECODE_M, APPEND_POS + 1),
+                      "dtype": "float32"},
+            "ctx": {"shape": (DECODE_M, HIDDEN), "dtype": "float32"},
+        },
+        "attention_range": {
+            "query_position": APPEND_POS,
+            "valid_keys_start": 0,
+            "valid_keys_end": APPEND_POS + 1,
+            "logical_len_before": APPEND_POS,
+            "logical_len_after": APPEND_POS + 1,
+            "causal_mask_noop": True,
+        },
+        "mode_operator_map": tuple(dict(e) for e in _MODE_OPERATOR_MAP),
+        "transfer_ledger": {
+            "status": "deferred_to_f_a5_2",
+            "faked_as_device_evidence": False,
+            "observed_on_board": False,
+            "note": "H2D/D2H transfer ledger is an F-A5.2 runtime/pool segment "
+                    "verification item, not host-reference ground truth.",
+        },
+    }
 
 
 def _sha(arr: np.ndarray) -> str:
@@ -256,7 +351,7 @@ def generate_attn_material_and_goldens(
 
     Drives the full ten-invoke attention+KV chain through the A-side host oracles
     (520/514/521/522/523/524/526/525/514/519) and reproduces B's frozen F-B6
-    material/goldens (8cb53c7e) with NO Worker-B branch dependency. Asserts every
+    material/goldens (72a8edb7) with NO Worker-B branch dependency. Asserts every
     SHA + the two requant qparams against the frozen values when
     ``verify_against_b_freeze=True``.
 
@@ -422,7 +517,7 @@ def _run_attn_chain(*, residual_in, ln1_out, past_k, past_v, bias_cattn,
     return result
 
 
-# F-B6 frozen material/goldens (commit 8cb53c7e, Worker-B freeze in a separate
+# F-B6 frozen material/goldens (commit 72a8edb7, Worker-B freeze in a separate
 # worktree). Single-sourced here as target constants; the B freeze dir is NOT in
 # A's tree, so these are recomputation targets, never a copied dependency.
 _B_FREEZE_SHA = {
@@ -469,7 +564,7 @@ def _verify_b_freeze(result: dict) -> None:
         if actual != expected:
             raise AssertionError(
                 f"F-B6 golden SHA mismatch for {key}:\n"
-                f"  expected (B freeze 8cb53c7e): {expected}\n"
+                f"  expected (B freeze 72a8edb7): {expected}\n"
                 f"  actual (A-owned):             {actual}")
     if result["cattn_azp_u8"] != _B_FREEZE_CATTN_AZP_U8:
         raise AssertionError(

@@ -10,12 +10,14 @@ Two tiers, mirroring F-A4.1:
   delegate-to-frozen-core identities, the fp32/softmax boundary behavior, the
   ctx-requant core reuse, and the board-path refusal.
 * SLOW (skip-guarded): the full-checkpoint reproduction of all 26 F-B6
-  material/golden SHAs (commit 8cb53c7e) + the two requant qparams, driven
-  through the whole ten-invoke chain. Skips (never fails) if torchao /
-  transformers are unavailable, so the fast contracts stay the always-on gate.
+  material/golden SHAs (commit 72a8edb78dd0023310fbc1b64e7c62b6648a1229) + the
+  two requant qparams, driven through the whole ten-invoke chain. Skips (never
+  fails) if torchao / transformers are unavailable, so the fast contracts stay
+  the always-on gate.
 
 The F-B6 frozen values are single-sourced here as local target constants citing
-8cb53c7e; the B freeze dir is NOT in A's tree, so nothing is copied from it.
+the complete commit 72a8edb7; the B freeze dir is NOT in A's tree, so nothing is
+copied from it.
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ from helion._compiler.qualcomm.device import resident_attention_ref as attn
 from helion._compiler.qualcomm.device import resident_mlp_ref as mlp
 from helion._compiler.qualcomm.device import resident_q8_ref as q8ref
 
-# --- F-B6 frozen scenario (commit 8cb53c7e), single-sourced as local constants.
+# --- F-B6 frozen scenario (commit 72a8edb7), single-sourced as local constants.
 _FB6_HEADS = 12
 _FB6_HEAD_DIM = 64
 _FB6_HIDDEN = 768
@@ -39,7 +41,7 @@ _FB6_APPEND_POS = 6
 _FB6_LOGICAL_LEN_AFTER = 7
 _FB6_SCALE = 0.125
 
-# --- F-B6 frozen material/golden SHAs (commit 8cb53c7e), re-pinned at the test
+# --- F-B6 frozen material/golden SHAs (commit 72a8edb7), re-pinned at the test
 # layer so a regression is caught here too, not only inside the oracle. ---
 _B_FREEZE_SHA = {
     "residual_in": "428e5a205c715c08ccf8579d2b43ee471c9e45325304b6e78b98387c2bb21039",
@@ -340,7 +342,7 @@ class TestOraclesFailLoudOnBoardPath(unittest.TestCase):
     _material_available(),
     "requires cached GPT-2 checkpoint + torchao/transformers")
 class TestFullChainGoldenReproduction(unittest.TestCase):
-    """Reproduce all 26 F-B6 material/goldens + two qparams vs freeze 8cb53c7e."""
+    """Reproduce all 26 F-B6 material/goldens + two qparams vs freeze 72a8edb7."""
 
     @classmethod
     def setUpClass(cls):

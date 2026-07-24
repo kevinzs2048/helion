@@ -1,6 +1,7 @@
 """Phase F-A5.1 (identity & board-free ground truth), segment 1: resident ABI v3
 -- the SEVEN new attention+KV modes (520-526) + the reused 514/519, bound 1:1 to
-the F-B6 single-value contract (frozen commit ``8cb53c7e``).
+the F-B6 single-value contract (frozen commit
+``72a8edb78dd0023310fbc1b64e7c62b6648a1229``).
 
 F-A4 closed the full GPT-2 layer-0 MLP thin-slice (513/514/515/516/517/519).
 F-A5 extends residency to the GPT-2 layer-0 M=1 attention + KV thin-slice. The
@@ -38,7 +39,7 @@ from helion._compiler.qualcomm.device import abi
 _DEVICE_DIR = Path(__file__).resolve().parents[1] / \
     "helion/_compiler/qualcomm/device"
 
-# --- F-B6 frozen mode contract (commit 8cb53c7e), single-sourced as local
+# --- F-B6 frozen mode contract (commit 72a8edb7), single-sourced as local
 # constants. NOT imported from B's freeze dir (not in A's tree). ---
 _FB6_MODE_C_ATTN_PROJ = 520
 _FB6_MODE_KV_APPEND_READ = 521
