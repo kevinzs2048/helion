@@ -1,0 +1,55 @@
+{
+  "note": "Phase F-A4 real GPT-2 layer-0 mlp.c_proj Q8 material + the second logical input (residual_in) for the full MLP thin-slice residency chain (c_fc+bias -> GELU -> requant -> c_proj+bias -> residual, M=1). Bytes are opaque; reconstructible via generate.py (resident_mlp_ref.generate_cproj_material_and_goldens) from the cached checkpoint + the frozen torchao recipe + pack_format. The c_fc-stage material (blob/bias/envelope) is REUSED from ../qualcomm_f_a3_fixtures unchanged.",
+  "schema": "phase_f.a4.fixture.v1",
+  "model_case": "gpt2.layer0.mlp",
+  "binds_b_freeze": "F-B5.2 d80b137d (single-value MLP thin-slice contract)",
+  "shape": {
+    "M": 1,
+    "cfc": {"K": 768, "N": 3072},
+    "cproj": {"K": 3072, "N": 768},
+    "k_block": 256
+  },
+  "layout_name": "LAYOUT_HELION_Q8X4X2_KBLOCK_V1",
+  "prompt": "The DSP runs the projections.",
+  "reused_from_f_a3": {
+    "dir": "../qualcomm_f_a3_fixtures",
+    "files": ["cfc_blob.bin", "cfc_bias.bin", "cfc_envelope.bin"]
+  },
+  "files": {
+    "cproj_blob": "cproj_blob.bin",
+    "cproj_bias": "cproj_bias.bin",
+    "residual_in": "residual_in.bin"
+  },
+  "nbytes": {
+    "cproj_blob": 2433152,
+    "cproj_bias": 3072,
+    "residual_in": 3072
+  },
+  "sha256_file": {
+    "cproj_blob": "985bec1037f0b4c30fc389bd3f3ffc43901fa22a4ee2e4399c454624c4ddf71d",
+    "cproj_bias": "10a0e86f0d29a95ba16fa1a2cf5cca3ccc9b8c5cc21e82ed3169f40101e459be",
+    "residual_in": "64797fadb4c246500373b085075f342b9b32430e2bb0172a1cd931a3eb214b9b"
+  },
+  "goldens_sha256": {
+    "cfc_pre_bias": "fa00950724fb110b0701f2ad7aa1ece51ef2c464abef1d2f0b21c015e26353fe",
+    "cfc_final": "6c26bf5a9db3bfcdf380d4aec901242301acc86f287779135db1164765cfc00c",
+    "gelu_out": "9672196e2d8087e88808c657c5d3261dba90611727184e82fa8fe91cdb7d7957",
+    "cproj_act_u8": "4794824e30d3e15a08e560bcab1021ec891268164326401db9eec83fefa01de3",
+    "cproj_pre_bias": "88c36ac1ef56a30ae2073d683bde20f09c80c98d1b1d7c0e5ab13c0899c3d6d3",
+    "cproj_final": "7593b77626da616dc5a555d57105c23ec4bae4a2da83dfdcae3a733a1d7bdff4",
+    "residual_out": "fed2f5f4e98ed215f7edf221048434612e0e2c514212cf421f18d2d670575ecc"
+  },
+  "requant_qparams": {
+    "azp_s8": -116,
+    "azp_u8": 12,
+    "ascale": 0.01462831161916256
+  },
+  "provenance": {
+    "model_id": "openai-community/gpt2",
+    "model_revision": "607a30d783dfa663caf39e06633721c8d4cfcd7e",
+    "checkpoint_sha256": "248dfc3911869ec493c76e65bf2fcf7f615828b0254c12b473182f0f81d3a707",
+    "weight_state_key": "transformer.h.0.mlp.c_proj.weight",
+    "bias_state_key": "transformer.h.0.mlp.c_proj.bias",
+    "residual_in_source": "pre-ln_2 residual stream, last token (block-0 forward_pre_hook)"
+  }
+}

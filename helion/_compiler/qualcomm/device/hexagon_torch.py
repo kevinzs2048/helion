@@ -61,6 +61,12 @@ K2_KERNEL_ID = "f_a1_k2_mul_scalar"
 F_A3_PROJECTION_KERNEL_ID = "f_a3_q8_projection_m1"
 F_A3_BIAS_ADD_KERNEL_ID = "f_a3_bias_add_f32"
 
+# The four F-A4 MLP kernel identifiers (GELU, requant, c_proj projection, residual-add).
+F_A4_GELU_KERNEL_ID = "f_a4_gelu_new_f32"
+F_A4_REQUANT_KERNEL_ID = "f_a4_requant_u8"
+F_A4_CPROJ_PROJECTION_KERNEL_ID = "f_a4_cproj_q8_projection_m1"
+F_A4_RESIDUAL_ADD_KERNEL_ID = "f_a4_residual_add_f32"
+
 # F-A3.10 pool roles for the two churning dispatched outputs. A handler acquires
 # its output under its role when the module carries a pool; the role is part of
 # the pool key, so K1's pre_bias and K2's final never share a slot even though
@@ -485,6 +491,128 @@ def _handle_bias_add(func, args, kwargs):
     return _wrap(out, module)
 
 
+def _handle_gelu_new(func, args, kwargs):
+    """Mode 515: resident GELU-new activation -> resident output.
+
+    Operands: x fp32 ``[M, N]``. Output: resident fp32 ``[M, N]``.
+    """
+    x = args[0]
+    M, N = int(args[1]), int(args[2])
+    module = _require_same_module([(x, "x")], str(func))
+    xr = x._resident
+    _require_dtype(x, "fp32", f"{func} x")
+    if len(xr.shape) != 2:
+        raise DeviceDispatchError(
+            "shape", 0, f"{func} x must be 2-D [M,N], got {tuple(xr.shape)}")
+    if tuple(xr.shape) != (M, N):
+        raise DeviceDispatchError(
+            "shape", 0,
+            f"{func} x shape {tuple(xr.shape)} != declared (M,N)=({M},{N})")
+    out = _acquire_output(module, POOL_ROLE_FINAL, (M, N), "fp32")
+    mode = abi.resident_mode_for(F_A4_GELU_KERNEL_ID)
+    module.context.invoke_resident(
+        F_A4_GELU_KERNEL_ID, [xr.desc()], out.desc(),
+        mode=mode, M=M, N=N, K=0)
+    _record_dispatch(module, func, kernel_id=F_A4_GELU_KERNEL_ID,
+                     mode=mode, handler="gelu_new_f32")
+    return _wrap(out, module)
+
+
+def _handle_requant(func, args, kwargs):
+    """Mode 516: resident requant fp32 -> resident uint8 envelope.
+
+    Operands: x fp32 ``[M, N]``. Output: resident uint8 envelope
+    ``[M*N + M*8 BYTES]`` packing u8[M,N] + azp_u8 int32[M] + ascale fp32[M].
+    """
+    x = args[0]
+    M, N = int(args[1]), int(args[2])
+    module = _require_same_module([(x, "x")], str(func))
+    xr = x._resident
+    _require_dtype(x, "fp32", f"{func} x")
+    if len(xr.shape) != 2:
+        raise DeviceDispatchError(
+            "shape", 0, f"{func} x must be 2-D [M,N], got {tuple(xr.shape)}")
+    if tuple(xr.shape) != (M, N):
+        raise DeviceDispatchError(
+            "shape", 0,
+            f"{func} x shape {tuple(xr.shape)} != declared (M,N)=({M},{N})")
+    envelope_nbytes = M * N + M * 8
+    out = _acquire_output(module, POOL_ROLE_ENVELOPE, (envelope_nbytes,), "uint8")
+    mode = abi.resident_mode_for(F_A4_REQUANT_KERNEL_ID)
+    module.context.invoke_resident(
+        F_A4_REQUANT_KERNEL_ID, [xr.desc()], out.desc(),
+        mode=mode, M=M, N=N, K=0)
+    _record_dispatch(module, func, kernel_id=F_A4_REQUANT_KERNEL_ID,
+                     mode=mode, handler="requant_u8")
+    return _wrap(out, module)
+
+
+def _handle_cproj_projection(func, args, kwargs):
+    """Mode 517: resident c_proj Q8 fused projection -> resident pre_bias.
+
+    Operands: activation uint8 ``[M, K]``, packed weight int8 ``[blob]``, qparam
+    uint8 ``[azp int32[M] ++ ascale fp32[M]]``. Output: resident fp32 ``[M, N]``.
+    Delegates to the frozen Q8 projection core, but carries its own kernel_id/mode.
+    """
+    act, blob, qparam = args[0], args[1], args[2]
+    M, N, K = int(args[3]), int(args[4]), int(args[5])
+    module = _require_same_module(
+        [(act, "activation"), (blob, "weight_blob"), (qparam, "qparam")],
+        str(func))
+    a, b, q = act._resident, blob._resident, qparam._resident
+    _require_dtype(act, "uint8", f"{func} activation")
+    _require_dtype(blob, "int8", f"{func} weight_blob")
+    _require_dtype(qparam, "uint8", f"{func} qparam")
+    if tuple(a.shape) != (M, K):
+        raise DeviceDispatchError(
+            "shape", 0,
+            f"{func} activation shape {tuple(a.shape)} != declared (M,K)=({M},{K})")
+    out = _acquire_output(module, POOL_ROLE_PRE_BIAS, (M, N), "fp32")
+    mode = abi.resident_mode_for(F_A4_CPROJ_PROJECTION_KERNEL_ID)
+    module.context.invoke_resident(
+        F_A4_CPROJ_PROJECTION_KERNEL_ID, [a.desc(), b.desc(), q.desc()], out.desc(),
+        mode=mode, M=M, N=N, K=K)
+    _record_dispatch(module, func, kernel_id=F_A4_CPROJ_PROJECTION_KERNEL_ID,
+                     mode=mode, handler="cproj_q8_projection_m1")
+    return _wrap(out, module)
+
+
+def _handle_residual_add(func, args, kwargs):
+    """Mode 519: resident residual-add -> resident output.
+
+    Operands: x fp32 ``[M, N]`` (residual input), proj fp32 ``[M, N]`` (c_proj output).
+    Output: resident fp32 ``[M, N]``.
+    """
+    x, proj = args[0], args[1]
+    M, N = int(args[2]), int(args[3])
+    module = _require_same_module([(x, "x"), (proj, "proj")], str(func))
+    xr, pr = x._resident, proj._resident
+    _require_dtype(x, "fp32", f"{func} x")
+    _require_dtype(proj, "fp32", f"{func} proj")
+    if len(xr.shape) != 2:
+        raise DeviceDispatchError(
+            "shape", 0, f"{func} x must be 2-D [M,N], got {tuple(xr.shape)}")
+    if len(pr.shape) != 2:
+        raise DeviceDispatchError(
+            "shape", 0, f"{func} proj must be 2-D [M,N], got {tuple(pr.shape)}")
+    if tuple(xr.shape) != (M, N):
+        raise DeviceDispatchError(
+            "shape", 0,
+            f"{func} x shape {tuple(xr.shape)} != declared (M,N)=({M},{N})")
+    if tuple(pr.shape) != (M, N):
+        raise DeviceDispatchError(
+            "shape", 0,
+            f"{func} proj shape {tuple(pr.shape)} != declared (M,N)=({M},{N})")
+    out = _acquire_output(module, POOL_ROLE_FINAL, (M, N), "fp32")
+    mode = abi.resident_mode_for(F_A4_RESIDUAL_ADD_KERNEL_ID)
+    module.context.invoke_resident(
+        F_A4_RESIDUAL_ADD_KERNEL_ID, [xr.desc(), pr.desc()], out.desc(),
+        mode=mode, M=M, N=N, K=0)
+    _record_dispatch(module, func, kernel_id=F_A4_RESIDUAL_ADD_KERNEL_ID,
+                     mode=mode, handler="residual_add_f32")
+    return _wrap(out, module)
+
+
 # --- the two PUBLIC torch custom ops (the dispatcher entrypoint) -------------
 #
 # Registering these under ``helion_hexagon`` is what gives a real model something
@@ -497,6 +625,10 @@ def _handle_bias_add(func, args, kwargs):
 OP_NAMESPACE = "helion_hexagon"
 _PROJECTION_OP = f"{OP_NAMESPACE}::q8_projection_m1"
 _BIAS_ADD_OP = f"{OP_NAMESPACE}::bias_add_f32"
+_GELU_NEW_OP = f"{OP_NAMESPACE}::gelu_new_f32"
+_REQUANT_OP = f"{OP_NAMESPACE}::requant_u8"
+_CPROJ_PROJECTION_OP = f"{OP_NAMESPACE}::cproj_q8_projection_m1"
+_RESIDUAL_ADD_OP = f"{OP_NAMESPACE}::residual_add_f32"
 
 
 @torch.library.custom_op(_PROJECTION_OP, mutates_args=())
@@ -532,6 +664,65 @@ def _bias_add_f32_fake(pre_bias, bias):
     return pre_bias.new_empty(tuple(pre_bias.shape), dtype=torch.float32)
 
 
+@torch.library.custom_op(_GELU_NEW_OP, mutates_args=())
+def gelu_new_f32(x: torch.Tensor, M: int, N: int) -> torch.Tensor:
+    raise DeviceDispatchError(
+        "unsupported-op", 0,
+        "helion_hexagon::gelu_new_f32 is a resident hexagon kernel; it must be "
+        "called on hexagon device tensors (routing through __torch_dispatch__) "
+        "-- there is no CPU/host implementation")
+
+
+@gelu_new_f32.register_fake
+def _gelu_new_f32_fake(x, M, N):
+    return x.new_empty((M, N), dtype=torch.float32)
+
+
+@torch.library.custom_op(_REQUANT_OP, mutates_args=())
+def requant_u8(x: torch.Tensor, M: int, N: int) -> torch.Tensor:
+    raise DeviceDispatchError(
+        "unsupported-op", 0,
+        "helion_hexagon::requant_u8 is a resident hexagon kernel; it must be "
+        "called on hexagon device tensors (routing through __torch_dispatch__) "
+        "-- there is no CPU/host implementation")
+
+
+@requant_u8.register_fake
+def _requant_u8_fake(x, M, N):
+    envelope_nbytes = M * N + M * 8
+    return x.new_empty((envelope_nbytes,), dtype=torch.uint8)
+
+
+@torch.library.custom_op(_CPROJ_PROJECTION_OP, mutates_args=())
+def cproj_q8_projection_m1(activation: torch.Tensor, weight_blob: torch.Tensor,
+                           qparam: torch.Tensor, M: int, N: int, K: int
+                           ) -> torch.Tensor:
+    raise DeviceDispatchError(
+        "unsupported-op", 0,
+        "helion_hexagon::cproj_q8_projection_m1 is a resident hexagon kernel; it must "
+        "be called on hexagon device tensors (routing through __torch_dispatch__) "
+        "-- there is no CPU/host implementation")
+
+
+@cproj_q8_projection_m1.register_fake
+def _cproj_q8_projection_m1_fake(activation, weight_blob, qparam, M, N, K):
+    return activation.new_empty((M, N), dtype=torch.float32)
+
+
+@torch.library.custom_op(_RESIDUAL_ADD_OP, mutates_args=())
+def residual_add_f32(x: torch.Tensor, proj: torch.Tensor, M: int, N: int) -> torch.Tensor:
+    raise DeviceDispatchError(
+        "unsupported-op", 0,
+        "helion_hexagon::residual_add_f32 is a resident hexagon kernel; it must be "
+        "called on hexagon device tensors (routing through __torch_dispatch__) "
+        "-- there is no CPU/host implementation")
+
+
+@residual_add_f32.register_fake
+def _residual_add_f32_fake(x, proj, M, N):
+    return x.new_empty((M, N), dtype=torch.float32)
+
+
 # The table is keyed by BOTH the exact overload and its packet, so a lookup
 # matches whether PyTorch handed us aten.add.Tensor or the aten.add packet.
 _DISPATCH = {
@@ -545,6 +736,14 @@ _DISPATCH = {
     torch.ops.helion_hexagon.q8_projection_m1: _handle_q8_projection,
     torch.ops.helion_hexagon.bias_add_f32.default: _handle_bias_add,
     torch.ops.helion_hexagon.bias_add_f32: _handle_bias_add,
+    torch.ops.helion_hexagon.gelu_new_f32.default: _handle_gelu_new,
+    torch.ops.helion_hexagon.gelu_new_f32: _handle_gelu_new,
+    torch.ops.helion_hexagon.requant_u8.default: _handle_requant,
+    torch.ops.helion_hexagon.requant_u8: _handle_requant,
+    torch.ops.helion_hexagon.cproj_q8_projection_m1.default: _handle_cproj_projection,
+    torch.ops.helion_hexagon.cproj_q8_projection_m1: _handle_cproj_projection,
+    torch.ops.helion_hexagon.residual_add_f32.default: _handle_residual_add,
+    torch.ops.helion_hexagon.residual_add_f32: _handle_residual_add,
 }
 
 
