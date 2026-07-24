@@ -51,6 +51,16 @@ extern "C" {
  * map-HIT lookup only; release/reset unmap. Pure C, impl emitted here. */
 #define HELION_RESIDENT_MAP_REGISTRY_IMPL
 #include "helion_resident_map_registry.h"
+/* F-A3.8: per-storage copy-coherency state machine. Under F-A3.7 alloc-time
+ * mapping the DSP read incoherent backing because H2D/D2H are plain host
+ * memcpy with no cache maintenance. This SDK has no host per-range cache-sync
+ * API, so the resident buffers are allocated UNCACHED (see rpc_alloc): the H2D
+ * host write is DSP-visible and the D2H host read sees the latest DSP bytes by
+ * construction. The machine tracks per-storage state and marks a device write
+ * without syncing (K1->K2 stays device-only). Pure C, impl emitted here. */
+#define HELION_RESIDENT_COHERENCY_IMPL
+#include "helion_resident_coherency.h"
+
 }
 #include "rpcmem.h"
 
@@ -369,7 +379,14 @@ long long g_alloc_us = 0, g_free_us = 0;   /* per-request, reset each invoke */
 
 unsigned char *rpc_alloc(int bytes) {
     const long long t0 = now_us();
-    void *p = rpcmem_alloc(25, 1, bytes);
+    /* F-A3.8: resident buffers stay FASTRPC_MAP_FD-mapped across invokes
+     * (F-A3.7), for which the SDK makes the user responsible for CPU/DSP cache
+     * maintenance -- and this SDK offers NO host per-range sync API. Allocate
+     * UNCACHED (RPCMEM_FLAG_UNCACHED == 0) so a host memcpy at the H2D boundary
+     * is immediately DSP-visible and a host read at D2H sees the latest DSP
+     * content: coherency by construction, closing B's F-B4.3
+     * persistent_mapping_copy_coherence finding. */
+    void *p = rpcmem_alloc(25, RPCMEM_FLAG_UNCACHED, bytes);
     g_alloc_us += now_us() - t0;
     if (p) ++g_rpcmem_allocs;
     return static_cast<unsigned char *>(p);
@@ -761,6 +778,35 @@ void registry_unmap_hook(void * /*ctx*/, long long fd) {
     fastrpc_munmap(CDSP_DOMAIN_ID, (int)fd, nullptr, 0);
 }
 
+/* F-A3.8: the per-storage copy-coherency state machine and its two directional
+ * boundary hooks. The machine is pure C (board-free-testable); these hooks are
+ * the runner's binding of its coherency boundaries to the actual rpcmem
+ * backing. This SDK has NO host per-range cache-sync API (rpcmem.h / libcdsprpc
+ * export only alloc/free/to_fd + fastrpc_mmap), so the resident buffers are
+ * allocated UNCACHED in rpc_alloc: a host memcpy is coherent with the DSP by
+ * construction. Each hook therefore only VERIFIES that `fd` names a live
+ * backing (a missing backing is a real fault -> non-zero -> the machine
+ * surfaces HEX_ERR_RES_MAP_FAILED and the copy op aborts rather than run
+ * against an unmapped fd). The [offset, span) is recorded by the machine for
+ * the ledger + range check.
+ *   host->device (after H2D memcpy): the uncached host write is DSP-visible;
+ *   device->host (before D2H read):  the uncached host read sees DSP content. */
+helion_resident_coherency g_coherency;
+
+int coherency_flush_hook(void * /*ctx*/, long long fd, long long /*offset*/,
+                         long long /*span*/) {
+    const int i = resident_find_by_fd((int)fd);
+    if (i < 0) return -1;  /* no backing allocation -- cannot be coherent */
+    return 0;              /* uncached backing: host write already DSP-visible */
+}
+
+int coherency_invalidate_hook(void * /*ctx*/, long long fd, long long /*offset*/,
+                              long long /*span*/) {
+    const int i = resident_find_by_fd((int)fd);
+    if (i < 0) return -1;  /* no backing allocation -- cannot be coherent */
+    return 0;              /* uncached backing: host read sees latest DSP bytes */
+}
+
 /* One operand descriptor as parsed off the invoke_resident request.
  *
  * The host sends inputs:[{desc},...] and output:{desc} -- NESTED objects the
@@ -1135,6 +1181,10 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
     /* F-A3.7: start the session's persistent mapping registry empty. Each
      * buffer_alloc maps once into it; invoke_resident is lookup-only. */
     helion_resident_registry_init(&g_map_registry);
+    /* F-A3.8: start the copy-coherency state machine empty too -- each
+     * buffer_alloc registers its storage, each H2D/D2H drives a boundary
+     * sync, release/reset clear the state. */
+    helion_resident_coherency_init(&g_coherency);
 
     long long last_request = 0;
     std::string line;
@@ -1168,6 +1218,7 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
              * mapping outstanding. */
             helion_resident_registry_reset(&g_map_registry, registry_unmap_hook,
                                            nullptr);
+            helion_resident_coherency_reset(&g_coherency);
             resident_clear();  /* every resident buffer dies with the domain */
             helion_hexagon_close(h);
             ++g_domain_closes;
@@ -1411,6 +1462,20 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
                     protocol_abort("buffer_alloc: registry map failed rc=" +
                                    std::to_string(prc));
                 }
+                /* F-A3.8: track this storage's consistency state. It starts
+                 * coherent; the first H2D will flush host->device before any
+                 * invoke reads it. Registering here (same fd/generation/storage
+                 * as the mapping) keeps the two tables in lockstep. */
+                const int crc = helion_resident_coherency_register(
+                    &g_coherency, fd, rb.generation, nb);
+                if (crc != HEX_OK) {
+                    helion_resident_registry_release(
+                        &g_map_registry, fd, registry_unmap_hook, nullptr);
+                    g_resident.pop_back();
+                    rpc_free(mem);
+                    protocol_abort("buffer_alloc: coherency register failed rc=" +
+                                   std::to_string(crc));
+                }
             }
             std::printf(
                 "{\"op\":\"buffer_alloc\",\"session_id\":\"%s\","
@@ -1445,6 +1510,21 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
             if (!canary_intact(rb.mem, rb.nbytes)) {
                 protocol_abort("buffer_copy_h2d: canary broken on " + aid);
             }
+            /* F-A3.8 boundary: AFTER the host memcpy, flush host->device over
+             * exactly the written [off, nb) so the DSP sees this write before
+             * any invoke reads the storage. Under the F-A3.7 alloc-time mapping
+             * this is what was missing -- the DSP read stale backing. A flush
+             * failure means the write is NOT visible, so we abort rather than
+             * advertise the copy as complete. */
+            {
+                const int hrc = helion_resident_coherency_note_h2d_write(
+                    &g_coherency, rb.fd, off, nb, coherency_flush_hook, nullptr);
+                if (hrc != HEX_OK) {
+                    protocol_abort("buffer_copy_h2d: host->device sync fd=" +
+                                   std::to_string(rb.fd) + " rc=" +
+                                   std::to_string(hrc));
+                }
+            }
             std::printf(
                 "{\"op\":\"buffer_copy_h2d\",\"session_id\":\"%s\","
                 "\"request_id\":%lld,\"copied\":%lld}\n",
@@ -1470,6 +1550,22 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
             const long long enc = (nb + 2) / 3 * 4 + 1024;
             if (enc > HELION_MAX_REPLY_BYTES) {
                 protocol_abort("buffer_copy_d2h: reply would exceed the limit");
+            }
+            /* F-A3.8 boundary: BEFORE the host reads the storage, invalidate
+             * device->host over exactly the read [off, nb) IF the DSP wrote it
+             * (device_dirty) so the host sees the latest DSP content. A storage
+             * the device never wrote is already coherent and no sync fires. A
+             * failed invalidate means the host may still see stale bytes, so we
+             * abort rather than emit them. */
+            {
+                const int drc = helion_resident_coherency_note_d2h_read(
+                    &g_coherency, rb.fd, off, nb, coherency_invalidate_hook,
+                    nullptr);
+                if (drc != HEX_OK) {
+                    protocol_abort("buffer_copy_d2h: device->host sync fd=" +
+                                   std::to_string(rb.fd) + " rc=" +
+                                   std::to_string(drc));
+                }
             }
             std::string data_b64;
             b64_encode(rb.mem + off, nb, &data_b64);
@@ -1514,6 +1610,16 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
                                    std::to_string(fd) + " rc=" +
                                    std::to_string(rrc));
                 }
+                /* F-A3.8: drop the coherency state for this storage too --
+                 * symmetric with the mapping release. Unknown fd fails loud,
+                 * matching the registry release. */
+                const int crc = helion_resident_coherency_release(&g_coherency,
+                                                                  fd);
+                if (crc != HEX_OK) {
+                    protocol_abort("buffer_release: coherency release fd=" +
+                                   std::to_string(fd) + " rc=" +
+                                   std::to_string(crc));
+                }
             }
             resident_erase((size_t)i);
             std::printf(
@@ -1537,6 +1643,7 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
              * mappings go at once on the reset/close path. */
             helion_resident_registry_reset(&g_map_registry, registry_unmap_hook,
                                            nullptr);
+            helion_resident_coherency_reset(&g_coherency);
             resident_clear();
             std::printf(
                 "{\"op\":\"context_reset\",\"session_id\":\"%s\","
@@ -1713,6 +1820,16 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
                 /* F-A3.7: NO per-invoke unmap. The storage stays mapped in the
                  * registry across invokes and is released once at
                  * buffer_release / context_reset / close. */
+                /* F-A3.8: a successful invoke wrote the output storage on the
+                 * DSP. MARK it device_dirty -- do NOT sync. The K1->K2 hand-off
+                 * keeps the buffer device-resident; only a later buffer_copy_d2h
+                 * pulls it back to the host (device->host invalidate there).
+                 * This is the "after DSP write" boundary, and it adds ZERO
+                 * host<->device sync in the invoke window. */
+                if (rc == HEX_OK) {
+                    helion_resident_coherency_note_device_write(&g_coherency,
+                                                                outb->fd);
+                }
                 if (rc == HEX_OK) ++g_invoke_ok; else ++g_invoke_fail;
                 ++g_res_invokes;
 
