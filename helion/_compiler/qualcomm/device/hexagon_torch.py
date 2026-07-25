@@ -67,6 +67,33 @@ F_A4_REQUANT_KERNEL_ID = "f_a4_requant_u8"
 F_A4_CPROJ_PROJECTION_KERNEL_ID = "f_a4_cproj_q8_projection_m1"
 F_A4_RESIDUAL_ADD_KERNEL_ID = "f_a4_residual_add_f32"
 
+# The seven F-A5 attention/KV kernel identifiers (modes 520-526, bound in abi.py).
+# 514 (bias-add) and 519 (residual-add) are REUSED from F-A3/F-A4; mode 518 stays
+# DELETED/unbound. These are the kernels the seven NEW public torch ops below
+# route to through the dispatcher; each reaches ``invoke_resident`` with the
+# ABI-bound mode from ``abi.resident_mode_for``.
+F_A5_C_ATTN_PROJECTION_KERNEL_ID = "f_a5_c_attn_q8_projection_m1"
+F_A5_KV_APPEND_READ_KERNEL_ID = "f_a5_kv_append_read"
+F_A5_QK_SCALED_KERNEL_ID = "f_a5_qk_scaled"
+F_A5_SOFTMAX_KERNEL_ID = "f_a5_softmax_causal_f32"
+F_A5_V_AGGREGATE_KERNEL_ID = "f_a5_v_aggregate"
+F_A5_ATTN_CPROJ_PROJECTION_KERNEL_ID = "f_a5_attn_cproj_q8_projection_m1"
+F_A5_CTX_REQUANT_KERNEL_ID = "f_a5_ctx_requant_u8"
+
+# F-A5.3 pool roles for the attention/KV dispatched outputs. Each dispatched
+# boundary acquires under its own role so no two share a slot; the KV slabs carry
+# their own K/V roles. The pool itself is the OPTIONAL F-A5.4 seam -- absent, the
+# handlers allocate fresh exactly as F-A3/F-A4.
+POOL_ROLE_CATTN_PRE_BIAS = "cattn_pre_bias"
+POOL_ROLE_QKV = "qkv"
+POOL_ROLE_KV_READ = "kv_read"
+POOL_ROLE_SCORES = "scores"
+POOL_ROLE_PROBS = "probs"
+POOL_ROLE_CTX = "ctx"
+POOL_ROLE_CTX_ENVELOPE = "ctx_envelope"
+POOL_ROLE_ATTN_CPROJ_PRE_BIAS = "attn_cproj_pre_bias"
+POOL_ROLE_ATTN_OUT = "attn_out"
+
 # F-A3.10 pool roles for the two churning dispatched outputs. A handler acquires
 # its output under its role when the module carries a pool; the role is part of
 # the pool key, so K1's pre_bias and K2's final never share a slot even though
@@ -664,6 +691,212 @@ def _handle_residual_add(func, args, kwargs):
     return _wrap(out, module)
 
 
+# --- F-A5 attention/KV chain handlers (modes 520-526) ------------------------
+#
+# Seven NEW resident kernels; 514 (bias-add) and 519 (residual-add) are REUSED
+# above. Each validates its operands, reaches ``invoke_resident`` with the
+# ABI-bound mode from ``abi.resident_mode_for``, and records the dispatch. mode
+# 518 is never bound and never dispatched. The per-mode M/N/K/eps encoding
+# matches the F-A5.2 native engine: 521 rides append_pos in M / row_elems in N /
+# capacity in K; 522 rides the attention scale in eps.
+
+
+def _handle_c_attn_projection(func, args, kwargs):
+    """Mode 520: c_attn resident Q8 fused projection -> resident pre_bias [M,N].
+
+    Operands: activation uint8 ``[M,K]``, packed weight int8, qparam uint8. Own
+    kernel-id/mode, distinct from the mlp projections (513/517).
+    """
+    act, blob, qparam = args[0], args[1], args[2]
+    M, N, K = int(args[3]), int(args[4]), int(args[5])
+    module = _require_same_module(
+        [(act, "activation"), (blob, "weight_blob"), (qparam, "qparam")],
+        str(func))
+    a, b, q = act._resident, blob._resident, qparam._resident
+    _require_dtype(act, "uint8", f"{func} activation")
+    _require_dtype(blob, "int8", f"{func} weight_blob")
+    _require_dtype(qparam, "uint8", f"{func} qparam")
+    if tuple(a.shape) != (M, K):
+        raise DeviceDispatchError(
+            "shape", 0,
+            f"{func} activation shape {tuple(a.shape)} != declared (M,K)=({M},{K})")
+    out = _acquire_output(module, POOL_ROLE_CATTN_PRE_BIAS, (M, N), "fp32")
+    mode = abi.resident_mode_for(F_A5_C_ATTN_PROJECTION_KERNEL_ID)
+    module.context.invoke_resident(
+        F_A5_C_ATTN_PROJECTION_KERNEL_ID, [a.desc(), b.desc(), q.desc()],
+        out.desc(), mode=mode, M=M, N=N, K=K)
+    _record_dispatch(module, func, kernel_id=F_A5_C_ATTN_PROJECTION_KERNEL_ID,
+                     mode=mode, handler="c_attn_q8_projection_m1")
+    return _wrap(out, module)
+
+
+def _handle_kv_append_read(func, args, kwargs):
+    """Mode 521: append the decode token's k/v into two FIXED-CAPACITY fp32 slabs
+    in place (NOT a growing buffer), preserving each slab's fd/generation.
+
+    Operands: qkv fp32 ``[1, 3*hidden]`` (the c_attn+bias output), k_slab fp32
+    ``[C,H,d]`` (own storage), v_slab fp32 ``[C,H,d]`` (own storage). The kernel
+    writes k_new/v_new into row ``append_pos`` of each slab in place; the output
+    descriptor IS the K slab (appended in place). The driver builds the k_read /
+    v_read logical prefixes as VIEWS of the two slabs (offset 0, span
+    ``(append_pos+1)*row_bytes``) AFTER this invoke -- the reads share fd +
+    mapping_generation with their slab and never allocate a fresh buffer, and the
+    KV never leaves the device.
+
+    append_pos rides in M, row_elems (H*d) in N, capacity in K -- the F-A5.2
+    native 521 encoding. No fresh output is acquired: the slabs are the resident
+    state and stay live across the read.
+    """
+    qkv, k_slab, v_slab = args[0], args[1], args[2]
+    append_pos, row_elems, capacity = int(args[3]), int(args[4]), int(args[5])
+    module = _require_same_module(
+        [(qkv, "qkv"), (k_slab, "k_slab"), (v_slab, "v_slab")], str(func))
+    qkvr, ks, vs = qkv._resident, k_slab._resident, v_slab._resident
+    _require_dtype(qkv, "fp32", f"{func} qkv")
+    _require_dtype(k_slab, "fp32", f"{func} k_slab")
+    _require_dtype(v_slab, "fp32", f"{func} v_slab")
+    if append_pos >= capacity:
+        raise DeviceDispatchError(
+            "shape", 0,
+            f"{func} append_pos {append_pos} exceeds KV capacity {capacity}")
+    if tuple(ks.shape) != tuple(vs.shape):
+        raise DeviceDispatchError(
+            "shape", 0,
+            f"{func} K slab {tuple(ks.shape)} != V slab {tuple(vs.shape)}")
+    mode = abi.resident_mode_for(F_A5_KV_APPEND_READ_KERNEL_ID)
+    # The kernel mutates BOTH slabs in place: V slab is an input the kernel writes,
+    # K slab is the output descriptor. Neither is a fresh allocation -- residency
+    # is preserved (same fd, same mapping_generation).
+    module.context.invoke_resident(
+        F_A5_KV_APPEND_READ_KERNEL_ID, [qkvr.desc(), vs.desc()], ks.desc(),
+        mode=mode, M=append_pos, N=row_elems, K=capacity)
+    _record_dispatch(module, func, kernel_id=F_A5_KV_APPEND_READ_KERNEL_ID,
+                     mode=mode, handler="kv_append_read")
+    return _wrap(ks, module)
+
+
+def _handle_qk_scaled(func, args, kwargs):
+    """Mode 522: per-head QK^T * scale -> resident scores [H, 1, T+1].
+
+    Operands: qkv fp32 ``[1, 3*hidden]`` (q heads are its leading hidden span),
+    k_read fp32 ``[T+1, H, d]`` (a live view of the K slab). scale rides in eps;
+    M=H, N=T+1, K=d.
+    """
+    qkv, k_read = args[0], args[1]
+    H, T1, d = int(args[2]), int(args[3]), int(args[4])
+    scale = float(args[5])
+    module = _require_same_module([(qkv, "qkv"), (k_read, "k_read")], str(func))
+    _require_dtype(qkv, "fp32", f"{func} qkv")
+    _require_dtype(k_read, "fp32", f"{func} k_read")
+    out = _acquire_output(module, POOL_ROLE_SCORES, (H, 1, T1), "fp32")
+    mode = abi.resident_mode_for(F_A5_QK_SCALED_KERNEL_ID)
+    module.context.invoke_resident(
+        F_A5_QK_SCALED_KERNEL_ID, [qkv._resident.desc(), k_read._resident.desc()],
+        out.desc(), mode=mode, M=H, N=T1, K=d, eps=scale)
+    _record_dispatch(module, func, kernel_id=F_A5_QK_SCALED_KERNEL_ID,
+                     mode=mode, handler="qk_scaled")
+    return _wrap(out, module)
+
+
+def _handle_softmax_causal(func, args, kwargs):
+    """Mode 523: causal fp32 softmax over the key axis -> resident probs [H,1,T+1].
+
+    Operands: scores fp32 ``[H, 1, T+1]``. M=H, N=T+1.
+    """
+    scores = args[0]
+    H, T1 = int(args[1]), int(args[2])
+    module = _require_same_module([(scores, "scores")], str(func))
+    _require_dtype(scores, "fp32", f"{func} scores")
+    out = _acquire_output(module, POOL_ROLE_PROBS, (H, 1, T1), "fp32")
+    mode = abi.resident_mode_for(F_A5_SOFTMAX_KERNEL_ID)
+    module.context.invoke_resident(
+        F_A5_SOFTMAX_KERNEL_ID, [scores._resident.desc()], out.desc(),
+        mode=mode, M=H, N=T1, K=0)
+    _record_dispatch(module, func, kernel_id=F_A5_SOFTMAX_KERNEL_ID,
+                     mode=mode, handler="softmax_causal_f32")
+    return _wrap(out, module)
+
+
+def _handle_v_aggregate(func, args, kwargs):
+    """Mode 524: per-head probs @ V -> resident context [1, H*d].
+
+    Operands: probs fp32 ``[H, 1, T+1]``, v_read fp32 ``[T+1, H, d]`` (a live view
+    of the V slab). M=H, N=T+1, K=d.
+    """
+    probs, v_read = args[0], args[1]
+    H, T1, d = int(args[2]), int(args[3]), int(args[4])
+    module = _require_same_module([(probs, "probs"), (v_read, "v_read")], str(func))
+    _require_dtype(probs, "fp32", f"{func} probs")
+    _require_dtype(v_read, "fp32", f"{func} v_read")
+    out = _acquire_output(module, POOL_ROLE_CTX, (1, H * d), "fp32")
+    mode = abi.resident_mode_for(F_A5_V_AGGREGATE_KERNEL_ID)
+    module.context.invoke_resident(
+        F_A5_V_AGGREGATE_KERNEL_ID,
+        [probs._resident.desc(), v_read._resident.desc()], out.desc(),
+        mode=mode, M=H, N=T1, K=d)
+    _record_dispatch(module, func, kernel_id=F_A5_V_AGGREGATE_KERNEL_ID,
+                     mode=mode, handler="v_aggregate")
+    return _wrap(out, module)
+
+
+def _handle_ctx_requant(func, args, kwargs):
+    """Mode 526: requant fp32 context [M,N] -> resident uint8 envelope.
+
+    Operands: ctx fp32 ``[M,N]``. Output: resident uint8 envelope
+    ``[M*N + M*8 BYTES]`` packing u8[M,N] + azp_u8 int32[M] + ascale fp32[M].
+    Own kernel-id/mode, distinct from the mlp requant (516).
+    """
+    x = args[0]
+    M, N = int(args[1]), int(args[2])
+    module = _require_same_module([(x, "ctx")], str(func))
+    xr = x._resident
+    _require_dtype(x, "fp32", f"{func} ctx")
+    if tuple(xr.shape) != (M, N):
+        raise DeviceDispatchError(
+            "shape", 0,
+            f"{func} ctx shape {tuple(xr.shape)} != declared (M,N)=({M},{N})")
+    envelope_nbytes = M * N + M * 8
+    out = _acquire_output(module, POOL_ROLE_CTX_ENVELOPE, (envelope_nbytes,),
+                          "uint8")
+    mode = abi.resident_mode_for(F_A5_CTX_REQUANT_KERNEL_ID)
+    module.context.invoke_resident(
+        F_A5_CTX_REQUANT_KERNEL_ID, [xr.desc()], out.desc(),
+        mode=mode, M=M, N=N, K=0)
+    _record_dispatch(module, func, kernel_id=F_A5_CTX_REQUANT_KERNEL_ID,
+                     mode=mode, handler="ctx_requant_u8")
+    return _wrap(out, module)
+
+
+def _handle_attn_cproj_projection(func, args, kwargs):
+    """Mode 525: attention c_proj resident Q8 fused projection -> pre_bias [M,N].
+
+    Operands: activation uint8 ``[M,K]``, packed weight int8, qparam uint8. Own
+    kernel-id/mode, distinct from the mlp c_proj (517) and c_attn (520).
+    """
+    act, blob, qparam = args[0], args[1], args[2]
+    M, N, K = int(args[3]), int(args[4]), int(args[5])
+    module = _require_same_module(
+        [(act, "activation"), (blob, "weight_blob"), (qparam, "qparam")],
+        str(func))
+    a, b, q = act._resident, blob._resident, qparam._resident
+    _require_dtype(act, "uint8", f"{func} activation")
+    _require_dtype(blob, "int8", f"{func} weight_blob")
+    _require_dtype(qparam, "uint8", f"{func} qparam")
+    if tuple(a.shape) != (M, K):
+        raise DeviceDispatchError(
+            "shape", 0,
+            f"{func} activation shape {tuple(a.shape)} != declared (M,K)=({M},{K})")
+    out = _acquire_output(module, POOL_ROLE_ATTN_CPROJ_PRE_BIAS, (M, N), "fp32")
+    mode = abi.resident_mode_for(F_A5_ATTN_CPROJ_PROJECTION_KERNEL_ID)
+    module.context.invoke_resident(
+        F_A5_ATTN_CPROJ_PROJECTION_KERNEL_ID, [a.desc(), b.desc(), q.desc()],
+        out.desc(), mode=mode, M=M, N=N, K=K)
+    _record_dispatch(module, func,
+                     kernel_id=F_A5_ATTN_CPROJ_PROJECTION_KERNEL_ID,
+                     mode=mode, handler="attn_cproj_q8_projection_m1")
+    return _wrap(out, module)
+
+
 # --- the two PUBLIC torch custom ops (the dispatcher entrypoint) -------------
 #
 # Registering these under ``helion_hexagon`` is what gives a real model something
@@ -680,6 +913,14 @@ _GELU_NEW_OP = f"{OP_NAMESPACE}::gelu_new_f32"
 _REQUANT_OP = f"{OP_NAMESPACE}::requant_u8"
 _CPROJ_PROJECTION_OP = f"{OP_NAMESPACE}::cproj_q8_projection_m1"
 _RESIDUAL_ADD_OP = f"{OP_NAMESPACE}::residual_add_f32"
+# F-A5 attention/KV chain ops (modes 520-526; 514/519 reused above).
+_C_ATTN_PROJECTION_OP = f"{OP_NAMESPACE}::c_attn_q8_projection_m1"
+_KV_APPEND_READ_OP = f"{OP_NAMESPACE}::kv_append_read"
+_QK_SCALED_OP = f"{OP_NAMESPACE}::qk_scaled"
+_SOFTMAX_CAUSAL_OP = f"{OP_NAMESPACE}::softmax_causal_f32"
+_V_AGGREGATE_OP = f"{OP_NAMESPACE}::v_aggregate"
+_CTX_REQUANT_OP = f"{OP_NAMESPACE}::ctx_requant_u8"
+_ATTN_CPROJ_PROJECTION_OP = f"{OP_NAMESPACE}::attn_cproj_q8_projection_m1"
 
 
 @torch.library.custom_op(_PROJECTION_OP, mutates_args=())
@@ -774,6 +1015,114 @@ def _residual_add_f32_fake(x, proj, M, N):
     return x.new_empty((M, N), dtype=torch.float32)
 
 
+@torch.library.custom_op(_C_ATTN_PROJECTION_OP, mutates_args=())
+def c_attn_q8_projection_m1(activation: torch.Tensor, weight_blob: torch.Tensor,
+                            qparam: torch.Tensor, M: int, N: int, K: int
+                            ) -> torch.Tensor:
+    raise DeviceDispatchError(
+        "unsupported-op", 0,
+        "helion_hexagon::c_attn_q8_projection_m1 is a resident hexagon kernel; it "
+        "must be called on hexagon device tensors (routing through "
+        "__torch_dispatch__) -- there is no CPU/host implementation")
+
+
+@c_attn_q8_projection_m1.register_fake
+def _c_attn_q8_projection_m1_fake(activation, weight_blob, qparam, M, N, K):
+    return activation.new_empty((M, N), dtype=torch.float32)
+
+
+@torch.library.custom_op(_KV_APPEND_READ_OP, mutates_args=())
+def kv_append_read(qkv: torch.Tensor, k_slab: torch.Tensor, v_slab: torch.Tensor,
+                   append_pos: int, row_elems: int, capacity: int
+                   ) -> torch.Tensor:
+    raise DeviceDispatchError(
+        "unsupported-op", 0,
+        "helion_hexagon::kv_append_read is a resident hexagon kernel; it must be "
+        "called on hexagon device tensors (routing through __torch_dispatch__) "
+        "-- there is no CPU/host implementation")
+
+
+@kv_append_read.register_fake
+def _kv_append_read_fake(qkv, k_slab, v_slab, append_pos, row_elems, capacity):
+    # The output IS the K slab (appended in place): same shape/dtype.
+    return k_slab.new_empty(tuple(k_slab.shape), dtype=torch.float32)
+
+
+@torch.library.custom_op(_QK_SCALED_OP, mutates_args=())
+def qk_scaled(qkv: torch.Tensor, k_read: torch.Tensor, H: int, T1: int, d: int,
+              scale: float) -> torch.Tensor:
+    raise DeviceDispatchError(
+        "unsupported-op", 0,
+        "helion_hexagon::qk_scaled is a resident hexagon kernel; it must be "
+        "called on hexagon device tensors (routing through __torch_dispatch__) "
+        "-- there is no CPU/host implementation")
+
+
+@qk_scaled.register_fake
+def _qk_scaled_fake(qkv, k_read, H, T1, d, scale):
+    return qkv.new_empty((H, 1, T1), dtype=torch.float32)
+
+
+@torch.library.custom_op(_SOFTMAX_CAUSAL_OP, mutates_args=())
+def softmax_causal_f32(scores: torch.Tensor, H: int, T1: int) -> torch.Tensor:
+    raise DeviceDispatchError(
+        "unsupported-op", 0,
+        "helion_hexagon::softmax_causal_f32 is a resident hexagon kernel; it must "
+        "be called on hexagon device tensors (routing through __torch_dispatch__)"
+        " -- there is no CPU/host implementation")
+
+
+@softmax_causal_f32.register_fake
+def _softmax_causal_f32_fake(scores, H, T1):
+    return scores.new_empty((H, 1, T1), dtype=torch.float32)
+
+
+@torch.library.custom_op(_V_AGGREGATE_OP, mutates_args=())
+def v_aggregate(probs: torch.Tensor, v_read: torch.Tensor, H: int, T1: int,
+                d: int) -> torch.Tensor:
+    raise DeviceDispatchError(
+        "unsupported-op", 0,
+        "helion_hexagon::v_aggregate is a resident hexagon kernel; it must be "
+        "called on hexagon device tensors (routing through __torch_dispatch__) "
+        "-- there is no CPU/host implementation")
+
+
+@v_aggregate.register_fake
+def _v_aggregate_fake(probs, v_read, H, T1, d):
+    return probs.new_empty((1, H * d), dtype=torch.float32)
+
+
+@torch.library.custom_op(_CTX_REQUANT_OP, mutates_args=())
+def ctx_requant_u8(x: torch.Tensor, M: int, N: int) -> torch.Tensor:
+    raise DeviceDispatchError(
+        "unsupported-op", 0,
+        "helion_hexagon::ctx_requant_u8 is a resident hexagon kernel; it must be "
+        "called on hexagon device tensors (routing through __torch_dispatch__) "
+        "-- there is no CPU/host implementation")
+
+
+@ctx_requant_u8.register_fake
+def _ctx_requant_u8_fake(x, M, N):
+    envelope_nbytes = M * N + M * 8
+    return x.new_empty((envelope_nbytes,), dtype=torch.uint8)
+
+
+@torch.library.custom_op(_ATTN_CPROJ_PROJECTION_OP, mutates_args=())
+def attn_cproj_q8_projection_m1(activation: torch.Tensor, weight_blob: torch.Tensor,
+                                qparam: torch.Tensor, M: int, N: int, K: int
+                                ) -> torch.Tensor:
+    raise DeviceDispatchError(
+        "unsupported-op", 0,
+        "helion_hexagon::attn_cproj_q8_projection_m1 is a resident hexagon kernel; "
+        "it must be called on hexagon device tensors (routing through "
+        "__torch_dispatch__) -- there is no CPU/host implementation")
+
+
+@attn_cproj_q8_projection_m1.register_fake
+def _attn_cproj_q8_projection_m1_fake(activation, weight_blob, qparam, M, N, K):
+    return activation.new_empty((M, N), dtype=torch.float32)
+
+
 # The table is keyed by BOTH the exact overload and its packet, so a lookup
 # matches whether PyTorch handed us aten.add.Tensor or the aten.add packet.
 _DISPATCH = {
@@ -795,6 +1144,20 @@ _DISPATCH = {
     torch.ops.helion_hexagon.cproj_q8_projection_m1: _handle_cproj_projection,
     torch.ops.helion_hexagon.residual_add_f32.default: _handle_residual_add,
     torch.ops.helion_hexagon.residual_add_f32: _handle_residual_add,
+    torch.ops.helion_hexagon.c_attn_q8_projection_m1.default: _handle_c_attn_projection,
+    torch.ops.helion_hexagon.c_attn_q8_projection_m1: _handle_c_attn_projection,
+    torch.ops.helion_hexagon.kv_append_read.default: _handle_kv_append_read,
+    torch.ops.helion_hexagon.kv_append_read: _handle_kv_append_read,
+    torch.ops.helion_hexagon.qk_scaled.default: _handle_qk_scaled,
+    torch.ops.helion_hexagon.qk_scaled: _handle_qk_scaled,
+    torch.ops.helion_hexagon.softmax_causal_f32.default: _handle_softmax_causal,
+    torch.ops.helion_hexagon.softmax_causal_f32: _handle_softmax_causal,
+    torch.ops.helion_hexagon.v_aggregate.default: _handle_v_aggregate,
+    torch.ops.helion_hexagon.v_aggregate: _handle_v_aggregate,
+    torch.ops.helion_hexagon.ctx_requant_u8.default: _handle_ctx_requant,
+    torch.ops.helion_hexagon.ctx_requant_u8: _handle_ctx_requant,
+    torch.ops.helion_hexagon.attn_cproj_q8_projection_m1.default: _handle_attn_cproj_projection,
+    torch.ops.helion_hexagon.attn_cproj_q8_projection_m1: _handle_attn_cproj_projection,
 }
 
 
