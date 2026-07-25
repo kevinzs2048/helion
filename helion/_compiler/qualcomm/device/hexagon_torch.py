@@ -80,6 +80,15 @@ F_A5_V_AGGREGATE_KERNEL_ID = "f_a5_v_aggregate"
 F_A5_ATTN_CPROJ_PROJECTION_KERNEL_ID = "f_a5_attn_cproj_q8_projection_m1"
 F_A5_CTX_REQUANT_KERNEL_ID = "f_a5_ctx_requant_u8"
 
+# The two F-A6 full-block runtime kernel identifiers (modes 528 / 527, bound in
+# abi.py). 528 is ONE shape-generic LayerNorm reused for ln_1 AND ln_2 (gamma/beta
+# are ordinary [N] operands); 527 forwards to the frozen 516 requant core (packing
+# the LN fp32 output into a u8 envelope). These are the kernels the two NEW public
+# torch ops below route to through the dispatcher; each reaches ``invoke_resident``
+# with the ABI-bound mode from ``abi.resident_mode_for``.
+F_A6_LAYERNORM_KERNEL_ID = "f_a6_layernorm_f32"
+F_A6_LN_REQUANT_KERNEL_ID = "f_a6_ln_requant_u8"
+
 # F-A5.3 pool roles for the attention/KV dispatched outputs. Each dispatched
 # boundary acquires under its own role so no two share a slot; the KV slabs carry
 # their own K/V roles. The pool itself is the OPTIONAL F-A5.4 seam -- absent, the
@@ -111,6 +120,12 @@ POOL_ROLE_ATTN_PRE_RES = "attn_pre_res"
 # both are fp32[M,N].
 POOL_ROLE_PRE_BIAS = "pre_bias"
 POOL_ROLE_FINAL = "final"
+
+# F-A6.3 pool roles for the two full-block LayerNorm dispatched outputs: the fp32
+# LN output (528) and the u8 requant envelope (527). Distinct roles so neither is
+# handed to another slot; absent a pool the handlers allocate fresh (F-A3 behavior).
+POOL_ROLE_LN_OUT = "ln_out"
+POOL_ROLE_LN_REQUANT_ENVELOPE = "ln_requant_envelope"
 
 # F-A3.11 pool roles for the two remaining per-arm churning storages the real
 # two-arm perf schedule produces (beyond the two dispatched outputs above):
@@ -908,6 +923,80 @@ def _handle_attn_cproj_projection(func, args, kwargs):
     return _wrap(out, module)
 
 
+# --- F-A6 full-block runtime handlers (modes 528 / 527) ----------------------
+#
+# 528 is ONE shape-generic LayerNorm (x/gamma/beta fp32 in -> fp32 out), reused
+# for ln_1 AND ln_2; eps rides the ABI eps/scalar float field exactly as mode 522
+# (qk_scaled) rides its scale. 527 forwards to the frozen 516 requant core,
+# packing the LN fp32 output into a u8 envelope. Each handler takes its mode ONLY
+# via ``abi.resident_mode_for`` and reaches the frozen ``invoke_resident``; no
+# native numeric logic is copied here.
+
+
+def _handle_layernorm(func, args, kwargs):
+    """Mode 528: shape-generic resident LayerNorm -> resident fp32 [M,N].
+
+    Operands: x fp32 ``[M,N]``, gamma fp32 ``[N]``, beta fp32 ``[N]`` (ordinary
+    operands). Output: resident fp32 ``[M,N]``. eps rides the ABI eps float field.
+    Reused for ln_1 and ln_2 -- one symbol, one mode.
+    """
+    x, gamma, beta = args[0], args[1], args[2]
+    M, N = int(args[3]), int(args[4])
+    eps = float(args[5])
+    module = _require_same_module(
+        [(x, "x"), (gamma, "gamma"), (beta, "beta")], str(func))
+    xr, gr, br = x._resident, gamma._resident, beta._resident
+    _require_dtype(x, "fp32", f"{func} x")
+    _require_dtype(gamma, "fp32", f"{func} gamma")
+    _require_dtype(beta, "fp32", f"{func} beta")
+    if tuple(xr.shape) != (M, N):
+        raise DeviceDispatchError(
+            "shape", 0,
+            f"{func} x shape {tuple(xr.shape)} != declared (M,N)=({M},{N})")
+    if tuple(gr.shape) != (N,):
+        raise DeviceDispatchError(
+            "shape", 0, f"{func} gamma shape {tuple(gr.shape)} != (N,)=({N},)")
+    if tuple(br.shape) != (N,):
+        raise DeviceDispatchError(
+            "shape", 0, f"{func} beta shape {tuple(br.shape)} != (N,)=({N},)")
+    out = _acquire_output(module, POOL_ROLE_LN_OUT, (M, N), "fp32")
+    mode = abi.resident_mode_for(F_A6_LAYERNORM_KERNEL_ID)
+    module.context.invoke_resident(
+        F_A6_LAYERNORM_KERNEL_ID, [xr.desc(), gr.desc(), br.desc()], out.desc(),
+        mode=mode, M=M, N=N, K=0, eps=eps)
+    _record_dispatch(module, func, kernel_id=F_A6_LAYERNORM_KERNEL_ID,
+                     mode=mode, handler="layernorm_f32")
+    return _wrap(out, module)
+
+
+def _handle_ln_requant(func, args, kwargs):
+    """Mode 527: requant fp32 LN output [M,N] -> resident uint8 envelope.
+
+    Operands: x fp32 ``[M,N]`` (the 528 LayerNorm output). Output: resident uint8
+    envelope ``[M*N + M*8 BYTES]`` packing u8[M,N] + azp_u8 int32[M] + ascale
+    fp32[M]. Forwards to the frozen 516 requant core; own kernel-id/mode.
+    """
+    x = args[0]
+    M, N = int(args[1]), int(args[2])
+    module = _require_same_module([(x, "ln_out")], str(func))
+    xr = x._resident
+    _require_dtype(x, "fp32", f"{func} ln_out")
+    if tuple(xr.shape) != (M, N):
+        raise DeviceDispatchError(
+            "shape", 0,
+            f"{func} ln_out shape {tuple(xr.shape)} != declared (M,N)=({M},{N})")
+    envelope_nbytes = M * N + M * 8
+    out = _acquire_output(module, POOL_ROLE_LN_REQUANT_ENVELOPE,
+                          (envelope_nbytes,), "uint8")
+    mode = abi.resident_mode_for(F_A6_LN_REQUANT_KERNEL_ID)
+    module.context.invoke_resident(
+        F_A6_LN_REQUANT_KERNEL_ID, [xr.desc()], out.desc(),
+        mode=mode, M=M, N=N, K=0)
+    _record_dispatch(module, func, kernel_id=F_A6_LN_REQUANT_KERNEL_ID,
+                     mode=mode, handler="ln_requant_u8")
+    return _wrap(out, module)
+
+
 # --- the two PUBLIC torch custom ops (the dispatcher entrypoint) -------------
 #
 # Registering these under ``helion_hexagon`` is what gives a real model something
@@ -932,6 +1021,9 @@ _SOFTMAX_CAUSAL_OP = f"{OP_NAMESPACE}::softmax_causal_f32"
 _V_AGGREGATE_OP = f"{OP_NAMESPACE}::v_aggregate"
 _CTX_REQUANT_OP = f"{OP_NAMESPACE}::ctx_requant_u8"
 _ATTN_CPROJ_PROJECTION_OP = f"{OP_NAMESPACE}::attn_cproj_q8_projection_m1"
+# F-A6 full-block runtime ops (modes 528 / 527).
+_LAYERNORM_OP = f"{OP_NAMESPACE}::layernorm_f32"
+_LN_REQUANT_OP = f"{OP_NAMESPACE}::ln_requant_u8"
 
 
 @torch.library.custom_op(_PROJECTION_OP, mutates_args=())
@@ -1134,6 +1226,36 @@ def _attn_cproj_q8_projection_m1_fake(activation, weight_blob, qparam, M, N, K):
     return activation.new_empty((M, N), dtype=torch.float32)
 
 
+@torch.library.custom_op(_LAYERNORM_OP, mutates_args=())
+def layernorm_f32(x: torch.Tensor, gamma: torch.Tensor, beta: torch.Tensor,
+                  M: int, N: int, eps: float) -> torch.Tensor:
+    raise DeviceDispatchError(
+        "unsupported-op", 0,
+        "helion_hexagon::layernorm_f32 is a resident hexagon kernel; it must be "
+        "called on hexagon device tensors (routing through __torch_dispatch__) "
+        "-- there is no CPU/host implementation")
+
+
+@layernorm_f32.register_fake
+def _layernorm_f32_fake(x, gamma, beta, M, N, eps):
+    return x.new_empty((M, N), dtype=torch.float32)
+
+
+@torch.library.custom_op(_LN_REQUANT_OP, mutates_args=())
+def ln_requant_u8(x: torch.Tensor, M: int, N: int) -> torch.Tensor:
+    raise DeviceDispatchError(
+        "unsupported-op", 0,
+        "helion_hexagon::ln_requant_u8 is a resident hexagon kernel; it must be "
+        "called on hexagon device tensors (routing through __torch_dispatch__) "
+        "-- there is no CPU/host implementation")
+
+
+@ln_requant_u8.register_fake
+def _ln_requant_u8_fake(x, M, N):
+    envelope_nbytes = M * N + M * 8
+    return x.new_empty((envelope_nbytes,), dtype=torch.uint8)
+
+
 # The table is keyed by BOTH the exact overload and its packet, so a lookup
 # matches whether PyTorch handed us aten.add.Tensor or the aten.add packet.
 _DISPATCH = {
@@ -1169,6 +1291,10 @@ _DISPATCH = {
     torch.ops.helion_hexagon.ctx_requant_u8: _handle_ctx_requant,
     torch.ops.helion_hexagon.attn_cproj_q8_projection_m1.default: _handle_attn_cproj_projection,
     torch.ops.helion_hexagon.attn_cproj_q8_projection_m1: _handle_attn_cproj_projection,
+    torch.ops.helion_hexagon.layernorm_f32.default: _handle_layernorm,
+    torch.ops.helion_hexagon.layernorm_f32: _handle_layernorm,
+    torch.ops.helion_hexagon.ln_requant_u8.default: _handle_ln_requant,
+    torch.ops.helion_hexagon.ln_requant_u8: _handle_ln_requant,
 }
 
 

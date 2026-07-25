@@ -1,0 +1,143 @@
+{
+  "note": "Phase F-A6 real GPT-2 layer-0 M=1 full-block decode material (ln_1 -> attention -> ln_2 -> MLP) for the full-block residency chain. Bytes are opaque; reconstructible via generate.py (resident_full_block_ref.generate_full_block_material_and_goldens) from the cached checkpoint. x0 is the sole in-window H2D (3072B) and serves BOTH ln_1 input AND the attention residual. K/V initial slabs are two SEPARATE fp32[16,12,64] storages, H2D'd once out of window; mode 521 appends the decode row.",
+  "schema": "phase_f.a6.fixture.v1",
+  "model_case": "gpt2.layer0.block",
+  "binds_b_freeze": "F-B7 470fc8c9 (single-value M=1 full-block contract)",
+  "invoke_order": [
+    528,
+    527,
+    520,
+    514,
+    521,
+    522,
+    523,
+    524,
+    526,
+    525,
+    514,
+    519,
+    528,
+    527,
+    513,
+    514,
+    515,
+    516,
+    517,
+    514,
+    519
+  ],
+  "shape": {
+    "M": 1,
+    "heads": 12,
+    "head_dim": 64,
+    "hidden": 768,
+    "qkv_fanout": 2304,
+    "mlp_inner": 3072,
+    "cattn": {
+      "K": 768,
+      "N": 2304
+    },
+    "acproj": {
+      "K": 768,
+      "N": 768
+    },
+    "cfc": {
+      "K": 768,
+      "N": 3072
+    },
+    "mcproj": {
+      "K": 3072,
+      "N": 768
+    },
+    "kv": {
+      "capacity": 16,
+      "past_len": 6,
+      "append_pos": 6,
+      "row_bytes": 3072,
+      "slab_bytes": 49152,
+      "append_byte_offset": 18432
+    },
+    "ln_envelope_bytes": 776
+  },
+  "layout_name": "LAYOUT_HELION_Q8X4X2_KBLOCK_V1",
+  "scale": 0.125,
+  "eps": 1e-05,
+  "prompt": "The DSP runs the projections.",
+  "files": {
+    "x0": "x0.bin",
+    "ln1_gamma": "ln1_gamma.bin",
+    "ln1_beta": "ln1_beta.bin",
+    "ln2_gamma": "ln2_gamma.bin",
+    "ln2_beta": "ln2_beta.bin",
+    "cattn_blob": "cattn_blob.bin",
+    "cattn_bias": "cattn_bias.bin",
+    "acproj_blob": "acproj_blob.bin",
+    "acproj_bias": "acproj_bias.bin",
+    "cfc_blob": "cfc_blob.bin",
+    "cfc_bias": "cfc_bias.bin",
+    "mcproj_blob": "mcproj_blob.bin",
+    "mcproj_bias": "mcproj_bias.bin",
+    "k_slab_init": "k_slab_init.bin",
+    "v_slab_init": "v_slab_init.bin"
+  },
+  "nbytes": {
+    "x0": 3072,
+    "ln1_gamma": 3072,
+    "ln1_beta": 3072,
+    "ln2_gamma": 3072,
+    "ln2_beta": 3072,
+    "cattn_blob": 1824896,
+    "cattn_bias": 9216,
+    "acproj_blob": 608384,
+    "acproj_bias": 3072,
+    "cfc_blob": 2433152,
+    "cfc_bias": 12288,
+    "mcproj_blob": 2433152,
+    "mcproj_bias": 3072,
+    "k_slab_init": 49152,
+    "v_slab_init": 49152
+  },
+  "sha256_file": {
+    "x0": "428e5a205c715c08ccf8579d2b43ee471c9e45325304b6e78b98387c2bb21039",
+    "ln1_gamma": "87c92a5f0409ab2a8f2b92a9ebbb62ab9215590402d38929402c84357d53e4ae",
+    "ln1_beta": "5a4a949fb3e7a463e3f1aca6f5285979f5fd330d9432ef9f272adb8d55bfbb2d",
+    "ln2_gamma": "b9e28ffbdfcac5b56ba9a9e8ccd9fe0efcc603f4f0d00685615e1c9cc9994960",
+    "ln2_beta": "52af0f6c03edf6298c4819da6d63b831cae48de804a0a23b19aca674efadf3b2",
+    "cattn_blob": "15aef0974f9d723cb72ae8e018889a770b508af6e0d039ff9d668a338eb9bd6a",
+    "cattn_bias": "ef36c6f4fcc7f15fdb5882316834dc7e304ae5f9e8ae32673108c6efa441f787",
+    "acproj_blob": "c587c43202c2d9d8053b442a1b295585f27bb30470d7c731ae4d30610189b30e",
+    "acproj_bias": "52c55de1fa9685a50e5bd91c5741fc9ad80c03671c1eec71d92010194140e9a7",
+    "cfc_blob": "3dd6ca66ad7da9cca1d0247093f1ca29bcbbb582affdb8ee6f6e187f867e209f",
+    "cfc_bias": "d71a74a230d32edd0a3e2562ba65a4cbc8ca1d1ff918a5f53468b0d096ad0086",
+    "mcproj_blob": "985bec1037f0b4c30fc389bd3f3ffc43901fa22a4ee2e4399c454624c4ddf71d",
+    "mcproj_bias": "10a0e86f0d29a95ba16fa1a2cf5cca3ccc9b8c5cc21e82ed3169f40101e459be",
+    "k_slab_init": "da47c6675dd3bd1c225732eaf2f3dbb87bd459ef7a13057899199ececcd64c5f",
+    "v_slab_init": "8fd367b36710785f11cc6df8ad9817ae0b5dc49d130591d2e4633ef941ee9047"
+  },
+  "goldens_sha256": {
+    "x0": "428e5a205c715c08ccf8579d2b43ee471c9e45325304b6e78b98387c2bb21039",
+    "ln1_out": "afac98b96874ee73387cb3e15d3da8c015e374593d7a1ddb40b0f209dc5509a8",
+    "ln2_out": "ccaaa5e0daf500dddced9893a280ef4764506c8db0dc6a562774379ea96415f6",
+    "attn_out": "e2de63181fe2bd4ec94e7d03f51167c040912d32a703d8f54e27125c73064f6e",
+    "block_out": "14dd915f826b8281d7031dc9f8afcac0a614a018fd74c58654a4f48a9e13affe"
+  },
+  "note_goldens": "Block boundary goldens (x0, ln1_out, ln2_out, attn_out, block_out) are A's own, reproduced by resident_full_block_ref and cross-checked by Worker-B in F-B7.1. attn_out e2de6318 and ln1_out afac98b9 match the accepted F-A5/F-A6.1.1 values.",
+  "provenance": {
+    "model_id": "openai-community/gpt2",
+    "model_revision": "607a30d783dfa663caf39e06633721c8d4cfcd7e",
+    "weight_state_keys": [
+      "transformer.h.0.attn.c_attn.weight",
+      "transformer.h.0.attn.c_proj.weight",
+      "transformer.h.0.mlp.c_fc.weight",
+      "transformer.h.0.mlp.c_proj.weight"
+    ],
+    "ln_state_keys": [
+      "transformer.h.0.ln_1.weight",
+      "transformer.h.0.ln_1.bias",
+      "transformer.h.0.ln_2.weight",
+      "transformer.h.0.ln_2.bias"
+    ],
+    "x0_source": "block input, last token (block-0 ln_1 forward_pre_hook, position 6)",
+    "kv_init_source": "real c_attn forward K/V split, past 6 rows reshaped [6,12,64] into a zero [16,12,64] slab"
+  }
+}

@@ -229,11 +229,29 @@ def generate_full_block_material_and_goldens(
     mcproj_blob = attnref._quantize_weight_blob(
         blk.mlp.c_proj.weight.detach(), MLP_INNER, HIDDEN)[0]
 
-    return _run_block_chain(
+    out = _run_block_chain(
         x0=x0, past_k=past_k, past_v=past_v, g1=g1, b1=b1, g2=g2, b2=b2,
         bias_cattn=bias_cattn, cattn_blob=cattn_blob, bias_acproj=bias_acproj,
         acproj_blob=acproj_blob, bias_cfc=bias_cfc, cfc_blob=cfc_blob,
         bias_mcproj=bias_mcproj, mcproj_blob=mcproj_blob, eps=eps)
+
+    # Additively expose the raw material arrays + the two built KV slabs so the
+    # committed F-A6 fixture generator can materialize the block operands (the
+    # F-A5 ref exposes its material the same way). This adds NO numeric boundary
+    # and does NOT touch any golden/SHA already assembled above. k_slab_init /
+    # v_slab_init are the full 16-row slabs (make_kv_slab: past 6 rows + zeros),
+    # H2D'd once out of window; mode 521 appends the decode row into each.
+    out["cattn_blob"] = cattn_blob
+    out["cattn_bias"] = bias_cattn
+    out["acproj_blob"] = acproj_blob
+    out["acproj_bias"] = bias_acproj
+    out["cfc_blob"] = cfc_blob
+    out["cfc_bias"] = bias_cfc
+    out["mcproj_blob"] = mcproj_blob
+    out["mcproj_bias"] = bias_mcproj
+    out["k_slab_init"] = attnref.make_kv_slab(past_k).astype(np.float32)
+    out["v_slab_init"] = attnref.make_kv_slab(past_v).astype(np.float32)
+    return out
 
 
 def _run_block_chain(*, x0, past_k, past_v, g1, b1, g2, b2, bias_cattn,
