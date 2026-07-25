@@ -1,0 +1,286 @@
+"""Phase F-A6.1: host source of truth for the full GPT-2 layer-0 block decode
+(F-B7 single-value contract, frozen commit
+``470fc8c95b58afc63abbc05e428ae62791627224``).
+
+Joins the accepted attention (F-A5) and MLP (F-A4) slices into ONE transformer
+block decode, adding the two new glue kernels (528 LayerNorm, 527 LN requant).
+The frozen 21-invoke order (F-B7) is:
+
+    528 ln_1 -> 527 requant -> [520 514 521 522 523 524 526 525 514 519]
+      -> 528 ln_2 -> 527 requant -> [513 514 515 516 517 514 519]
+
+Block residual structure (GPT-2):
+
+    x1 = x0 + attn(ln_1(x0))       # attn_out: BOTH the ln_2 input AND the MLP
+                                   #   residual addend (519 #1)
+    x2 = x1 + mlp(ln_2(x1))        # block_out (519 #2)
+
+Board-free host reference ONLY -- no native kernel, no dispatcher, no device
+driver (F-A6.2+). Every numeric boundary is produced by the accepted A-side host
+oracles; the two LN boundaries requant through mode 527 (forwarding to the frozen
+516 core), NOT the standalone slices' torchao/fixture activation envelopes. The
+block therefore reproduces its OWN goldens from the A-owned checkpoint with NO
+Worker-B branch dependency: A emits the block goldens here and B cross-checks
+them in F-B7.1. Nothing is copied from B's freeze dir (it is not in A's tree).
+"""
+
+from __future__ import annotations
+
+import hashlib
+
+import numpy as np
+import torch
+
+from . import resident_attention_ref as attnref
+from . import resident_layernorm_ref as lnref
+from . import resident_mlp_ref as mlpref
+from . import resident_q8_ref as q8ref
+
+HIDDEN = attnref.HIDDEN            # 768
+QKV_FANOUT = attnref.QKV_FANOUT    # 2304
+MLP_INNER = 3072
+HEADS = attnref.HEADS              # 12
+HEAD_DIM = attnref.HEAD_DIM        # 64
+PAST_LEN = attnref.PAST_LEN        # 6
+APPEND_POS = attnref.APPEND_POS    # 6
+SCALE = attnref.SCALE              # 0.125
+LN_EPS = lnref.LN_EPS              # 1e-5
+
+# the frozen 21-invoke mode order (F-B7), single-sourced as a module constant.
+BLOCK_INVOKE_ORDER = (
+    528, 527, 520, 514, 521, 522, 523, 524, 526, 525, 514, 519,
+    528, 527, 513, 514, 515, 516, 517, 514, 519,
+)
+
+
+def _sha(arr: np.ndarray) -> str:
+    return hashlib.sha256(
+        np.ascontiguousarray(arr).tobytes(order="C")).hexdigest()
+
+
+def _u8_qparam(u8: np.ndarray, azp_s8: int, ascale: float) -> bytes:
+    """Pack the projection qparam record: azp int32 (U8 domain) + ascale fp32."""
+    azp_u8 = int(azp_s8) + 128
+    return (np.array([azp_u8], dtype=np.int32).tobytes()
+            + np.array([ascale], dtype=np.float32).tobytes())
+
+
+def _attention_subgraph(*, ln1_out, past_k, past_v, bias_cattn, cattn_blob,
+                        bias_cproj, cproj_blob, residual_in, sha, out):
+    """Invokes 3..12 of the block: the 10-invoke attention chain, fed by the
+    527 requant of ln_1 (NOT the standalone slice's torchao envelope).
+
+    ``residual_in`` (= x0 row) is the 519 addend, so ``attn_out = x0 + cproj``.
+    Records every boundary into ``sha``/``out``. Returns attn_out fp32[1,768].
+    """
+    # 527: ln_1 out -> u8 envelope (forwards to 516 core). This REPLACES the
+    # standalone attention slice's _quantize_activation_u8 torchao envelope.
+    a_u8, a_azp_s8, a_ascale = lnref.resident_ln_requant_u8(
+        ln1_out, M=1, N=HIDDEN)
+    a_qparam = _u8_qparam(a_u8, a_azp_s8, a_ascale)
+    out["ln1_env"] = lnref.ln_requant_envelope(ln1_out, M=1, N=HIDDEN)
+    sha["ln1_act_u8"] = _sha(a_u8)
+
+    # 520 c_attn proj -> 514 bias
+    cattn_pre_bias = attnref.resident_c_attn_q8_projection(
+        a_u8, cattn_blob, a_qparam, M=1, N=QKV_FANOUT, K=HIDDEN)
+    qkv = q8ref.resident_bias_add(cattn_pre_bias, bias_cattn)
+    q_h = qkv[0, 0:HIDDEN].reshape(HEADS, HEAD_DIM).astype(np.float32)
+    k_new = qkv[0, HIDDEN:2 * HIDDEN].reshape(HEADS, HEAD_DIM).astype(np.float32)
+    v_new = qkv[0, 2 * HIDDEN:3 * HIDDEN].reshape(HEADS, HEAD_DIM).astype(
+        np.float32)
+
+    # 521 KV append+read
+    k_read = attnref.resident_kv_append_read(
+        attnref.make_kv_slab(past_k), k_new, append_pos=APPEND_POS)[1]
+    v_read = attnref.resident_kv_append_read(
+        attnref.make_kv_slab(past_v), v_new, append_pos=APPEND_POS)[1]
+
+    # 522 QK^T*scale -> 523 softmax -> 524 V-agg
+    scores = attnref.resident_qk_scaled(q_h, k_read, scale=SCALE)
+    scores_fp64 = attnref.resident_qk_scaled(
+        q_h, k_read, scale=SCALE, return_fp64=True)
+    probs = attnref.resident_softmax_causal_f32(scores_fp64)
+    ctx = attnref.resident_v_aggregate(probs, v_read)
+
+    # 526 ctx requant -> 525 attn c_proj -> 514 bias -> 519 residual
+    ctx_u8, ctx_azp_s8, ctx_ascale = attnref.resident_ctx_requant_u8(
+        ctx, M=1, N=HIDDEN)
+    ctx_qparam = _u8_qparam(ctx_u8, ctx_azp_s8, ctx_ascale)
+    cproj_pre_bias = attnref.resident_attn_cproj_q8_projection(
+        ctx_u8, cproj_blob, ctx_qparam, M=1, N=HIDDEN, K=HIDDEN)
+    attn_pre_res = q8ref.resident_bias_add(cproj_pre_bias, bias_cproj)
+    attn_out = mlpref.resident_residual_add(residual_in, attn_pre_res)
+
+    for k, v in (("cattn_pre_bias", cattn_pre_bias), ("qkv", qkv),
+                 ("scores", scores), ("probs", probs), ("ctx", ctx),
+                 ("ctx_act_u8", ctx_u8), ("cproj_pre_bias", cproj_pre_bias),
+                 ("attn_pre_res", attn_pre_res), ("attn_out", attn_out),
+                 ("kv_k_read", k_read), ("kv_v_read", v_read)):
+        sha[k] = _sha(v)
+    out["attn_out"] = attn_out
+    out["attn_pre_res"] = attn_pre_res   # the 519 #1 projected addend
+    return attn_out
+
+
+def _mlp_subgraph(*, ln2_out, cfc_blob, bias_cfc, cproj_blob, bias_cproj,
+                  residual_in, sha, out):
+    """Invokes 15..21 of the block: the 7-invoke MLP chain, fed by the 527
+    requant of ln_2 (NOT the standalone slice's frozen c_fc fixture envelope).
+
+    ``residual_in`` (= x1 = attn_out) is the 519 addend, so
+    ``block_out = x1 + mlp_cproj``. Returns block_out fp32[1,768].
+    """
+    # 527: ln_2 out -> u8 envelope (forwards to 516 core). REPLACES the
+    # standalone MLP slice's frozen c_fc fixture envelope.
+    a_u8, a_azp_s8, a_ascale = lnref.resident_ln_requant_u8(
+        ln2_out, M=1, N=HIDDEN)
+    a_qparam = _u8_qparam(a_u8, a_azp_s8, a_ascale)
+    out["ln2_env"] = lnref.ln_requant_envelope(ln2_out, M=1, N=HIDDEN)
+    sha["ln2_act_u8"] = _sha(a_u8)
+
+    # 513 c_fc proj -> 514 bias
+    cfc_pre_bias = q8ref.resident_q8_projection(
+        a_u8, cfc_blob, a_qparam, M=1, N=MLP_INNER, K=HIDDEN)
+    cfc_final = q8ref.resident_bias_add(cfc_pre_bias, bias_cfc)
+
+    # 515 GELU -> 516 requant
+    gelu_out = mlpref.resident_gelu_new(cfc_final)
+    cproj_u8, cproj_azp_s8, cproj_ascale = mlpref.resident_requant_u8(
+        gelu_out, M=1, N=MLP_INNER)
+    cproj_qparam = _u8_qparam(cproj_u8, cproj_azp_s8, cproj_ascale)
+
+    # 517 c_proj proj -> 514 bias -> 519 residual
+    cproj_pre_bias = mlpref.resident_cproj_q8_projection(
+        cproj_u8, cproj_blob, cproj_qparam, M=1, N=HIDDEN, K=MLP_INNER)
+    cproj_final = q8ref.resident_bias_add(cproj_pre_bias, bias_cproj)
+    block_out = mlpref.resident_residual_add(residual_in, cproj_final)
+
+    for k, v in (("cfc_pre_bias", cfc_pre_bias), ("cfc_final", cfc_final),
+                 ("gelu_out", gelu_out), ("mlp_act_u8", cproj_u8),
+                 ("mlp_cproj_pre_bias", cproj_pre_bias),
+                 ("mlp_cproj_final", cproj_final), ("block_out", block_out)):
+        sha[k] = _sha(v)
+    out["block_out"] = block_out
+    out["mlp_pre_res"] = cproj_final     # the 519 #2 projected addend
+    return block_out
+
+
+def generate_full_block_material_and_goldens(
+        model_id: str = "openai-community/gpt2",
+        model_revision: str = "607a30d783dfa663caf39e06633721c8d4cfcd7e",
+        prompt: str = "The DSP runs the projections.") -> dict:
+    """Reproduce the full-block material + goldens from the A-owned checkpoint.
+
+    ONE real forward grabs the block input ``x0`` (the ln_1 pre-hook input row),
+    both LayerNorm gamma/beta pairs, and every weight/bias. The block is then
+    driven host-side through the frozen 21-invoke order, with the two LN
+    boundaries requantized via mode 527. Returns material arrays, the ln_1/ln_2
+    fp32 outputs, the two 776B envelopes, every boundary golden, and a
+    ``sha256`` dict. NO Worker-B dependency: these are A's own goldens.
+    """
+    from transformers import GPT2LMHeadModel, GPT2TokenizerFast
+
+    model = GPT2LMHeadModel.from_pretrained(
+        model_id, revision=model_revision).eval()
+    tok = GPT2TokenizerFast.from_pretrained(model_id)
+    cfg = model.config
+    blk = model.transformer.h[0]
+    assert cfg.n_head == HEADS and cfg.n_embd == HIDDEN
+    eps = float(cfg.layer_norm_epsilon)
+    assert eps == LN_EPS, (eps, LN_EPS)
+
+    grab: dict = {}
+    h0 = blk.ln_1.register_forward_pre_hook(
+        lambda m, i: grab.__setitem__("x0", i[0].detach()))
+    h1 = blk.attn.c_attn.register_forward_hook(
+        lambda m, i, o: grab.__setitem__("cattn_out", o.detach()))
+    with torch.no_grad():
+        ids = tok([prompt], return_tensors="pt").input_ids
+        model(ids)
+    h0.remove()
+    h1.remove()
+    assert int(ids.shape[1]) == PAST_LEN + 1
+
+    x0 = grab["x0"][0][APPEND_POS:APPEND_POS + 1].contiguous().numpy().astype(
+        np.float32)                                                  # [1,768]
+    cattn_out = grab["cattn_out"][0].numpy().astype(np.float32)
+    past_k = cattn_out[:PAST_LEN, HIDDEN:2 * HIDDEN].reshape(
+        PAST_LEN, HEADS, HEAD_DIM)
+    past_v = cattn_out[:PAST_LEN, 2 * HIDDEN:3 * HIDDEN].reshape(
+        PAST_LEN, HEADS, HEAD_DIM)
+
+    g1 = blk.ln_1.weight.detach().numpy().astype(np.float32)
+    b1 = blk.ln_1.bias.detach().numpy().astype(np.float32)
+    g2 = blk.ln_2.weight.detach().numpy().astype(np.float32)
+    b2 = blk.ln_2.bias.detach().numpy().astype(np.float32)
+
+    bias_cattn = blk.attn.c_attn.bias.detach().numpy().astype(np.float32)
+    cattn_blob = attnref._quantize_weight_blob(
+        blk.attn.c_attn.weight.detach(), HIDDEN, QKV_FANOUT)[0]
+    bias_acproj = blk.attn.c_proj.bias.detach().numpy().astype(np.float32)
+    acproj_blob = attnref._quantize_weight_blob(
+        blk.attn.c_proj.weight.detach(), HIDDEN, HIDDEN)[0]
+
+    bias_cfc = blk.mlp.c_fc.bias.detach().numpy().astype(np.float32)
+    cfc_blob = attnref._quantize_weight_blob(
+        blk.mlp.c_fc.weight.detach(), HIDDEN, MLP_INNER)[0]
+    bias_mcproj = blk.mlp.c_proj.bias.detach().numpy().astype(np.float32)
+    mcproj_blob = attnref._quantize_weight_blob(
+        blk.mlp.c_proj.weight.detach(), MLP_INNER, HIDDEN)[0]
+
+    return _run_block_chain(
+        x0=x0, past_k=past_k, past_v=past_v, g1=g1, b1=b1, g2=g2, b2=b2,
+        bias_cattn=bias_cattn, cattn_blob=cattn_blob, bias_acproj=bias_acproj,
+        acproj_blob=acproj_blob, bias_cfc=bias_cfc, cfc_blob=cfc_blob,
+        bias_mcproj=bias_mcproj, mcproj_blob=mcproj_blob, eps=eps)
+
+
+def _run_block_chain(*, x0, past_k, past_v, g1, b1, g2, b2, bias_cattn,
+                     cattn_blob, bias_acproj, acproj_blob, bias_cfc, cfc_blob,
+                     bias_mcproj, mcproj_blob, eps):
+    """Drive the frozen 21-invoke order over the host oracles, assemble goldens.
+
+        528 ln_1 -> 527 -> [attention 10] -> 528 ln_2 -> 527 -> [MLP 7]
+
+    attn_out is BOTH the ln_2 input AND the MLP residual addend (519 #2); x0 is
+    the attention residual addend (519 #1).
+    """
+    sha: dict = {}
+    out: dict = {}
+
+    # 528 #1: ln_1(x0)
+    ln1_out = lnref.resident_layernorm(x0, g1, b1, eps=eps)
+    sha["x0"] = _sha(x0)
+    sha["ln1_out"] = _sha(ln1_out)
+    out["x0"] = x0
+    out["ln1_out"] = ln1_out
+
+    # invokes 2..12: 527 requant + attention 10 -> attn_out (= x1)
+    x1 = _attention_subgraph(
+        ln1_out=ln1_out, past_k=past_k, past_v=past_v, bias_cattn=bias_cattn,
+        cattn_blob=cattn_blob, bias_cproj=bias_acproj, cproj_blob=acproj_blob,
+        residual_in=x0, sha=sha, out=out)
+
+    # 528 #2: ln_2(x1) -- SAME kernel, DIFFERENT gamma/beta
+    ln2_out = lnref.resident_layernorm(x1, g2, b2, eps=eps)
+    sha["ln2_out"] = _sha(ln2_out)
+    out["ln2_out"] = ln2_out
+
+    # invokes 14..21: 527 requant + MLP 7 -> block_out (= x2)
+    x2 = _mlp_subgraph(
+        ln2_out=ln2_out, cfc_blob=cfc_blob, bias_cfc=bias_cfc,
+        cproj_blob=mcproj_blob, bias_cproj=bias_mcproj, residual_in=x1,
+        sha=sha, out=out)
+
+    out["sha256"] = sha
+    out["invoke_order"] = BLOCK_INVOKE_ORDER
+    out["ln1_gamma"] = g1
+    out["ln1_beta"] = b1
+    out["ln2_gamma"] = g2
+    out["ln2_beta"] = b2
+    return out
+
+
+
+

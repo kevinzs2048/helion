@@ -162,6 +162,19 @@ RESIDENT_KERNEL_MODES = {
     "f_a5_v_aggregate": 524,  # probs @ V -> context [1,H*D]
     "f_a5_attn_cproj_q8_projection_m1": 525,  # attn c_proj Q8 projection (K768/N768)
     "f_a5_ctx_requant_u8": 526,  # context fp32[1,768] -> u8 + (azp i32, ascale f32)
+    # F-A6 full GPT-2 layer-0 block decode (F-B7 single-value contract
+    # 470fc8c9). The block joins the accepted attention (F-A5) and MLP (F-A4)
+    # slices, which needs LayerNorm on device and a requant at each LN->consumer
+    # boundary. Frozen 21-invoke order:
+    #   528 527 [520 514 521 522 523 524 526 525 514 519] 528 527 [513 514 515
+    #   516 517 514 519].
+    # 528 is ONE shape-generic LayerNorm reused for BOTH ln_1 and ln_2 (gamma and
+    # beta are ordinary operands, no ln_1/ln_2 constant is bound), so there is a
+    # single layernorm kernel-id. 527 carries its OWN identity and forwards to the
+    # frozen 516 requant numeric core -- it is NEITHER 526 (attention ctx requant,
+    # untouched) NOR 516 itself. Mode 518 stays DELETED and must never be bound.
+    "f_a6_layernorm_f32": 528,  # shape-generic fp32 LayerNorm (biased var, eps 1e-5)
+    "f_a6_ln_requant_u8": 527,  # LN out fp32[1,768] -> u8 envelope, forwards to 516
 }
 # the set of selectors the DSP dispatcher actually honors (0 is not among them).
 RESIDENT_VALID_MODES = frozenset(RESIDENT_KERNEL_MODES.values())
