@@ -94,6 +94,17 @@ POOL_ROLE_CTX_ENVELOPE = "ctx_envelope"
 POOL_ROLE_ATTN_CPROJ_PRE_BIAS = "attn_cproj_pre_bias"
 POOL_ROLE_ATTN_OUT = "attn_out"
 
+# F-A5.4 frozen F-B6.5 role names (contract 7a626bb5). The F-A5.3 defaults above
+# predate the freeze and DIFFER from the frozen names in three slots
+# (ctx_envelope vs ctx_requant_envelope; attn_cproj_pre_bias vs cproj_pre_bias;
+# no attn_pre_res / cattn_act_envelope). The two-arm soak drives each kernel's
+# output into its FROZEN slot via ``set_next_output_role`` using these names, so
+# the sealed 23-role pool matches the F-B6.5 manifest exactly. cproj_pre_bias +
+# residual_input reuse the already-defined F-A4.4 constants (same string).
+POOL_ROLE_CATTN_ACT_ENVELOPE = "cattn_act_envelope"
+POOL_ROLE_CTX_REQUANT_ENVELOPE = "ctx_requant_envelope"
+POOL_ROLE_ATTN_PRE_RES = "attn_pre_res"
+
 # F-A3.10 pool roles for the two churning dispatched outputs. A handler acquires
 # its output under its role when the module carries a pool; the role is part of
 # the pool key, so K1's pre_bias and K2's final never share a slot even though
