@@ -104,6 +104,24 @@ int helion_resident_ctx_requant_u8(
         const unsigned char *in0, int in0_elements,
         unsigned char *out0, int out0_elements);
 
+/* Provided by helion_resident_layernorm_native.c (single-sourced, F-A6.2). The
+ * two native LayerNorm kernels live in their own translation unit; the frozen
+ * 513/514 + 515/516/517/519 + 520-526 sources are untouched. 528 is one
+ * shape-generic strict-fp32 LayerNorm serving ln_1 and ln_2 (gamma/beta ordinary
+ * operands, eps rides the signature). 527 forwards to helion_resident_requant_u8
+ * above (own identity) so it is byte-exact to the 516 core -- the 526->516
+ * template. */
+int helion_resident_layernorm_f32(
+        int M, int N, float eps,
+        const unsigned char *in0, int in0_elements,
+        const unsigned char *in1, int in1_elements,
+        const unsigned char *in2, int in2_elements,
+        unsigned char *out0, int out0_elements);
+int helion_resident_ln_requant_u8(
+        int M, int N,
+        const unsigned char *in0, int in0_elements,
+        unsigned char *out0, int out0_elements);
+
 /* F-A2.3/F-A3.4: element counts are the numel PARSED FROM THE DESCRIPTOR
  * (product of shape[0..rank-1]) passed in by the skel wrapper -- NOT re-derived
  * as in_bytes/sizeof(T). The wrapper has already run helion_resident_validate_
@@ -193,6 +211,19 @@ int helion_resident_kernel_entry(int mode, int M, int N, int K, float eps,
     }
     if (mode == HELION_RESIDENT_MODE_F_A5_CTX_REQUANT_U8) {
         return helion_resident_ctx_requant_u8(
+            M, N, in0, in0_elements, out0, out0_elements);
+    }
+    /* F-A6.2 LayerNorm. 528 is the shape-generic strict-fp32 LayerNorm serving
+     * ln_1 and ln_2: eps rides the signature, in1 = gamma, in2 = beta. 527
+     * forwards to the frozen 516 requant core (own identity), reading M,N,in0
+     * and writing the u8 envelope. 518 is not a branch -- it stays a bad mode. */
+    if (mode == HELION_RESIDENT_MODE_F_A6_LAYERNORM_F32) {
+        return helion_resident_layernorm_f32(
+            M, N, eps, in0, in0_elements, in1, in1_elements,
+            in2, in2_elements, out0, out0_elements);
+    }
+    if (mode == HELION_RESIDENT_MODE_F_A6_LN_REQUANT_U8) {
+        return helion_resident_ln_requant_u8(
             M, N, in0, in0_elements, out0, out0_elements);
     }
     return HEX_ERR_BAD_MODE;

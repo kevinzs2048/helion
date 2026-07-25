@@ -114,7 +114,10 @@ def _build_native_kernels():
             _DEVICE_DIR / "helion_resident_mlp_native.c",
             # F-A5.2: the dispatcher now also routes 520-526 into the attention
             # native TU; link it or the shared dispatcher .so has undefined symbols.
-            _DEVICE_DIR / "helion_resident_attention_native.c"]
+            _DEVICE_DIR / "helion_resident_attention_native.c",
+            # F-A6.2: the dispatcher also routes 528/527 into the LayerNorm native
+            # TU; link it or the shared dispatcher .so has undefined symbols.
+            _DEVICE_DIR / "helion_resident_layernorm_native.c"]
     r = subprocess.run(
         ["cc", "-std=c11", "-fPIC", "-shared", "-ffp-contract=off",
          "-I", str(_DEVICE_DIR), *[str(s) for s in srcs], "-o", str(so), "-lm"],

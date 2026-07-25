@@ -221,15 +221,18 @@ class TestCacheRangeLedgerMatchesFreeze(unittest.TestCase):
 # native compile + ctypes drive (host cc, as C -- the resident build language)
 # --------------------------------------------------------------------------
 def _build_native_kernels():
-    """Compile the REAL dispatcher + all three native sources (frozen Q8 +
-    frozen MLP + new attention) with the host compiler AS C -- the same language
-    the resident-only cross build uses."""
+    """Compile the REAL dispatcher + all native sources (frozen Q8 + frozen MLP +
+    attention + F-A6.2 LayerNorm) with the host compiler AS C -- the same language
+    the resident-only cross build uses. The LayerNorm TU is required because the
+    shared dispatcher now references its two symbols (528/527); omitting it is an
+    undefined-symbol link failure, exactly as adding the attention TU once was."""
     td = Path(tempfile.mkdtemp(prefix="helion_f_a5_2_native_"))
     so = td / "libhelion_resident_kernels.so"
     srcs = [_DEVICE_DIR / "helion_resident_kernels.c",
             _DEVICE_DIR / "helion_resident_q8_native.c",
             _DEVICE_DIR / "helion_resident_mlp_native.c",
-            _DEVICE_DIR / "helion_resident_attention_native.c"]
+            _DEVICE_DIR / "helion_resident_attention_native.c",
+            _DEVICE_DIR / "helion_resident_layernorm_native.c"]
     r = subprocess.run(
         ["cc", "-std=c11", "-fPIC", "-shared", "-ffp-contract=off",
          "-I", str(_DEVICE_DIR), *[str(s) for s in srcs], "-o", str(so), "-lm"],

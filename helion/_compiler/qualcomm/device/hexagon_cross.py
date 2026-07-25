@@ -202,6 +202,12 @@ def build_fingerprint(
         # sources; a change to their source must invalidate the object too.
         "resident_attention_native_sha256": _sha256_file(
             d / "helion_resident_attention_native.c"),
+        # F-A6.2: the two native LayerNorm kernels (528 strict-fp32 LayerNorm /
+        # 527 LN->u8 requant forwarding to the frozen 516 core) live in their own
+        # translation unit and link into every resident skel like the Q8/MLP/
+        # attention sources; a change to their source must invalidate the object.
+        "resident_layernorm_native_sha256": _sha256_file(
+            d / "helion_resident_layernorm_native.c"),
         # F-A3.9: the DSP-side cache-maintenance layer is #included (with IMPL)
         # into skel_wrapper.c and compiled into every resident object; since
         # wrapper_sha256 hashes only skel_wrapper.c and not its transitive
@@ -306,6 +312,10 @@ def cross_compile_skel(
         # dispatcher routes those modes here. 520/525 forward to the frozen Q8
         # core and 526 to the frozen requant core in the same object.
         d / "helion_resident_attention_native.c",
+        # F-A6.2: the two native LayerNorm kernels (528 strict-fp32 LayerNorm /
+        # 527 LN->u8 requant, own TU) link into every resident skel; 527 forwards
+        # to the frozen helion_resident_requant_u8 core in the same object.
+        d / "helion_resident_layernorm_native.c",
     ]
     if not omit_adapter_c:
         sources.append(adapter_path)
