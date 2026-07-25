@@ -8,8 +8,9 @@ device driver (those are F-A6.2+, held). The two contracts:
 
 * mode 528 LayerNorm (F-B7): last dim = 768; fp32 mean; **biased** variance
   (divide by N, not N-1); ``rsqrt(var + 1e-5)``; ``y = (x-mean)*rsqrt*gamma +
-  beta``; gamma/beta are ordinary operands. Computed fp64 then cast fp32
-  (the softmax faithfulness discipline). ONE shape-generic kernel reused for
+  beta``; gamma/beta are ordinary operands. Computed STRICTLY in fp32 (F-B7
+  froze the fp32 compute order for LayerNorm; the F-A5 softmax fp64 discipline
+  does NOT extrapolate). ONE shape-generic kernel reused for
   ln_1 and ln_2 with DIFFERENT gamma/beta.
 * mode 527 requant: fp32[1,768] LN output -> 776B u8 envelope, forwarding to
   the frozen 516 numeric core (``resident_requant_u8``) -- byte-identical to
@@ -142,6 +143,106 @@ class TestLnRequantForwardsTo516(unittest.TestCase):
         with q8ref.board_path_guard():
             with self.assertRaises(q8ref.ResidentOracleOnBoardPathError):
                 lnref.resident_ln_requant_u8(x, M=1, N=_HIDDEN)
+
+
+def _strict_fp32_layernorm(x, gamma, beta, eps):
+    """Independent STRICT-fp32 LayerNorm reference: every reduction and op runs in
+    fp32 with an explicit fp32 accumulator; NO fp64 intermediate anywhere. This is
+    the F-B7-frozen dtype order (fp32 mean, biased fp32 variance, fp32 rsqrt)."""
+    xf = np.ascontiguousarray(x, dtype=np.float32)
+    gf = np.ascontiguousarray(gamma, dtype=np.float32).reshape(-1)
+    bf = np.ascontiguousarray(beta, dtype=np.float32).reshape(-1)
+    epsf = np.float32(eps)
+    mean = xf.mean(axis=-1, dtype=np.float32, keepdims=True)
+    centered = (xf - mean).astype(np.float32)
+    var = np.mean((centered * centered).astype(np.float32),
+                  axis=-1, dtype=np.float32, keepdims=True)
+    inv = (np.float32(1.0) / np.sqrt((var + epsf).astype(np.float32))).astype(
+        np.float32)
+    return ((centered * inv) * gf + bf).astype(np.float32)
+
+
+def _fp64_then_cast_layernorm(x, gamma, beta, eps):
+    """The SUPERSEDED F-A6.1 recipe: fp64 statistics then cast fp32. Kept ONLY as a
+    counterexample reference the strict-fp32 SUT must NOT reproduce byte-for-byte."""
+    x64 = np.ascontiguousarray(x, dtype=np.float64)
+    g64 = np.ascontiguousarray(gamma, dtype=np.float64).reshape(-1)
+    b64 = np.ascontiguousarray(beta, dtype=np.float64).reshape(-1)
+    mean = x64.mean(axis=-1, keepdims=True)
+    centered = x64 - mean
+    var = np.mean(centered * centered, axis=-1, keepdims=True)
+    return ((centered / np.sqrt(var + eps)) * g64 + b64).astype(np.float32)
+
+
+def _wide_row(seed):
+    # large-magnitude, wide-dynamic-range row: fp32 vs fp64 accumulation diverges
+    # measurably (all 768 lanes differ), making the dtype path discriminable.
+    g = np.random.default_rng(seed)
+    return (g.standard_normal((1, _HIDDEN)).astype(np.float32) * 1e3
+            + 3e4).astype(np.float32)
+
+
+class TestLayerNormStrictFp32Dtype(unittest.TestCase):
+    """F-A6.1.1: the ONE production resident_layernorm path is STRICT fp32 -- every
+    intermediate (mean, biased variance, rsqrt, normalize, gamma mul, beta add) is
+    fp32, no silent fp64 upcast. F-B7 froze the fp32 dtype order; the F-A5 softmax
+    fp64 oracle convention does NOT extrapolate to LayerNorm."""
+
+    def test_matches_strict_fp32_reference_exactly(self):
+        x = _wide_row(101)
+        g = _rng_row(102).reshape(_HIDDEN)
+        b = _rng_row(103).reshape(_HIDDEN)
+        got = lnref.resident_layernorm(x, g, b, eps=_EPS)
+        ref = _strict_fp32_layernorm(x, g, b, _EPS)
+        np.testing.assert_array_equal(got, ref)
+
+    def test_does_not_match_fp64_then_cast_on_wide_input(self):
+        # discriminating counterexample: on a wide-magnitude row the strict-fp32
+        # path and the fp64-then-cast path differ in EVERY lane, so a production
+        # path that still computed fp64 stats would FAIL this test.
+        x = _wide_row(104)
+        g = np.ones(_HIDDEN, dtype=np.float32)
+        b = np.zeros(_HIDDEN, dtype=np.float32)
+        got = lnref.resident_layernorm(x, g, b, eps=_EPS)
+        fp64 = _fp64_then_cast_layernorm(x, g, b, _EPS)
+        # the two references must themselves diverge (guards the counterexample)
+        self.assertFalse(np.array_equal(_strict_fp32_layernorm(x, g, b, _EPS),
+                                        fp64))
+        # and the SUT must be the strict-fp32 one, NOT the fp64-then-cast one
+        self.assertFalse(np.array_equal(got, fp64))
+
+    def test_intermediate_reductions_are_fp32(self):
+        # instrument the same op sequence the SUT uses and assert each key
+        # intermediate stays fp32 (documents the reduction dtype contract).
+        x = _wide_row(105)
+        xf = np.ascontiguousarray(x, dtype=np.float32)
+        mean = xf.mean(axis=-1, dtype=np.float32, keepdims=True)
+        centered = (xf - mean).astype(np.float32)
+        var = np.mean((centered * centered).astype(np.float32),
+                      axis=-1, dtype=np.float32, keepdims=True)
+        inv = (np.float32(1.0) / np.sqrt(var + np.float32(_EPS))).astype(
+            np.float32)
+        self.assertEqual(mean.dtype, np.float32)
+        self.assertEqual(var.dtype, np.float32)
+        self.assertEqual(inv.dtype, np.float32)
+        # the SUT output built from these fp32 intermediates equals the SUT
+        got = lnref.resident_layernorm(
+            x, np.ones(_HIDDEN, np.float32), np.zeros(_HIDDEN, np.float32),
+            eps=_EPS)
+        self.assertEqual(got.dtype, np.float32)
+        np.testing.assert_array_equal(got, (centered * inv).astype(np.float32))
+
+    def test_still_within_torch_tolerance_after_strict_fp32(self):
+        # strict fp32 must STILL pass the F-B7 tolerance vs torch on normal inputs.
+        x = _rng_row(106)
+        g = _rng_row(107).reshape(_HIDDEN)
+        b = _rng_row(108).reshape(_HIDDEN)
+        got = lnref.resident_layernorm(x, g, b, eps=_EPS)
+        ref = F.layer_norm(
+            torch.from_numpy(x), (_HIDDEN,),
+            weight=torch.from_numpy(g), bias=torch.from_numpy(b),
+            eps=_EPS).numpy()
+        np.testing.assert_allclose(got, ref, atol=_ATOL, rtol=_RTOL)
 
 
 if __name__ == "__main__":

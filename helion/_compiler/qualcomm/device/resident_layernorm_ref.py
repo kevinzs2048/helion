@@ -7,12 +7,17 @@ slices:
 
 * ``resident_layernorm`` (mode 528, ``f_a6_layernorm_f32``): shape-generic fp32
   LayerNorm over the last dim (768). F-B7 formula:
-    mean = mean(x)            (fp32 reduction, computed fp64)
+    mean = mean(x)            (fp32 reduction)
     var  = mean((x-mean)^2)   (BIASED -- divide by N, not N-1)
     y    = (x - mean) * rsqrt(var + eps) * gamma + beta,  eps = 1e-5 (GPT-2)
-  Computed fp64 then cast fp32 (the softmax faithfulness discipline). ONE kernel
-  reused for BOTH ln_1 and ln_2 -- gamma/beta are ordinary operands, the kernel
-  binds no ln_1/ln_2 constant.
+  Computed STRICTLY in fp32 end-to-end: x/gamma/beta/eps are fp32 and every
+  intermediate (mean, centered, biased variance, rsqrt, normalize, gamma
+  multiply, beta add) stays fp32 with an explicit reduction dtype -- no silent
+  fp64 upcast. F-B7 (``470fc8c95b58afc63abbc05e428ae62791627224``) froze the fp32
+  compute order for LayerNorm; the F-A5 softmax fp64 oracle is a per-operator
+  convention that does NOT extrapolate here. ONE kernel reused for BOTH ln_1 and
+  ln_2 -- gamma/beta are ordinary operands, the kernel binds no ln_1/ln_2
+  constant.
 
 * ``resident_ln_requant_u8`` (mode 527, ``f_a6_ln_requant_u8``): requant the
   fp32[1,768] LayerNorm output to a u8 activation envelope. It FORWARDS to the
@@ -43,28 +48,32 @@ LN_EPS = 1e-5
 
 def resident_layernorm(x: np.ndarray, gamma: np.ndarray, beta: np.ndarray, *,
                        eps: float = LN_EPS) -> np.ndarray:
-    """Mode 528: shape-generic fp32 LayerNorm over the last dim.
+    """Mode 528: shape-generic STRICT-fp32 LayerNorm over the last dim.
 
     ``y = (x - mean) * rsqrt(var + eps) * gamma + beta`` with BIASED variance
     (divide by N). Reduction over the last axis (768); per-row for M>1. Computed
-    fp64 then cast fp32 (reference precision, matching the F-A5 softmax
-    discipline). gamma/beta are ordinary [N] operands; the same kernel is invoked
+    strictly in fp32: x/gamma/beta/eps are fp32 and every intermediate stays fp32
+    with an explicit reduction dtype -- no silent fp64 upcast (F-B7 froze the fp32
+    compute order for LayerNorm; the F-A5 softmax fp64 discipline does NOT
+    extrapolate). gamma/beta are ordinary [N] operands; the same kernel is invoked
     for ln_1 and ln_2 with different gamma/beta.
     """
     q8ref._refuse_on_board("resident_layernorm")
-    x64 = np.ascontiguousarray(x, dtype=np.float64)
-    g64 = np.ascontiguousarray(gamma, dtype=np.float64).reshape(-1)
-    b64 = np.ascontiguousarray(beta, dtype=np.float64).reshape(-1)
-    n = x64.shape[-1]
-    if g64.shape[0] != n or b64.shape[0] != n:
+    xf = np.ascontiguousarray(x, dtype=np.float32)
+    gf = np.ascontiguousarray(gamma, dtype=np.float32).reshape(-1)
+    bf = np.ascontiguousarray(beta, dtype=np.float32).reshape(-1)
+    epsf = np.float32(eps)
+    n = xf.shape[-1]
+    if gf.shape[0] != n or bf.shape[0] != n:
         raise ValueError(
-            f"gamma/beta length {g64.shape[0]}/{b64.shape[0]} != last dim {n}")
-    mean = x64.mean(axis=-1, keepdims=True)
-    centered = x64 - mean
-    var = np.mean(centered * centered, axis=-1, keepdims=True)  # biased (÷N)
-    normed = centered / np.sqrt(var + eps)
-    y64 = normed * g64 + b64
-    return y64.astype(np.float32)
+            f"gamma/beta length {gf.shape[0]}/{bf.shape[0]} != last dim {n}")
+    mean = xf.mean(axis=-1, dtype=np.float32, keepdims=True)
+    centered = (xf - mean).astype(np.float32)
+    var = np.mean((centered * centered).astype(np.float32),
+                  axis=-1, dtype=np.float32, keepdims=True)  # biased (÷N)
+    inv = (np.float32(1.0) / np.sqrt((var + epsf).astype(np.float32))).astype(
+        np.float32)
+    return ((centered * inv) * gf + bf).astype(np.float32)
 
 
 def resident_ln_requant_u8(x: np.ndarray, *, M: int, N: int
