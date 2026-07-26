@@ -1322,9 +1322,15 @@ def _run_full_block_token_arm(module, pool, fixture, x0_bytes, s_k_slab,
     telemetry the loop assembles into the observed dict."""
     alloc = module.allocator
     ctx = module.context
+    session = ctx.session
     read_shape = (logical_len, _HEADS, _HEAD_DIM)
     read_nbytes = logical_len * _ROW_BYTES
     trace_n0 = len(module.ledger.dispatch_trace)
+    # The per-token transfer window is an EVENT index span: mark the session's
+    # request-event log HERE (before the block-input H2D) and again after the
+    # single final block_out D2H, so the H2D/D2H counts this arm reports are
+    # slice counts of REAL request events -- never a hard-coded constant.
+    arm_evt = session.event_log.mark()
 
     # --- H2D #1 (window open): the single 3072B block input for THIS token.
     s_x0 = pool.acquire(role="x0", dtype="fp32", shape=(_M, _HIDDEN))
@@ -1414,8 +1420,12 @@ def _run_full_block_token_arm(module, pool, fixture, x0_bytes, s_k_slab,
     pool.recycle(s_x0.storage)
     s_attn_out = attn_out_dt.resident
     d_attn_ln2 = s_attn_out.desc()
-    raw_attn = alloc.copy_to_host(s_attn_out)
-    attn_out = np.frombuffer(raw_attn, dtype=np.float32).reshape(_M, _HIDDEN)
+    # attn_out is NOT downloaded: it stays DEVICE-RESIDENT, consumed twice below
+    # (ln_2 input at I13, MLP-residual addend at I21). Its byte-identity is
+    # observed board-free from the runner's in-place host buffer AFTER both
+    # consumers run but BEFORE recycle -- a pure host read of the same memory
+    # (like the KV-prefix reads), NOT a counted buffer_copy_d2h.
+    s_attn_out_nbytes = _M * _HIDDEN * 4
 
     # ===== ln_2 -> MLP 7 =====
     module.set_next_output_role("ln2_out")
@@ -1480,15 +1490,28 @@ def _run_full_block_token_arm(module, pool, fixture, x0_bytes, s_k_slab,
     x0_recycled_before_last = not (d_x0_ln1.fd == d_x0_attn_res.fd)
     attn_recycled_before_last = not (d_attn_ln2.fd == d_attn_mlp_res.fd)
 
-    # --- D2H #1 (window close): single 3072B block output. KV slabs never D2H.
+    # --- D2H #1 (window close): single 3072B block output. KV slabs never D2H,
+    # attn_out never D2H. This is the ONLY buffer_copy_d2h this arm issues.
     s_block_out = block_out_dt.resident
     raw_out = alloc.copy_to_host(s_block_out)
     d2h_nbytes = len(raw_out)
     block_out = np.frombuffer(raw_out, dtype=np.float32).reshape(_M, _HIDDEN)
+    # attn_out numeric evidence: read its bytes board-free from the runner's
+    # in-place host buffer (NO buffer_copy_d2h) while it is still resident, then
+    # recycle. Same pure-host-read technique as the KV prefixes.
+    raw_attn = _slab_prefix_bytes(session, s_attn_out.storage, s_attn_out_nbytes)
+    attn_out = np.frombuffer(raw_attn, dtype=np.float32).reshape(_M, _HIDDEN)
     s_attn_out.release()
     pool.recycle(s_attn_out.storage)
     s_block_out.release()
     pool.recycle(s_block_out.storage)
+    # Close the transfer window and DERIVE the H2D/D2H counts from the real
+    # request-event slice [arm_evt, disarm_evt). host_intermediate stays 0 by
+    # construction: no intermediate is ever downloaded (attn_out was a pure host
+    # read of resident memory, not a counted egress).
+    disarm_evt = session.event_log.mark()
+    window_h2d_count = _event_count(session, "buffer_copy_h2d", arm_evt, disarm_evt)
+    window_d2h_count = _event_count(session, "buffer_copy_d2h", arm_evt, disarm_evt)
 
     trace = [dict(e) for e in module.ledger.dispatch_trace[trace_n0:]]
     invoke_order = [e["mode"] for e in trace]
@@ -1524,12 +1547,21 @@ def _run_full_block_token_arm(module, pool, fixture, x0_bytes, s_k_slab,
             "valid_read_view": read_nbytes <= s_k_slab.storage.nbytes,
         },
     }
+    # Transfer counts DERIVED from the real request-event slice, not constants.
+    # block_out is the ONE sanctioned egress: final_d2h_count is fixed at 1 and
+    # any OTHER in-window D2H is by definition a host intermediate. With the
+    # attn_out download deleted, window_d2h_count == 1, so intermediate == 0 --
+    # and if an extra egress ever reappears, window_d2h_count rises and the
+    # derived intermediate count/bytes go positive (self-falsifying).
+    final_d2h_count = 1
+    intermediate_d2h_count = window_d2h_count - final_d2h_count
+    host_intermediate_bytes = intermediate_d2h_count * d2h_nbytes
     b74_transfer = {
-        "timed_h2d_count": 1,
-        "timed_h2d_nbytes": _BLOCK_IN_BYTES,
-        "final_d2h_count": 1,
+        "timed_h2d_count": window_h2d_count,
+        "timed_h2d_nbytes": len(x0_bytes),
+        "final_d2h_count": final_d2h_count,
         "final_d2h_nbytes": d2h_nbytes,
-        "host_intermediate_bytes": 0,
+        "host_intermediate_bytes": host_intermediate_bytes,
         "kv_d2h_count": 0,
         "cold_loaded_out_of_window": list(_COLD_LOADED_OUT_OF_WINDOW),
         "host_roundtrip_boundaries": [],
@@ -1544,11 +1576,11 @@ def _run_full_block_token_arm(module, pool, fixture, x0_bytes, s_k_slab,
         "logical_len": logical_len,
         "read_view_nbytes": read_nbytes,
         "scores_T": scores_T,
-        "h2d_count": 1,
-        "d2h_count": 1,
-        "h2d_nbytes": _BLOCK_IN_BYTES,
+        "h2d_count": window_h2d_count,
+        "d2h_count": window_d2h_count,
+        "h2d_nbytes": len(x0_bytes),
         "d2h_nbytes": d2h_nbytes,
-        "host_intermediate_bytes": 0,
+        "host_intermediate_bytes": host_intermediate_bytes,
         "kv_d2h_bytes": 0,
         "b74_lifecycle": b74_lifecycle,
         "b74_transfer": b74_transfer,
