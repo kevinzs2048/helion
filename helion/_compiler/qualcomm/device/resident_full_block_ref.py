@@ -66,12 +66,18 @@ def _u8_qparam(u8: np.ndarray, azp_s8: int, ascale: float) -> bytes:
 
 
 def _attention_subgraph(*, ln1_out, past_k, past_v, bias_cattn, cattn_blob,
-                        bias_cproj, cproj_blob, residual_in, sha, out):
+                        bias_cproj, cproj_blob, residual_in, sha, out,
+                        append_pos=APPEND_POS):
     """Invokes 3..12 of the block: the 10-invoke attention chain, fed by the
     527 requant of ln_1 (NOT the standalone slice's torchao envelope).
 
     ``residual_in`` (= x0 row) is the 519 addend, so ``attn_out = x0 + cproj``.
     Records every boundary into ``sha``/``out``. Returns attn_out fp32[1,768].
+
+    ``append_pos`` (default 6) is the fixed-slab write row: ``past_k``/``past_v``
+    hold rows [0, append_pos) and the decode row lands at ``append_pos`` -> a
+    ``append_pos+1`` read view. The default reproduces the frozen single-token
+    path byte-for-byte; F-A6.5 t1 passes append_pos=7 with a 7-row carried past.
     """
     # 527: ln_1 out -> u8 envelope (forwards to 516 core). This REPLACES the
     # standalone attention slice's _quantize_activation_u8 torchao envelope.
@@ -90,11 +96,18 @@ def _attention_subgraph(*, ln1_out, past_k, past_v, bias_cattn, cattn_blob,
     v_new = qkv[0, 2 * HIDDEN:3 * HIDDEN].reshape(HEADS, HEAD_DIM).astype(
         np.float32)
 
-    # 521 KV append+read
+    # 521 KV append+read. The fixed-capacity slab holds ``append_pos`` past rows
+    # (6 HF rows for t0; t0's device-appended 7-row read view for t1) then the
+    # decode row lands at ``append_pos``.
+    cap = attnref.KV_CAPACITY
+    k_slab0 = np.zeros((cap, HEADS, HEAD_DIM), dtype=np.float32)
+    v_slab0 = np.zeros((cap, HEADS, HEAD_DIM), dtype=np.float32)
+    k_slab0[:append_pos] = np.ascontiguousarray(past_k, dtype=np.float32)
+    v_slab0[:append_pos] = np.ascontiguousarray(past_v, dtype=np.float32)
     k_read = attnref.resident_kv_append_read(
-        attnref.make_kv_slab(past_k), k_new, append_pos=APPEND_POS)[1]
+        k_slab0, k_new, append_pos=append_pos)[1]
     v_read = attnref.resident_kv_append_read(
-        attnref.make_kv_slab(past_v), v_new, append_pos=APPEND_POS)[1]
+        v_slab0, v_new, append_pos=append_pos)[1]
 
     # 522 QK^T*scale -> 523 softmax -> 524 V-agg
     scores = attnref.resident_qk_scaled(q_h, k_read, scale=SCALE)
@@ -120,6 +133,8 @@ def _attention_subgraph(*, ln1_out, past_k, past_v, bias_cattn, cattn_blob,
         sha[k] = _sha(v)
     out["attn_out"] = attn_out
     out["attn_pre_res"] = attn_pre_res   # the 519 #1 projected addend
+    out["kv_k_read"] = k_read            # [append_pos+1, H, d] residency view
+    out["kv_v_read"] = v_read
     return attn_out
 
 
@@ -254,15 +269,142 @@ def generate_full_block_material_and_goldens(
     return out
 
 
+def generate_two_token_material_and_goldens(
+        model_id: str = "openai-community/gpt2",
+        model_revision: str = "607a30d783dfa663caf39e06633721c8d4cfcd7e",
+        prompt: str = "The DSP runs the projections.") -> dict:
+    """F-A6.5: reproduce the CONSECUTIVE two-token decode material + goldens.
+
+    Adds the position-7 block input (``x0_t1``) and the token-1 goldens on top of
+    the frozen single-token F-A6 material, board-free. GPT-2 is causal, so the
+    layer-0 block input at positions 0..6 is identical for the 7- and 8-token
+    sequences; the greedy argmax of the 7-token prompt's last-position logits is
+    appended to form the 8-token decode sequence, whose position-7 block input is
+    ``x0_t1`` (an INDEPENDENT hidden row, not t0's block_out).
+
+    KV residency chain across the token boundary (the whole point of the loop):
+      * t0: past = HF c_attn K/V rows 0..5, append the decode row at append_pos=6
+        -> 7-row read view.
+      * t1: past = t0's 7-row read view (rows 0..5 HF + row 6 = t0's device
+        decode K/V), append at append_pos=7 -> 8-row read view. t1's past row 6
+        is t0's appended row -- residency carried, NOT recomputed from HF.
+
+    ``t0`` MUST reproduce the frozen single-token anchors (consistency proof).
+    Returns the frozen F-A6 material dict augmented with ``x0_t1`` and a ``t1``
+    sub-dict (goldens + ``sha256``). Frozen functions are untouched.
+    """
+    from transformers import GPT2LMHeadModel, GPT2TokenizerFast
+
+    model = GPT2LMHeadModel.from_pretrained(
+        model_id, revision=model_revision).eval()
+    tok = GPT2TokenizerFast.from_pretrained(model_id)
+    cfg = model.config
+    blk = model.transformer.h[0]
+    assert cfg.n_head == HEADS and cfg.n_embd == HIDDEN
+    eps = float(cfg.layer_norm_epsilon)
+    assert eps == LN_EPS, (eps, LN_EPS)
+
+    # Capture from BOTH passes separately. The single-token F-A6 fixture (the
+    # frozen k_slab_init/v_slab_init/x0) is grabbed from the 7-token forward, so
+    # t0's material (past_k/past_v, x0_t0) MUST come from the 7-token pass too --
+    # t0 IS the frozen single-token case. GPT-2 is causal, so positions 0..6 are
+    # mathematically identical for the 7- and 8-token sequences, but c_attn's
+    # M=7 vs M=8 GEMM tiling rounds the shared rows differently in fp32 (rows 4/5
+    # drift ~6e-6). That noise is erased by the block chain's int8 K/V quant (so
+    # the quantized goldens are unaffected) but NOT by the raw fp32 KV-slab bytes
+    # -- grabbing past_k from the 8-token pass would silently drift the frozen
+    # slab SHAs. Only x0_t1 (position 7) is genuinely new and must come from ids8.
+    grab7: dict = {}
+    grab8: dict = {}
+    h0 = blk.ln_1.register_forward_pre_hook(
+        lambda m, i: grab7.__setitem__("blk_in", i[0].detach()))
+    h1 = blk.attn.c_attn.register_forward_hook(
+        lambda m, i, o: grab7.__setitem__("cattn_out", o.detach()))
+    with torch.no_grad():
+        ids7 = tok([prompt], return_tensors="pt").input_ids
+        assert int(ids7.shape[1]) == PAST_LEN + 1
+        logits = model(ids7).logits                # 7-token pass: t0 material
+        next_id = int(torch.argmax(logits[0, -1]).item())   # greedy 8th token
+    h0.remove()
+    h1.remove()
+    h0b = blk.ln_1.register_forward_pre_hook(
+        lambda m, i: grab8.__setitem__("blk_in", i[0].detach()))
+    with torch.no_grad():
+        ids8 = torch.cat([ids7, torch.tensor([[next_id]])], dim=1)
+        assert int(ids8.shape[1]) == PAST_LEN + 2
+        model(ids8)                       # 8-token pass: block input position 7
+    h0b.remove()
+
+    blk_in7 = grab7["blk_in"][0].numpy().astype(np.float32)         # [7,768]
+    blk_in8 = grab8["blk_in"][0].numpy().astype(np.float32)         # [8,768]
+    cattn_out = grab7["cattn_out"][0].numpy().astype(np.float32)    # [7,2304]
+    x0_t0 = blk_in7[APPEND_POS:APPEND_POS + 1].copy()             # [1,768] frozen
+    x0_t1 = blk_in8[APPEND_POS + 1:APPEND_POS + 2].copy()         # [1,768] new
+    assert _sha(x0_t0) != _sha(x0_t1), "x0_t1 must be an independent input"
+
+    past_k = cattn_out[:PAST_LEN, HIDDEN:2 * HIDDEN].reshape(
+        PAST_LEN, HEADS, HEAD_DIM)
+    past_v = cattn_out[:PAST_LEN, 2 * HIDDEN:3 * HIDDEN].reshape(
+        PAST_LEN, HEADS, HEAD_DIM)
+
+    g1 = blk.ln_1.weight.detach().numpy().astype(np.float32)
+    b1 = blk.ln_1.bias.detach().numpy().astype(np.float32)
+    g2 = blk.ln_2.weight.detach().numpy().astype(np.float32)
+    b2 = blk.ln_2.bias.detach().numpy().astype(np.float32)
+    bias_cattn = blk.attn.c_attn.bias.detach().numpy().astype(np.float32)
+    cattn_blob = attnref._quantize_weight_blob(
+        blk.attn.c_attn.weight.detach(), HIDDEN, QKV_FANOUT)[0]
+    bias_acproj = blk.attn.c_proj.bias.detach().numpy().astype(np.float32)
+    acproj_blob = attnref._quantize_weight_blob(
+        blk.attn.c_proj.weight.detach(), HIDDEN, HIDDEN)[0]
+    bias_cfc = blk.mlp.c_fc.bias.detach().numpy().astype(np.float32)
+    cfc_blob = attnref._quantize_weight_blob(
+        blk.mlp.c_fc.weight.detach(), HIDDEN, MLP_INNER)[0]
+    bias_mcproj = blk.mlp.c_proj.bias.detach().numpy().astype(np.float32)
+    mcproj_blob = attnref._quantize_weight_blob(
+        blk.mlp.c_proj.weight.detach(), MLP_INNER, HIDDEN)[0]
+
+    common = dict(
+        g1=g1, b1=b1, g2=g2, b2=b2, bias_cattn=bias_cattn, cattn_blob=cattn_blob,
+        bias_acproj=bias_acproj, acproj_blob=acproj_blob, bias_cfc=bias_cfc,
+        cfc_blob=cfc_blob, bias_mcproj=bias_mcproj, mcproj_blob=mcproj_blob,
+        eps=eps)
+
+    # t0: past = HF rows 0..5, append_pos 6 (reuses the frozen chain exactly).
+    t0 = _run_block_chain(x0=x0_t0, past_k=past_k, past_v=past_v, **common)
+    # Residency carrier: t1 past = t0's 7-row device-appended read views (rows
+    # 0..5 HF + row 6 = t0's decode K/V). NOT re-taken from HF -- t0's row
+    # persists into t1. append_pos 7 lands t1's decode row at slab row 7.
+    t1 = _run_block_chain(
+        x0=x0_t1, past_k=t0["kv_k_read"], past_v=t0["kv_v_read"],
+        append_pos=APPEND_POS + 1, **common)
+
+    out = dict(
+        x0=x0_t0, x0_t1=x0_t1, greedy_next_token_id=next_id,
+        ln1_gamma=g1, ln1_beta=b1, ln2_gamma=g2, ln2_beta=b2,
+        cattn_blob=cattn_blob, cattn_bias=bias_cattn,
+        acproj_blob=acproj_blob, acproj_bias=bias_acproj,
+        cfc_blob=cfc_blob, cfc_bias=bias_cfc,
+        mcproj_blob=mcproj_blob, mcproj_bias=bias_mcproj,
+        k_slab_init=attnref.make_kv_slab(past_k).astype(np.float32),
+        v_slab_init=attnref.make_kv_slab(past_v).astype(np.float32),
+        t0=t0, t1=t1)
+    out["sha256"] = dict(t0["sha256"])
+    out["sha256"]["x0_t1"] = _sha(x0_t1)
+    out["t1_sha256"] = t1["sha256"]
+    return out
+
+
 def _run_block_chain(*, x0, past_k, past_v, g1, b1, g2, b2, bias_cattn,
                      cattn_blob, bias_acproj, acproj_blob, bias_cfc, cfc_blob,
-                     bias_mcproj, mcproj_blob, eps):
+                     bias_mcproj, mcproj_blob, eps, append_pos=APPEND_POS):
     """Drive the frozen 21-invoke order over the host oracles, assemble goldens.
 
         528 ln_1 -> 527 -> [attention 10] -> 528 ln_2 -> 527 -> [MLP 7]
 
     attn_out is BOTH the ln_2 input AND the MLP residual addend (519 #2); x0 is
-    the attention residual addend (519 #1).
+    the attention residual addend (519 #1). ``append_pos`` (default 6) is the KV
+    write row; the default reproduces the frozen single-token goldens exactly.
     """
     sha: dict = {}
     out: dict = {}
@@ -278,7 +420,7 @@ def _run_block_chain(*, x0, past_k, past_v, g1, b1, g2, b2, bias_cattn,
     x1 = _attention_subgraph(
         ln1_out=ln1_out, past_k=past_k, past_v=past_v, bias_cattn=bias_cattn,
         cattn_blob=cattn_blob, bias_cproj=bias_acproj, cproj_blob=acproj_blob,
-        residual_in=x0, sha=sha, out=out)
+        residual_in=x0, sha=sha, out=out, append_pos=append_pos)
 
     # 528 #2: ln_2(x1) -- SAME kernel, DIFFERENT gamma/beta
     ln2_out = lnref.resident_layernorm(x1, g2, b2, eps=eps)

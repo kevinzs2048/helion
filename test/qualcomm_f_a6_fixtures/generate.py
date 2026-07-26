@@ -65,6 +65,12 @@ _FILES: tuple[tuple[str, str, type], ...] = (
     ("mcproj_bias", "mcproj_bias", _F32),
     ("k_slab_init", "k_slab_init", _F32),
     ("v_slab_init", "v_slab_init", _F32),
+    # F-A6.5 two-token loop: the position-7 block input (an INDEPENDENT hidden
+    # row, NOT t0's block_out). The sole in-window H2D for the SECOND decode
+    # token (3072B); serves BOTH ln_1 (528 #1) input AND the attention residual
+    # (519 #1) for t1. The 15 rows above are byte-identical to the single-token
+    # F-A6 fixture (same checkpoint/prompt/position-6 row); this row is additive.
+    ("x0_t1", "x0_t1", _F32),
 )
 
 
@@ -79,7 +85,7 @@ def _to_bytes(val, dtype: type) -> bytes:
 
 
 def main() -> None:
-    r = blkref.generate_full_block_material_and_goldens()
+    r = blkref.generate_two_token_material_and_goldens()
 
     written: list[str] = []
     for fname, key, dtype in _FILES:
@@ -90,6 +96,11 @@ def main() -> None:
     nbytes = {n: (_HERE / f"{n}.bin").stat().st_size for n in written}
     goldens = {k: r["sha256"][k] for k in ("x0", "ln1_out", "ln2_out",
                                            "attn_out", "block_out")}
+    goldens["x0_t1"] = r["sha256"]["x0_t1"]
+    # F-A6.5 token-1 goldens (t1 sub-dict). These bind Worker-B's frozen F-B7.6
+    # two-token material: block_out 6f0ea2b6, attn_out 1f358dea.
+    goldens_t1 = {k: r["t1_sha256"][k] for k in ("ln1_out", "ln2_out",
+                                                 "attn_out", "block_out")}
 
     manifest = {
         "note": (
@@ -130,6 +141,8 @@ def main() -> None:
         "nbytes": nbytes,
         "sha256_file": sha256_file,
         "goldens_sha256": goldens,
+        "goldens_sha256_token1": goldens_t1,
+        "greedy_next_token_id": r["greedy_next_token_id"],
         "note_goldens": (
             "Block boundary goldens (x0, ln1_out, ln2_out, attn_out, block_out) "
             "are A's own, reproduced by resident_full_block_ref and cross-checked "

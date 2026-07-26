@@ -78,7 +78,8 @@
     "mcproj_blob": "mcproj_blob.bin",
     "mcproj_bias": "mcproj_bias.bin",
     "k_slab_init": "k_slab_init.bin",
-    "v_slab_init": "v_slab_init.bin"
+    "v_slab_init": "v_slab_init.bin",
+    "x0_t1": "x0_t1.bin"
   },
   "nbytes": {
     "x0": 3072,
@@ -95,7 +96,8 @@
     "mcproj_blob": 2433152,
     "mcproj_bias": 3072,
     "k_slab_init": 49152,
-    "v_slab_init": 49152
+    "v_slab_init": 49152,
+    "x0_t1": 3072
   },
   "sha256_file": {
     "x0": "428e5a205c715c08ccf8579d2b43ee471c9e45325304b6e78b98387c2bb21039",
@@ -112,15 +114,24 @@
     "mcproj_blob": "985bec1037f0b4c30fc389bd3f3ffc43901fa22a4ee2e4399c454624c4ddf71d",
     "mcproj_bias": "10a0e86f0d29a95ba16fa1a2cf5cca3ccc9b8c5cc21e82ed3169f40101e459be",
     "k_slab_init": "da47c6675dd3bd1c225732eaf2f3dbb87bd459ef7a13057899199ececcd64c5f",
-    "v_slab_init": "8fd367b36710785f11cc6df8ad9817ae0b5dc49d130591d2e4633ef941ee9047"
+    "v_slab_init": "8fd367b36710785f11cc6df8ad9817ae0b5dc49d130591d2e4633ef941ee9047",
+    "x0_t1": "44b55a6e09de6dc5228571db8c79a9e650f619140d1064035f04687b4345d1cd"
   },
   "goldens_sha256": {
     "x0": "428e5a205c715c08ccf8579d2b43ee471c9e45325304b6e78b98387c2bb21039",
     "ln1_out": "afac98b96874ee73387cb3e15d3da8c015e374593d7a1ddb40b0f209dc5509a8",
     "ln2_out": "ccaaa5e0daf500dddced9893a280ef4764506c8db0dc6a562774379ea96415f6",
     "attn_out": "e2de63181fe2bd4ec94e7d03f51167c040912d32a703d8f54e27125c73064f6e",
-    "block_out": "14dd915f826b8281d7031dc9f8afcac0a614a018fd74c58654a4f48a9e13affe"
+    "block_out": "14dd915f826b8281d7031dc9f8afcac0a614a018fd74c58654a4f48a9e13affe",
+    "x0_t1": "44b55a6e09de6dc5228571db8c79a9e650f619140d1064035f04687b4345d1cd"
   },
+  "goldens_sha256_token1": {
+    "ln1_out": "00cefbd8463eb8d8128652e0d37958ab14c1150da5a9ed01d2c34ec0661cd21f",
+    "ln2_out": "64911c254e24e344b11b2cfe6f66867dde8f9abbd8f7888dd9956b79c0f8b51e",
+    "attn_out": "1f358dead0c48a031bd9826b1a6c317af97dd67cf1066d2cb1628e27cb61741b",
+    "block_out": "6f0ea2b6f7d6954e567c450691057431ac57a098f3bd334072d70231ff8b0807"
+  },
+  "greedy_next_token_id": 198,
   "note_goldens": "Block boundary goldens (x0, ln1_out, ln2_out, attn_out, block_out) are A's own, reproduced by resident_full_block_ref and cross-checked by Worker-B in F-B7.1. attn_out e2de6318 and ln1_out afac98b9 match the accepted F-A5/F-A6.1.1 values.",
   "provenance": {
     "model_id": "openai-community/gpt2",

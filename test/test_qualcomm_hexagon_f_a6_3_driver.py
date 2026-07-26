@@ -118,6 +118,10 @@ def _load_fixture() -> dict:
         "cfc_blob": _b("cfc_blob"), "cfc_bias": _b("cfc_bias"),
         "mcproj_blob": _b("mcproj_blob"), "mcproj_bias": _b("mcproj_bias"),
         "k_slab_init": _b("k_slab_init"), "v_slab_init": _b("v_slab_init"),
+        # F-A6.5 two-token loop: the position-7 block input (an independent
+        # hidden row, NOT t0's block_out). Absent in the single-token F-A6.3/4
+        # paths, additive here so the loop driver can source t1's H2D from it.
+        "x0_t1": _b("x0_t1"),
     }
 
 
