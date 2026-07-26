@@ -73,6 +73,30 @@ _FILES: tuple[tuple[str, str, type], ...] = (
     ("x0_t1", "x0_t1", _F32),
 )
 
+# F-A6.6 cross-layer: layer-1's own weights / LN params / KV past, so the
+# cross-layer runner can run the frozen 21-invoke chain a SECOND time for
+# layer-1. layer-1's x0 is NOT a fixture byte -- it is layer-0's device
+# ``block_out`` threaded across the seam (no H2D), so there is no ``l1_x0.bin``.
+# The 15 layer-0 operands above are byte-identical between the two-token and the
+# cross-layer generators (same checkpoint / prompt / position-6 row), so only the
+# ``l1_*`` operands are additive.
+_L1_FILES: tuple[tuple[str, str, type], ...] = (
+    ("l1_ln1_gamma", "l1_ln1_gamma", _F32),
+    ("l1_ln1_beta", "l1_ln1_beta", _F32),
+    ("l1_ln2_gamma", "l1_ln2_gamma", _F32),
+    ("l1_ln2_beta", "l1_ln2_beta", _F32),
+    ("l1_cattn_blob", "l1_cattn_blob", _I8),
+    ("l1_cattn_bias", "l1_cattn_bias", _F32),
+    ("l1_acproj_blob", "l1_acproj_blob", _I8),
+    ("l1_acproj_bias", "l1_acproj_bias", _F32),
+    ("l1_cfc_blob", "l1_cfc_blob", _I8),
+    ("l1_cfc_bias", "l1_cfc_bias", _F32),
+    ("l1_mcproj_blob", "l1_mcproj_blob", _I8),
+    ("l1_mcproj_bias", "l1_mcproj_bias", _F32),
+    ("l1_k_slab_init", "l1_k_slab_init", _F32),
+    ("l1_v_slab_init", "l1_v_slab_init", _F32),
+)
+
 
 def _sha_file(p: Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
@@ -86,14 +110,32 @@ def _to_bytes(val, dtype: type) -> bytes:
 
 def main() -> None:
     r = blkref.generate_two_token_material_and_goldens()
+    # F-A6.6 cross-layer: layer-1 material + per-layer goldens. Its layer-0
+    # operands are byte-identical to ``r`` (asserted below) -- only the ``l1_*``
+    # operands + the L1 goldens are additive.
+    x = blkref.generate_cross_layer_material_and_goldens()
 
     written: list[str] = []
     for fname, key, dtype in _FILES:
         (_HERE / f"{fname}.bin").write_bytes(_to_bytes(r[key], dtype))
         written.append(fname)
 
-    sha256_file = {n: _sha_file(_HERE / f"{n}.bin") for n in written}
-    nbytes = {n: (_HERE / f"{n}.bin").stat().st_size for n in written}
+    # The 15 layer-0 operands the cross-layer generator returns MUST byte-match
+    # the committed two-token operands (same checkpoint / prompt / position).
+    for fname, key, dtype in _FILES:
+        if key == "x0_t1":
+            continue  # two-token-only, absent from the cross-layer material.
+        assert _to_bytes(r[key], dtype) == _to_bytes(x[key], dtype), (
+            f"cross-layer layer-0 operand {key!r} drifted from two-token")
+
+    l1_written: list[str] = []
+    for fname, key, dtype in _L1_FILES:
+        (_HERE / f"{fname}.bin").write_bytes(_to_bytes(x[key], dtype))
+        l1_written.append(fname)
+
+    all_written = written + l1_written
+    sha256_file = {n: _sha_file(_HERE / f"{n}.bin") for n in all_written}
+    nbytes = {n: (_HERE / f"{n}.bin").stat().st_size for n in all_written}
     goldens = {k: r["sha256"][k] for k in ("x0", "ln1_out", "ln2_out",
                                            "attn_out", "block_out")}
     goldens["x0_t1"] = r["sha256"]["x0_t1"]
@@ -101,6 +143,22 @@ def main() -> None:
     # two-token material: block_out 6f0ea2b6, attn_out 1f358dea.
     goldens_t1 = {k: r["t1_sha256"][k] for k in ("ln1_out", "ln2_out",
                                                  "attn_out", "block_out")}
+    # F-A6.6 cross-layer goldens: layer-0 reproduces the frozen single-token
+    # anchors; layer-1 lands the B-derived F-B7.7 goldens. The cross-layer alias
+    # (l1_x0 == l0_block_out bytes) and the negative control (device != pure-HF)
+    # are recorded so the fixture identity test can pin them.
+    goldens_cross_layer = {
+        "l0_block_out": x["l0_sha256"]["block_out"],
+        "l0_attn_out": x["l0_sha256"]["attn_out"],
+        "l1_block_out": x["l1_sha256"]["block_out"],
+        "l1_attn_out": x["l1_sha256"]["attn_out"],
+        "l1_ln1_out": x["l1_sha256"]["ln1_out"],
+        "l1_ln2_out": x["l1_sha256"]["ln2_out"],
+        "l1_x0": x["x0_l1_sha"],
+        "l1_x0_hf": x["x0_l1_hf_sha"],
+        "cross_layer_alias": x["cross_layer_alias"],
+        "device_layer1_input_ne_pure_hf": x["device_layer1_input_ne_pure_hf"],
+    }
 
     manifest = {
         "note": (
@@ -137,11 +195,12 @@ def main() -> None:
         "scale": blkref.SCALE,
         "eps": blkref.LN_EPS,
         "prompt": "The DSP runs the projections.",
-        "files": {n: f"{n}.bin" for n in written},
+        "files": {n: f"{n}.bin" for n in all_written},
         "nbytes": nbytes,
         "sha256_file": sha256_file,
         "goldens_sha256": goldens,
         "goldens_sha256_token1": goldens_t1,
+        "goldens_sha256_cross_layer": goldens_cross_layer,
         "greedy_next_token_id": r["greedy_next_token_id"],
         "note_goldens": (
             "Block boundary goldens (x0, ln1_out, ln2_out, attn_out, block_out) "
@@ -165,11 +224,28 @@ def main() -> None:
             "kv_init_source": (
                 "real c_attn forward K/V split, past 6 rows reshaped [6,12,64] "
                 "into a zero [16,12,64] slab"),
+            "cross_layer": {
+                "l1_weight_state_keys": [
+                    "transformer.h.1.attn.c_attn.weight",
+                    "transformer.h.1.attn.c_proj.weight",
+                    "transformer.h.1.mlp.c_fc.weight",
+                    "transformer.h.1.mlp.c_proj.weight"],
+                "l1_ln_state_keys": [
+                    "transformer.h.1.ln_1.weight", "transformer.h.1.ln_1.bias",
+                    "transformer.h.1.ln_2.weight", "transformer.h.1.ln_2.bias"],
+                "l1_x0_source": (
+                    "layer-0 device block_out threaded across the seam (NO "
+                    "fixture byte, NO H2D); the negative control l1_x0_hf is the "
+                    "block-1 ln_1 forward_pre_hook input at position 6"),
+                "l1_kv_init_source": (
+                    "real block-1 c_attn forward K/V split, past 6 rows reshaped "
+                    "[6,12,64] into its OWN zero [16,12,64] slab"),
+            },
         },
     }
     (_HERE / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
-    for name in written:
+    for name in all_written:
         print(f"{name}.bin", sha256_file[name])
     print("manifest.json", _sha_file(_HERE / "manifest.json"))
 

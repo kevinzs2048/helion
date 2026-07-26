@@ -122,6 +122,22 @@ def _load_fixture() -> dict:
         # hidden row, NOT t0's block_out). Absent in the single-token F-A6.3/4
         # paths, additive here so the loop driver can source t1's H2D from it.
         "x0_t1": _b("x0_t1"),
+        # F-A6.6 cross-layer: layer-1's own weights / LN params / KV past, so the
+        # cross-layer runner can run the frozen 21-invoke chain a SECOND time for
+        # layer-1. There is NO l1_x0 -- layer-1's x0 is layer-0's device
+        # block_out threaded across the seam (no H2D). These keys are additive;
+        # the single-layer F-A6.3/4/5 driver paths never read them.
+        "l1_ln1_gamma": _b("l1_ln1_gamma"), "l1_ln1_beta": _b("l1_ln1_beta"),
+        "l1_ln2_gamma": _b("l1_ln2_gamma"), "l1_ln2_beta": _b("l1_ln2_beta"),
+        "l1_cattn_blob": _b("l1_cattn_blob"),
+        "l1_cattn_bias": _b("l1_cattn_bias"),
+        "l1_acproj_blob": _b("l1_acproj_blob"),
+        "l1_acproj_bias": _b("l1_acproj_bias"),
+        "l1_cfc_blob": _b("l1_cfc_blob"), "l1_cfc_bias": _b("l1_cfc_bias"),
+        "l1_mcproj_blob": _b("l1_mcproj_blob"),
+        "l1_mcproj_bias": _b("l1_mcproj_bias"),
+        "l1_k_slab_init": _b("l1_k_slab_init"),
+        "l1_v_slab_init": _b("l1_v_slab_init"),
     }
 
 

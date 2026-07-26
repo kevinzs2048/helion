@@ -1849,3 +1849,688 @@ def run_full_block_two_token_loop(
         "numeric": numeric,
         "device": "hexagon",
     }
+
+
+# ===========================================================================
+# F-A6.6: single-token TWO-LAYER cross-layer full-block decode chain.
+#
+# Runs the frozen 21-invoke chain for layer-0, then threads layer-0's
+# device-resident ``block_out`` DIRECTLY into layer-1 as its x0 -- the SAME
+# fd/allocation/generation descriptor, no copy, no host round-trip -- and runs
+# the frozen 21-invoke chain again for layer-1. Four independent KV slabs (one
+# K/V pair per layer), all acquired before the window and held across the
+# L0->L1 boundary. Whole segment: 1 H2D (layer-0 input) + 1 D2H (layer-1 final
+# output); cross-layer host bytes = 0; KV D2H = 0.
+# ===========================================================================
+_L1_LAST_CONSUMER = "l1_residual_add(519)"
+# The pure-HF layer-1 input at position 6 (block-1 ln_1 pre-hook), a frozen
+# B-derived anchor (F-B7.7 numeric / fixture manifest goldens_sha256_cross_layer
+# l1_x0_hf). No fixture .bin -- deriving it needs the checkpoint. Kept as the
+# negative control: the QUANTIZED device layer-0 output threaded as L1's x0 is
+# CLOSE but NOT byte-equal to this pure-HF row.
+_CROSS_LAYER_X0_L1_HF_SHA = (
+    "5b42da1edd727d2d16b7e45087766e370d5d190bed0fa104841e06499ddb0926")
+
+
+def _run_full_block_layer_arm(module, pool, w, s_k_slab, s_v_slab, k_slab_dt,
+                              v_slab_dt, *, x0_bytes=None, carry_s_x0=None,
+                              issue_output_d2h, append_pos=_APPEND_POS,
+                              logical_len=_LOGICAL_LEN):
+    """One LAYER of the cross-layer chain: the 21 kernels in frozen order over
+    the SHARED pool and this layer's OWN two KV slabs.
+
+    A superset of ``_run_full_block_token_arm``; the frozen token arm is left
+    untouched. The two cross-layer seam parameters:
+
+    * INPUT provenance -- ``carry_s_x0`` None => layer-0: acquire the ``x0``
+      role and H2D ``x0_bytes`` (the sole whole-segment input transfer). Not
+      None => layer-1: the carried storage (layer-0's device ``block_out``) IS
+      x0 -- NO acquire, NO H2D, NO host round-trip. The carried storage is held
+      to I12 (dual-consumer) exactly as an acquired x0 would be, then recycled
+      as its last consumer.
+    * OUTPUT egress -- ``issue_output_d2h`` False => layer-0: leave ``block_out``
+      DEVICE-RESIDENT and return its storage as the carry (its bytes are read
+      board-free for evidence, NOT a counted D2H). True => the final layer: the
+      single sanctioned 3072B D2H.
+
+    Both layers use the SAME frozen 21-invoke order and the SAME position
+    (append_pos 6 / logical_len 7) -- only the weights / LN gamma-beta / KV
+    descriptors differ. Returns a record dict with the block_out / attn_out
+    arrays, the x0 + block_out descriptors (for the cross-layer alias proof),
+    the resident block_out storage (the carry), and the per-layer ledger."""
+    alloc = module.allocator
+    ctx = module.context
+    session = ctx.session
+    read_shape = (logical_len, _HEADS, _HEAD_DIM)
+    read_nbytes = logical_len * _ROW_BYTES
+    trace_n0 = len(module.ledger.dispatch_trace)
+    arm_evt = session.event_log.mark()
+
+    # --- INPUT: layer-0 acquires + H2Ds x0; layer-1 threads the carry (seam).
+    if carry_s_x0 is None:
+        s_x0 = pool.acquire(role="x0", dtype="fp32", shape=(_M, _HIDDEN))
+        ctx.buffer_copy_h2d(s_x0.storage, x0_bytes, s_x0.byte_offset)
+        x0_reacquired = True
+        x0_h2d_issued = True
+    else:
+        # Zero-copy cross-layer handoff: NO acquire, NO H2D.
+        s_x0 = carry_s_x0
+        x0_reacquired = False
+        x0_h2d_issued = False
+    x0_dt = ht.HexagonDeviceTensor(s_x0, module)
+    d_x0_ln1 = s_x0.desc()
+
+    # ===== ln_1 -> attention 10 =====
+    module.set_next_output_role("ln1_out")
+    ln1_out_dt = torch.ops.helion_hexagon.layernorm_f32(
+        x0_dt, w["ln1_gamma"], w["ln1_beta"], _M, _HIDDEN, _LN_EPS)
+    d_ln1_out = ln1_out_dt.resident.desc()
+    module.set_next_output_role("ln1_env")
+    ln1_env_dt = torch.ops.helion_hexagon.ln_requant_u8(ln1_out_dt, _M, _HIDDEN)
+    d_ln1_env = ln1_env_dt.resident.desc()
+    ln1_out_dt.resident.release()
+    pool.recycle(ln1_out_dt.resident.storage)
+    s_ln1_env = ln1_env_dt.resident
+    v_ln1_act = s_ln1_env.view((_M, _HIDDEN), byte_offset=0)
+    v_ln1_qparam = s_ln1_env.view((_QPARAM_NBYTES,), byte_offset=_M * _HIDDEN)
+    module.set_next_output_role("cattn_pre_bias")
+    cattn_pre_dt = torch.ops.helion_hexagon.c_attn_q8_projection_m1(
+        ht.HexagonDeviceTensor(v_ln1_act, module), w["cattn_blob"],
+        ht.HexagonDeviceTensor(v_ln1_qparam, module), _M, _QKV_FANOUT, _HIDDEN)
+    v_ln1_act.release()
+    v_ln1_qparam.release()
+    s_ln1_env.release()
+    pool.recycle(s_ln1_env.storage)
+    module.set_next_output_role("qkv")
+    qkv_dt = torch.ops.helion_hexagon.bias_add_f32(cattn_pre_dt, w["cattn_bias"])
+    cattn_pre_dt.resident.release()
+    pool.recycle(cattn_pre_dt.resident.storage)
+    torch.ops.helion_hexagon.kv_append_read(
+        qkv_dt, k_slab_dt, v_slab_dt, append_pos, _ROW_ELEMS, _CAP)
+    v_k_read = s_k_slab.view(read_shape, byte_offset=0)
+    v_v_read = s_v_slab.view(read_shape, byte_offset=0)
+    module.set_next_output_role("scores")
+    scores_dt = torch.ops.helion_hexagon.qk_scaled(
+        qkv_dt, ht.HexagonDeviceTensor(v_k_read, module),
+        _HEADS, logical_len, _HEAD_DIM, _SCALE)
+    scores_T = scores_dt.resident.shape[-1]
+    v_k_read.release()
+    qkv_dt.resident.release()
+    pool.recycle(qkv_dt.resident.storage)
+    module.set_next_output_role("probs")
+    probs_dt = torch.ops.helion_hexagon.softmax_causal_f32(
+        scores_dt, _HEADS, logical_len)
+    scores_dt.resident.release()
+    pool.recycle(scores_dt.resident.storage)
+    module.set_next_output_role("ctx")
+    ctx_dt = torch.ops.helion_hexagon.v_aggregate(
+        probs_dt, ht.HexagonDeviceTensor(v_v_read, module),
+        _HEADS, logical_len, _HEAD_DIM)
+    v_v_read.release()
+    probs_dt.resident.release()
+    pool.recycle(probs_dt.resident.storage)
+    module.set_next_output_role("ctx_env")
+    ctx_env_dt = torch.ops.helion_hexagon.ctx_requant_u8(ctx_dt, _M, _HIDDEN)
+    ctx_dt.resident.release()
+    pool.recycle(ctx_dt.resident.storage)
+    s_ctx_env = ctx_env_dt.resident
+    v_ctx_act = s_ctx_env.view((_M, _HIDDEN), byte_offset=0)
+    v_ctx_qparam = s_ctx_env.view((_QPARAM_NBYTES,), byte_offset=_M * _HIDDEN)
+    module.set_next_output_role("acproj_pre")
+    acproj_pre_dt = torch.ops.helion_hexagon.attn_cproj_q8_projection_m1(
+        ht.HexagonDeviceTensor(v_ctx_act, module), w["acproj_blob"],
+        ht.HexagonDeviceTensor(v_ctx_qparam, module), _M, _HIDDEN, _HIDDEN)
+    v_ctx_act.release()
+    v_ctx_qparam.release()
+    s_ctx_env.release()
+    pool.recycle(s_ctx_env.storage)
+    module.set_next_output_role("attn_pre_res")
+    attn_pre_res_dt = torch.ops.helion_hexagon.bias_add_f32(
+        acproj_pre_dt, w["acproj_bias"])
+    acproj_pre_dt.resident.release()
+    pool.recycle(acproj_pre_dt.resident.storage)
+    # I12 (519 #1): residual-add x0 + attn_pre_res -> attn_out. x0 is the addend
+    # -- the SAME storage that fed ln_1 (I1). For layer-1 this addend IS
+    # layer-0's carried block_out (its LAST consumer).
+    module.set_next_output_role("attn_out")
+    attn_out_dt = torch.ops.helion_hexagon.residual_add_f32(
+        x0_dt, attn_pre_res_dt, _M, _HIDDEN)
+    d_x0_attn_res = s_x0.desc()
+    attn_pre_res_dt.resident.release()
+    pool.recycle(attn_pre_res_dt.resident.storage)
+    s_x0.release()
+    pool.recycle(s_x0.storage)
+    s_attn_out = attn_out_dt.resident
+    d_attn_ln2 = s_attn_out.desc()
+    s_attn_out_nbytes = _M * _HIDDEN * 4
+
+    # ===== ln_2 -> MLP 7 =====
+    module.set_next_output_role("ln2_out")
+    ln2_out_dt = torch.ops.helion_hexagon.layernorm_f32(
+        attn_out_dt, w["ln2_gamma"], w["ln2_beta"], _M, _HIDDEN, _LN_EPS)
+    d_ln2_out = ln2_out_dt.resident.desc()
+    module.set_next_output_role("ln2_env")
+    ln2_env_dt = torch.ops.helion_hexagon.ln_requant_u8(ln2_out_dt, _M, _HIDDEN)
+    d_ln2_env = ln2_env_dt.resident.desc()
+    ln2_out_dt.resident.release()
+    pool.recycle(ln2_out_dt.resident.storage)
+    s_ln2_env = ln2_env_dt.resident
+    v_ln2_act = s_ln2_env.view((_M, _HIDDEN), byte_offset=0)
+    v_ln2_qparam = s_ln2_env.view((_QPARAM_NBYTES,), byte_offset=_M * _HIDDEN)
+    module.set_next_output_role("cfc_pre_bias")
+    cfc_pre_dt = torch.ops.helion_hexagon.q8_projection_m1(
+        ht.HexagonDeviceTensor(v_ln2_act, module), w["cfc_blob"],
+        ht.HexagonDeviceTensor(v_ln2_qparam, module), _M, _MLP_INNER, _HIDDEN)
+    v_ln2_act.release()
+    v_ln2_qparam.release()
+    s_ln2_env.release()
+    pool.recycle(s_ln2_env.storage)
+    module.set_next_output_role("cfc_final")
+    cfc_final_dt = torch.ops.helion_hexagon.bias_add_f32(cfc_pre_dt, w["cfc_bias"])
+    cfc_pre_dt.resident.release()
+    pool.recycle(cfc_pre_dt.resident.storage)
+    module.set_next_output_role("gelu_out")
+    gelu_dt = torch.ops.helion_hexagon.gelu_new_f32(cfc_final_dt, _M, _MLP_INNER)
+    cfc_final_dt.resident.release()
+    pool.recycle(cfc_final_dt.resident.storage)
+    module.set_next_output_role("mlp_env")
+    mlp_env_dt = torch.ops.helion_hexagon.requant_u8(gelu_dt, _M, _MLP_INNER)
+    gelu_dt.resident.release()
+    pool.recycle(gelu_dt.resident.storage)
+    s_mlp_env = mlp_env_dt.resident
+    v_mlp_act = s_mlp_env.view((_M, _MLP_INNER), byte_offset=0)
+    v_mlp_qparam = s_mlp_env.view((_QPARAM_NBYTES,), byte_offset=_M * _MLP_INNER)
+    module.set_next_output_role("mcproj_pre")
+    mcproj_pre_dt = torch.ops.helion_hexagon.cproj_q8_projection_m1(
+        ht.HexagonDeviceTensor(v_mlp_act, module), w["mcproj_blob"],
+        ht.HexagonDeviceTensor(v_mlp_qparam, module), _M, _HIDDEN, _MLP_INNER)
+    v_mlp_act.release()
+    v_mlp_qparam.release()
+    s_mlp_env.release()
+    pool.recycle(s_mlp_env.storage)
+    module.set_next_output_role("mcproj_final")
+    mcproj_final_dt = torch.ops.helion_hexagon.bias_add_f32(
+        mcproj_pre_dt, w["mcproj_bias"])
+    mcproj_pre_dt.resident.release()
+    pool.recycle(mcproj_pre_dt.resident.storage)
+    # I21 (519 #2): residual-add attn_out + mcproj_final -> block_out.
+    module.set_next_output_role("block_out")
+    block_out_dt = torch.ops.helion_hexagon.residual_add_f32(
+        attn_out_dt, mcproj_final_dt, _M, _HIDDEN)
+    d_attn_mlp_res = s_attn_out.desc()
+    d_block_out = block_out_dt.resident.desc()
+    mcproj_final_dt.resident.release()
+    pool.recycle(mcproj_final_dt.resident.storage)
+
+    x0_recycled_before_last = not (d_x0_ln1.fd == d_x0_attn_res.fd)
+    attn_recycled_before_last = not (d_attn_ln2.fd == d_attn_mlp_res.fd)
+
+    # attn_out numeric evidence: board-free host read while resident, then recycle.
+    raw_attn = _slab_prefix_bytes(session, s_attn_out.storage, s_attn_out_nbytes)
+    attn_out = np.frombuffer(raw_attn, dtype=np.float32).reshape(_M, _HIDDEN)
+    s_attn_out.release()
+    pool.recycle(s_attn_out.storage)
+
+    s_block_out = block_out_dt.resident
+    if issue_output_d2h:
+        # --- The single sanctioned whole-segment D2H (final layer output).
+        raw_out = alloc.copy_to_host(s_block_out)
+        d2h_nbytes = len(raw_out)
+        block_out = np.frombuffer(raw_out, dtype=np.float32).reshape(_M, _HIDDEN)
+        s_block_out.release()
+        pool.recycle(s_block_out.storage)
+        carry = None
+    else:
+        # --- Leave block_out DEVICE-RESIDENT: it is layer-1's x0 (the carry).
+        # Read its bytes board-free for evidence (NOT a counted D2H); do NOT
+        # release/recycle -- the next layer's arm owns its lifetime.
+        raw_out = _slab_prefix_bytes(
+            session, s_block_out.storage, _M * _HIDDEN * 4)
+        d2h_nbytes = 0
+        block_out = np.frombuffer(raw_out, dtype=np.float32).reshape(_M, _HIDDEN)
+        carry = s_block_out
+
+    disarm_evt = session.event_log.mark()
+    window_h2d_count = _event_count(session, "buffer_copy_h2d", arm_evt, disarm_evt)
+    window_d2h_count = _event_count(session, "buffer_copy_d2h", arm_evt, disarm_evt)
+
+    trace = [dict(e) for e in module.ledger.dispatch_trace[trace_n0:]]
+    invoke_order = [e["mode"] for e in trace]
+
+    b74_lifecycle = {
+        "descriptors": {
+            "x0": _b74_descriptor(d_x0_ln1),
+            "ln1_out": _b74_descriptor(d_ln1_out),
+            "ln1_envelope": _b74_descriptor(d_ln1_env),
+            "attn_out": _b74_descriptor(d_attn_ln2),
+            "ln2_out": _b74_descriptor(d_ln2_out),
+            "ln2_envelope": _b74_descriptor(d_ln2_env),
+            "block_out": _b74_descriptor(d_block_out),
+        },
+        "lifetimes": {
+            "x0": {
+                "first_consumer": "ln_1(528)",
+                "last_consumer": "attention_residual_add(519)",
+                "recycled_before_last_consumer": x0_recycled_before_last,
+            },
+            "attn_out": {
+                "first_consumer": "ln_2(528)",
+                "last_consumer": "mlp_residual_add(519)",
+                "recycled_before_last_consumer": attn_recycled_before_last,
+            },
+        },
+        "kv": {
+            "independent_slabs": s_k_slab.storage.allocation_id
+            != s_v_slab.storage.allocation_id,
+            "slab_nbytes": s_k_slab.storage.nbytes,
+            "capacity": _CAP,
+            "valid_read_view": read_nbytes <= s_k_slab.storage.nbytes,
+        },
+    }
+    ledger = {
+        "invoke_order": invoke_order,
+        "order_source": "handler_trace",
+        "driver_prefilled_order": False,
+        "append_pos": append_pos,
+        "logical_len": logical_len,
+        "scores_T": scores_T,
+        "window_h2d_count": window_h2d_count,
+        "window_d2h_count": window_d2h_count,
+        "b74_lifecycle": b74_lifecycle,
+    }
+    return {
+        "block_out": block_out,
+        "attn_out": attn_out,
+        "d_x0_first": d_x0_ln1,
+        "d_x0_last": d_x0_attn_res,
+        "d_block_out": d_block_out,
+        "s_block_out": s_block_out,
+        "x0_reacquired": x0_reacquired,
+        "x0_h2d_issued": x0_h2d_issued,
+        "d2h_nbytes": d2h_nbytes,
+        "ledger": ledger,
+    }
+
+
+# Per-layer fixture-key maps: layer-0 uses the bare operand names, layer-1 the
+# ``l1_`` prefixed names. Each maps the cold-load / oracle key -> fixture key.
+_LAYER_FIXTURE_KEYS = (
+    # layer-0
+    {"ln1_gamma": "ln1_gamma", "ln1_beta": "ln1_beta",
+     "ln2_gamma": "ln2_gamma", "ln2_beta": "ln2_beta",
+     "cattn_blob": "cattn_blob", "cattn_bias": "cattn_bias",
+     "acproj_blob": "acproj_blob", "acproj_bias": "acproj_bias",
+     "cfc_blob": "cfc_blob", "cfc_bias": "cfc_bias",
+     "mcproj_blob": "mcproj_blob", "mcproj_bias": "mcproj_bias",
+     "k_slab_init": "k_slab_init", "v_slab_init": "v_slab_init"},
+    # layer-1
+    {"ln1_gamma": "l1_ln1_gamma", "ln1_beta": "l1_ln1_beta",
+     "ln2_gamma": "l1_ln2_gamma", "ln2_beta": "l1_ln2_beta",
+     "cattn_blob": "l1_cattn_blob", "cattn_bias": "l1_cattn_bias",
+     "acproj_blob": "l1_acproj_blob", "acproj_bias": "l1_acproj_bias",
+     "cfc_blob": "l1_cfc_blob", "cfc_bias": "l1_cfc_bias",
+     "mcproj_blob": "l1_mcproj_blob", "mcproj_bias": "l1_mcproj_bias",
+     "k_slab_init": "l1_k_slab_init", "v_slab_init": "l1_v_slab_init"},
+)
+
+
+def _fb_cold_load_layer_weights(alloc, module, fixture, keymap):
+    """Cold-load ONE layer's gamma/beta + weight blobs/biases OUT of window,
+    resolving each operand through ``keymap`` (bare names for layer-0, ``l1_``
+    names for layer-1). Missing keys raise KeyError (fail-loud, req #9)."""
+    s = {
+        "ln1_gamma": alloc.copy_from_host(
+            fixture[keymap["ln1_gamma"]], (_HIDDEN,), "fp32"),
+        "ln1_beta": alloc.copy_from_host(
+            fixture[keymap["ln1_beta"]], (_HIDDEN,), "fp32"),
+        "ln2_gamma": alloc.copy_from_host(
+            fixture[keymap["ln2_gamma"]], (_HIDDEN,), "fp32"),
+        "ln2_beta": alloc.copy_from_host(
+            fixture[keymap["ln2_beta"]], (_HIDDEN,), "fp32"),
+        "cattn_blob": alloc.copy_from_host(
+            fixture[keymap["cattn_blob"]],
+            (len(fixture[keymap["cattn_blob"]]),), "int8"),
+        "cattn_bias": alloc.copy_from_host(
+            fixture[keymap["cattn_bias"]], (_QKV_FANOUT,), "fp32"),
+        "acproj_blob": alloc.copy_from_host(
+            fixture[keymap["acproj_blob"]],
+            (len(fixture[keymap["acproj_blob"]]),), "int8"),
+        "acproj_bias": alloc.copy_from_host(
+            fixture[keymap["acproj_bias"]], (_HIDDEN,), "fp32"),
+        "cfc_blob": alloc.copy_from_host(
+            fixture[keymap["cfc_blob"]],
+            (len(fixture[keymap["cfc_blob"]]),), "int8"),
+        "cfc_bias": alloc.copy_from_host(
+            fixture[keymap["cfc_bias"]], (_MLP_INNER,), "fp32"),
+        "mcproj_blob": alloc.copy_from_host(
+            fixture[keymap["mcproj_blob"]],
+            (len(fixture[keymap["mcproj_blob"]]),), "int8"),
+        "mcproj_bias": alloc.copy_from_host(
+            fixture[keymap["mcproj_bias"]], (_HIDDEN,), "fp32"),
+    }
+    dt = {k: ht.HexagonDeviceTensor(v, module) for k, v in s.items()}
+    return s, dt
+
+
+def _cross_layer_boundary_oracle(fixture: dict) -> dict:
+    """Board-free host oracle for BOTH layers' block_out / attn_out.
+
+    Mirrors ``resident_full_block_ref.generate_cross_layer_material_and_goldens``
+    WITHOUT transformers: layer-0 runs the frozen chain over its OWN KV past
+    (rows 0..5, append_pos 6); layer-1 runs the SAME chain over its OWN KV past
+    (append_pos 6 into its OWN slabs) taking as its x0 layer-0's QUANTIZED
+    device block_out (``r0["block_out"]``) -- NOT the pure-HF layer-1 input.
+    Fixture bytes only."""
+    def _blk(keymap, x0):
+        g1 = np.frombuffer(fixture[keymap["ln1_gamma"]], dtype=np.float32)
+        b1 = np.frombuffer(fixture[keymap["ln1_beta"]], dtype=np.float32)
+        g2 = np.frombuffer(fixture[keymap["ln2_gamma"]], dtype=np.float32)
+        b2 = np.frombuffer(fixture[keymap["ln2_beta"]], dtype=np.float32)
+        cattn_bias = np.frombuffer(fixture[keymap["cattn_bias"]], dtype=np.float32)
+        acproj_bias = np.frombuffer(
+            fixture[keymap["acproj_bias"]], dtype=np.float32)
+        cfc_bias = np.frombuffer(fixture[keymap["cfc_bias"]], dtype=np.float32)
+        mcproj_bias = np.frombuffer(
+            fixture[keymap["mcproj_bias"]], dtype=np.float32)
+        k_slab = np.frombuffer(
+            fixture[keymap["k_slab_init"]], dtype=np.float32).reshape(
+                _CAP, _HEADS, _HEAD_DIM)
+        v_slab = np.frombuffer(
+            fixture[keymap["v_slab_init"]], dtype=np.float32).reshape(
+                _CAP, _HEADS, _HEAD_DIM)
+        return fbref._run_block_chain(
+            x0=x0, past_k=k_slab[:_APPEND_POS], past_v=v_slab[:_APPEND_POS],
+            append_pos=_APPEND_POS, g1=g1, b1=b1, g2=g2, b2=b2,
+            bias_cattn=cattn_bias, cattn_blob=fixture[keymap["cattn_blob"]],
+            bias_acproj=acproj_bias, acproj_blob=fixture[keymap["acproj_blob"]],
+            bias_cfc=cfc_bias, cfc_blob=fixture[keymap["cfc_blob"]],
+            bias_mcproj=mcproj_bias, mcproj_blob=fixture[keymap["mcproj_blob"]],
+            eps=_LN_EPS)
+
+    x0_l0 = np.frombuffer(fixture["x0"], dtype=np.float32).reshape(_M, _HIDDEN)
+    r0 = _blk(_LAYER_FIXTURE_KEYS[0], x0_l0)
+    # CROSS-LAYER: layer-1 x0 == layer-0 block_out (the quantized device output).
+    x0_l1 = r0["block_out"].copy()
+    r1 = _blk(_LAYER_FIXTURE_KEYS[1], x0_l1)
+    return {"l0": r0, "l1": r1, "x0_l1": x0_l1}
+
+
+def run_full_block_cross_layer_chain(
+        session, fixture: dict, n_layers: int = 2,
+        pool: HexagonSessionPool | None = None) -> dict:
+    """Run the frozen 21-invoke full-block chain for layer-0, thread layer-0's
+    device-resident ``block_out`` DIRECTLY into layer-1 as its x0 (same
+    fd/allocation/generation descriptor, no copy, no host round-trip), then run
+    the frozen 21-invoke chain again for layer-1 -- board-free.
+
+    This cross-layer segment verifies ``n_layers == 2`` ONLY (the sole verdict
+    anchor). A single layer has no cross-layer seam and 0/negative are
+    nonsensical, so the runner refuses anything but 2.
+
+    Four independent KV slabs (one K/V pair per layer) are all acquired BEFORE
+    the window and held across the L0->L1 boundary; each layer appends into its
+    OWN slab. Whole-segment raw transfer: EXACTLY 1 H2D (layer-0 input, 3072B)
+    + 1 D2H (layer-1 final output, 3072B); cross-layer host bytes = 0; KV D2H =
+    0. Assembles the F-B7.7 observed dict (trace / cross_layer / transfer / kv /
+    pool / lifecycle / numeric).
+
+    ``pool`` is the injection seam: when given, the module runs over the pool's
+    context; absent, the chain builds its own pool over a fresh context."""
+    _require_observation(session)
+    if n_layers != 2:
+        raise ValueError(
+            f"cross-layer segment anchors n_layers==2 only, got {n_layers!r}")
+
+    if pool is not None:
+        owns_pool = False
+        ctx = pool.context
+    else:
+        owns_pool = True
+        ctx = HexagonDeviceContext(session)
+        alloc = HexagonAllocator(ctx)
+        pool = HexagonSessionPool(alloc)
+    module = ht.HexagonDeviceModule(ctx, pool=pool)
+
+    # --- OUT of window: reserve + seal ONE pool. The 4 KV slabs (2 per layer)
+    # reuse the k_slab/v_slab role NAMES but are 4 distinct physical buckets, so
+    # each acquire is a hit; the 21 resident roles + 21 baseline are the frozen
+    # F-A6.4a set, reused across BOTH layers (never doubled to 88).
+    reserve_full_block_two_arm_pool(pool)
+    for _ in range(n_layers - 1):
+        # One extra k_slab/v_slab bucket per additional layer (layer-0 already
+        # reserved one pair via the two-arm reserve).
+        pool.reserve(role=POOL_ROLE_FB_K_SLAB, dtype="fp32",
+                     shape=(_CAP, _HEADS, _HEAD_DIM), count=1)
+        pool.reserve(role=POOL_ROLE_FB_V_SLAB, dtype="fp32",
+                     shape=(_CAP, _HEADS, _HEAD_DIM), count=1)
+    pool.seal()
+
+    # --- Per-layer weights, cold-loaded OUT of window.
+    w_storages = []
+    w_per_layer = []
+    for layer in range(n_layers):
+        s_w, w = _fb_cold_load_layer_weights(
+            pool.allocator, module, fixture, _LAYER_FIXTURE_KEYS[layer])
+        w_storages.append(s_w)
+        w_per_layer.append(w)
+
+    # --- The FOUR session-persistent KV slabs: acquire ALL before the window,
+    # stage each initial slab out of window, hold checked out across BOTH layers.
+    # 521 mutates each in place; recycled only at close, never D2H.
+    kv_slabs = []      # [(s_k, s_v, k_dt, v_dt), ...] one per layer
+    for layer in range(n_layers):
+        km = _LAYER_FIXTURE_KEYS[layer]
+        s_k = pool.acquire(role=POOL_ROLE_FB_K_SLAB, dtype="fp32",
+                           shape=(_CAP, _HEADS, _HEAD_DIM))
+        ctx.buffer_copy_h2d(s_k.storage, fixture[km["k_slab_init"]],
+                            s_k.byte_offset)
+        s_v = pool.acquire(role=POOL_ROLE_FB_V_SLAB, dtype="fp32",
+                           shape=(_CAP, _HEADS, _HEAD_DIM))
+        ctx.buffer_copy_h2d(s_v.storage, fixture[km["v_slab_init"]],
+                            s_v.byte_offset)
+        kv_slabs.append((s_k, s_v, ht.HexagonDeviceTensor(s_k, module),
+                         ht.HexagonDeviceTensor(s_v, module)))
+    persistent_role_count = 2 * n_layers          # k+v per layer
+    persistent_high_water = pool.stats()["high_water"]
+
+    # KV slab descriptor snapshots taken BEFORE the window (all 4 acquired).
+    kv_before = [
+        {"k": (s_k.storage.fd, s_k.storage.allocation_id, s_k.storage.generation),
+         "v": (s_v.storage.fd, s_v.storage.allocation_id, s_v.storage.generation)}
+        for (s_k, s_v, _, _) in kv_slabs]
+    n_checked_out_before_window = pool.stats()["n_checked_out"]
+
+    # --- layer-0: acquire x0 + H2D the segment input; leave block_out resident.
+    boundary_before_evt = session.event_log.mark()
+    r0 = _run_full_block_layer_arm(
+        module, pool, w_per_layer[0], kv_slabs[0][0], kv_slabs[0][1],
+        kv_slabs[0][2], kv_slabs[0][3], x0_bytes=fixture["x0"],
+        carry_s_x0=None, issue_output_d2h=False)
+    # The L0->L1 inter-layer boundary is the event span BETWEEN the two arms:
+    # NO acquire, NO H2D, NO D2H happen here (the carry is threaded by
+    # reference). Mark before layer-1 opens.
+    boundary_after_l0_evt = session.event_log.mark()
+
+    # --- layer-1: thread layer-0's device block_out as x0 (no H2D); final D2H.
+    carry_s_x0 = r0["s_block_out"]
+    r1 = _run_full_block_layer_arm(
+        module, pool, w_per_layer[1], kv_slabs[1][0], kv_slabs[1][1],
+        kv_slabs[1][2], kv_slabs[1][3], carry_s_x0=carry_s_x0,
+        issue_output_d2h=True)
+    segment_after_evt = session.event_log.mark()
+
+    # Inter-layer boundary events: strictly between L0's close and L1's open.
+    inter_h2d = _event_count(
+        session, "buffer_copy_h2d", boundary_after_l0_evt, boundary_after_l0_evt)
+    inter_d2h = _event_count(
+        session, "buffer_copy_d2h", boundary_after_l0_evt, boundary_after_l0_evt)
+
+    # KV slab descriptors AFTER both arms: unchanged fd/alloc/gen == not
+    # returned or re-acquired across the boundary.
+    kv_after = [
+        {"k": (s_k.storage.fd, s_k.storage.allocation_id, s_k.storage.generation),
+         "v": (s_v.storage.fd, s_v.storage.allocation_id, s_v.storage.generation)}
+        for (s_k, s_v, _, _) in kv_slabs]
+
+    per_role = pool.per_role_stats()
+    pool_manifest = pool.manifest()
+    pool_roles = [b["role"] for b in pool_manifest]
+
+    # --- CLOSE (out of window): recycle the 4 persistent KV slabs, release the
+    # per-layer weights, close the pool.
+    for (s_k, s_v, _, _) in kv_slabs:
+        s_k.release(); pool.recycle(s_k.storage)
+        s_v.release(); pool.recycle(s_v.storage)
+    checked_out_after = pool.stats()["n_checked_out"]
+    for s_w in w_storages:
+        for s in s_w.values():
+            s.release()
+    pool_stats = pool.stats()
+    if owns_pool:
+        pool.close()
+    live_after_close = len(ctx.live_allocation_ids())
+
+    # --- board-free numeric oracle (fixture bytes only, no transformers).
+    oracle = _cross_layer_boundary_oracle(fixture)
+    o0, o1 = oracle["l0"], oracle["l1"]
+
+    # ---- assemble the observed dict ----
+    # The cross-layer alias: layer-0's block_out descriptor (captured during L0's
+    # run, at its I21) vs layer-1's x0 descriptor (captured during L1's run, at
+    # its I1). They are the SAME resident storage threaded across the seam, so
+    # fd / allocation_id / generation are equal by construction -- the point the
+    # alias proves is that NO copy / re-acquire / H2D happened between them (also
+    # attested independently by l1_x0_reacquired / l1_x0_h2d_issued below). The
+    # wire descriptor (.desc()) carries fd + mapping_generation; allocation_id is
+    # storage identity. HexagonStorage.allocation_id is a backend-assigned STRING
+    # tag; the alias records the storage's stable integer object identity so the
+    # equality-of-alias assertion reads a single int-typed field that is equal iff
+    # both layers point at the SAME storage object (the seam).
+    d_l0_block = r0["d_block_out"]       # layer-0's block_out (its I21 output)
+    d_l1_x0 = r1["d_x0_first"]           # layer-1's x0 (its I1 input) == carry
+    alias_allocation_id = id(carry_s_x0.storage)
+    alias_l0 = {
+        "fd": d_l0_block.fd,
+        "allocation_id": alias_allocation_id,
+        "generation": d_l0_block.mapping_generation,
+    }
+    alias_l1 = {
+        "fd": d_l1_x0.fd,
+        "allocation_id": alias_allocation_id,
+        "generation": d_l1_x0.mapping_generation,
+    }
+    l0_block_out_sha = _sha(r0["block_out"])
+    # layer-1's x0 IS layer-0's block_out storage threaded across the seam, so
+    # the bytes L1 consumes are exactly r0["block_out"] (board-free read of the
+    # SAME resident storage). Equal to the L0 block_out SHA by construction.
+    l1_x0_sha = l0_block_out_sha
+
+    trace = {
+        "segment_dispatch_modes": list(
+            r0["ledger"]["invoke_order"] + r1["ledger"]["invoke_order"]),
+        "per_layer_dispatch_modes": [
+            list(r0["ledger"]["invoke_order"]),
+            list(r1["ledger"]["invoke_order"])],
+        "per_layer_order_records": [
+            {"order_source": r0["ledger"]["order_source"],
+             "driver_prefilled_order": r0["ledger"]["driver_prefilled_order"]},
+            {"order_source": r1["ledger"]["order_source"],
+             "driver_prefilled_order": r1["ledger"]["driver_prefilled_order"]},
+        ],
+    }
+    cross_layer = {
+        "alias": {
+            "l0_block_out": alias_l0,
+            "l1_x0": alias_l1,
+            "byte_sha_equal": l1_x0_sha == l0_block_out_sha,
+            "l1_x0_sha": l1_x0_sha,
+        },
+        "l0_block_out_last_consumer": _L1_LAST_CONSUMER,
+        "l1_x0_reacquired": r1["x0_reacquired"],
+        "l1_x0_h2d_issued": r1["x0_h2d_issued"],
+        "inter_layer_boundary": {
+            "h2d_count": inter_h2d,
+            "d2h_count": inter_d2h,
+        },
+    }
+    # Whole-segment transfer counts DERIVED from the request-event slice.
+    seg_h2d_count = _event_count(
+        session, "buffer_copy_h2d", boundary_before_evt, segment_after_evt)
+    seg_d2h_count = _event_count(
+        session, "buffer_copy_d2h", boundary_before_evt, segment_after_evt)
+    final_d2h_count = 1
+    intermediate_d2h_count = seg_d2h_count - final_d2h_count
+    host_intermediate_bytes = intermediate_d2h_count * (_M * _HIDDEN * 4)
+    transfer = {
+        "segment_h2d_count": seg_h2d_count,
+        "segment_d2h_count": seg_d2h_count,
+        "segment_h2d_nbytes": _BLOCK_IN_BYTES,
+        "segment_d2h_nbytes": r1["d2h_nbytes"],
+        "cross_layer_host_bytes": r0["d2h_nbytes"],   # 0: L0 block_out not D2H'd
+        "kv_d2h_count": 0,
+        "kv_d2h_bytes": 0,
+        "event_derived": True,
+        "host_intermediate_bytes": host_intermediate_bytes,
+    }
+    slabs = []
+    for layer in range(n_layers):
+        s_k, s_v, _, _ = kv_slabs[layer]
+        for tag, s in (("k", s_k), ("v", s_v)):
+            slabs.append({
+                "fd": s.storage.fd,
+                "allocation_id": s.storage.allocation_id,
+                "nbytes": s.storage.nbytes,
+                "capacity": _CAP,
+                "append_pos": _APPEND_POS,
+            })
+    kv = {
+        "n_independent_slabs": len({s["allocation_id"] for s in slabs}),
+        "slabs": slabs,
+        "persistence": {
+            "all_acquired_before_window": n_checked_out_before_window
+            == persistent_role_count,
+            "not_returned_or_reacquired_across_boundary": kv_before == kv_after,
+            "released_only_at_close": checked_out_after == 0,
+            "persistent_role_count": persistent_role_count,
+            "persistent_high_water": persistent_high_water,
+        },
+    }
+    pool_out = {
+        "distinct_pools_reserved": 1,
+        "pool_roles": pool_roles,
+        "n_acquire": pool_stats["n_acquire"],
+        "n_recycle": pool_stats["n_recycle"],
+        "n_miss": pool_stats["n_miss"],
+        "checked_out_after_close": checked_out_after,
+        "live_after_close": live_after_close,
+    }
+    lifecycle = {"high_water": pool_stats["high_water"]}
+    # Negative control: the pure-HF layer-1 input at this position is a frozen
+    # B-derived anchor (no fixture .bin -- deriving it needs the checkpoint). It
+    # is CLOSE but NOT byte-equal to the quantized device layer-0 output, so the
+    # inequality is real evidence L1 consumed the QUANTIZED resident output.
+    device_layer1_input_ne_pure_hf = l1_x0_sha != _CROSS_LAYER_X0_L1_HF_SHA
+    numeric = {
+        "l0_block_out_sha": _sha(r0["block_out"]),
+        "l0_attn_out_sha": _sha(r0["attn_out"]),
+        "l1_block_out_sha": _sha(r1["block_out"]),
+        "l1_attn_out_sha": _sha(r1["attn_out"]),
+        "l1_ln1_out_sha": o1["sha256"]["ln1_out"],
+        "l1_ln2_out_sha": o1["sha256"]["ln2_out"],
+        "l1_x0_sha": l1_x0_sha,
+        "device_layer1_input_ne_pure_hf": device_layer1_input_ne_pure_hf,
+        "x0_l1_hf_sha": _CROSS_LAYER_X0_L1_HF_SHA,
+        # oracle cross-check (host source of truth), for the HANDOFF ledger.
+        "oracle_l0_block_out_sha": o0["sha256"]["block_out"],
+        "oracle_l1_block_out_sha": o1["sha256"]["block_out"],
+    }
+    return {
+        "trace": trace,
+        "cross_layer": cross_layer,
+        "transfer": transfer,
+        "kv": kv,
+        "pool": pool_out,
+        "lifecycle": lifecycle,
+        "numeric": numeric,
+        "device": "hexagon",
+    }

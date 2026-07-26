@@ -395,6 +395,139 @@ def generate_two_token_material_and_goldens(
     return out
 
 
+def _grab_layer_weights(blk) -> dict:
+    """Per-layer LN gamma/beta + every quantized weight blob/bias for one GPT-2
+    block (block-0 or block-1). Same packing as the single-block material."""
+    return dict(
+        g1=blk.ln_1.weight.detach().numpy().astype(np.float32),
+        b1=blk.ln_1.bias.detach().numpy().astype(np.float32),
+        g2=blk.ln_2.weight.detach().numpy().astype(np.float32),
+        b2=blk.ln_2.bias.detach().numpy().astype(np.float32),
+        bias_cattn=blk.attn.c_attn.bias.detach().numpy().astype(np.float32),
+        cattn_blob=attnref._quantize_weight_blob(
+            blk.attn.c_attn.weight.detach(), HIDDEN, QKV_FANOUT)[0],
+        bias_acproj=blk.attn.c_proj.bias.detach().numpy().astype(np.float32),
+        acproj_blob=attnref._quantize_weight_blob(
+            blk.attn.c_proj.weight.detach(), HIDDEN, HIDDEN)[0],
+        bias_cfc=blk.mlp.c_fc.bias.detach().numpy().astype(np.float32),
+        cfc_blob=attnref._quantize_weight_blob(
+            blk.mlp.c_fc.weight.detach(), HIDDEN, MLP_INNER)[0],
+        bias_mcproj=blk.mlp.c_proj.bias.detach().numpy().astype(np.float32),
+        mcproj_blob=attnref._quantize_weight_blob(
+            blk.mlp.c_proj.weight.detach(), MLP_INNER, HIDDEN)[0],
+    )
+
+
+def generate_cross_layer_material_and_goldens(
+        model_id: str = "openai-community/gpt2",
+        model_revision: str = "607a30d783dfa663caf39e06633721c8d4cfcd7e",
+        prompt: str = "The DSP runs the projections.") -> dict:
+    """F-A6.6: reproduce the single-token TWO-LAYER (layer-0 -> layer-1) decode
+    material + goldens, board-free, from the A-owned checkpoint.
+
+    ONE real forward grabs BOTH blocks' block input + c_attn output at the fixed
+    prompt. layer-0 runs the frozen 21-invoke chain over its own KV past
+    (append_pos 6) and MUST reproduce the frozen single-token anchors (14dd915f /
+    e2de6318). layer-1 then runs the SAME frozen chain over its OWN KV past
+    (append_pos 6 into its OWN slabs), taking as its x0 the QUANTIZED, device-
+    semantics layer-0 block_out (``r0["block_out"]``) -- NOT the pure-HF layer-1
+    hidden state. The negative control ``x0_l1_hf`` (the block-1 pre-hook input at
+    this position) is close but byte-DIFFERENT, forbidding a future impl from
+    silently substituting the HF path.
+
+    This mirrors ``generate_full_block_material_and_goldens`` twice with layer-
+    specific weights / LN params / KV past, and additively exposes the layer-1
+    weight material + KV slabs so the F-A6 fixture generator can materialize the
+    ``l1_*`` operands. Frozen functions are untouched. NO Worker-B dependency: A
+    emits its OWN cross-layer goldens here; B cross-checks in F-B7.7."""
+    from transformers import GPT2LMHeadModel, GPT2TokenizerFast
+
+    model = GPT2LMHeadModel.from_pretrained(
+        model_id, revision=model_revision).eval()
+    tok = GPT2TokenizerFast.from_pretrained(model_id)
+    cfg = model.config
+    assert cfg.n_head == HEADS and cfg.n_embd == HIDDEN
+    eps = float(cfg.layer_norm_epsilon)
+    assert eps == LN_EPS, (eps, LN_EPS)
+    blk0 = model.transformer.h[0]
+    blk1 = model.transformer.h[1]
+
+    grab: dict = {}
+    hooks = [
+        blk0.ln_1.register_forward_pre_hook(
+            lambda m, i: grab.__setitem__("l0_in", i[0].detach())),
+        blk0.attn.c_attn.register_forward_hook(
+            lambda m, i, o: grab.__setitem__("l0_cattn", o.detach())),
+        blk1.ln_1.register_forward_pre_hook(
+            lambda m, i: grab.__setitem__("l1_in_hf", i[0].detach())),
+        blk1.attn.c_attn.register_forward_hook(
+            lambda m, i, o: grab.__setitem__("l1_cattn", o.detach())),
+    ]
+    with torch.no_grad():
+        ids = tok([prompt], return_tensors="pt").input_ids
+        assert int(ids.shape[1]) == PAST_LEN + 1
+        model(ids)
+    for h in hooks:
+        h.remove()
+
+    l0_in = grab["l0_in"][0].numpy().astype(np.float32)          # [7,768]
+    l0_cattn = grab["l0_cattn"][0].numpy().astype(np.float32)    # [7,2304]
+    l1_cattn = grab["l1_cattn"][0].numpy().astype(np.float32)    # [7,2304]
+    x0_l0 = l0_in[APPEND_POS:APPEND_POS + 1].copy()             # [1,768]
+
+    def _kv_rows(cattn):
+        k = cattn[:PAST_LEN, HIDDEN:2 * HIDDEN].reshape(PAST_LEN, HEADS, HEAD_DIM)
+        v = cattn[:PAST_LEN, 2 * HIDDEN:3 * HIDDEN].reshape(
+            PAST_LEN, HEADS, HEAD_DIM)
+        return k, v
+    past_k0, past_v0 = _kv_rows(l0_cattn)
+    past_k1, past_v1 = _kv_rows(l1_cattn)
+
+    w0 = _grab_layer_weights(blk0)
+    w1 = _grab_layer_weights(blk1)
+
+    # layer-0: frozen chain over its own KV past; MUST hit the frozen anchors.
+    r0 = _run_block_chain(x0=x0_l0, past_k=past_k0, past_v=past_v0, eps=eps, **w0)
+    # CROSS-LAYER: layer-1 x0 == layer-0 block_out (the quantized device output).
+    x0_l1 = r0["block_out"].copy()                               # [1,768]
+    assert _sha(x0_l1) == r0["sha256"]["block_out"]
+    # layer-1: frozen chain over its OWN KV past + weights.
+    r1 = _run_block_chain(x0=x0_l1, past_k=past_k1, past_v=past_v1, eps=eps, **w1)
+    # NEGATIVE CONTROL: pure-HF layer-1 input at this position (byte-different).
+    x0_l1_hf = grab["l1_in_hf"][0].numpy().astype(np.float32)[
+        APPEND_POS:APPEND_POS + 1].copy()
+
+    out = dict(
+        x0=x0_l0, x0_l1=x0_l1, x0_l1_hf=x0_l1_hf,
+        # layer-0 operands (== the single-block F-A6 fixture material).
+        ln1_gamma=w0["g1"], ln1_beta=w0["b1"],
+        ln2_gamma=w0["g2"], ln2_beta=w0["b2"],
+        cattn_blob=w0["cattn_blob"], cattn_bias=w0["bias_cattn"],
+        acproj_blob=w0["acproj_blob"], acproj_bias=w0["bias_acproj"],
+        cfc_blob=w0["cfc_blob"], cfc_bias=w0["bias_cfc"],
+        mcproj_blob=w0["mcproj_blob"], mcproj_bias=w0["bias_mcproj"],
+        k_slab_init=attnref.make_kv_slab(past_k0).astype(np.float32),
+        v_slab_init=attnref.make_kv_slab(past_v0).astype(np.float32),
+        # layer-1 operands (NEW, additive).
+        l1_ln1_gamma=w1["g1"], l1_ln1_beta=w1["b1"],
+        l1_ln2_gamma=w1["g2"], l1_ln2_beta=w1["b2"],
+        l1_cattn_blob=w1["cattn_blob"], l1_cattn_bias=w1["bias_cattn"],
+        l1_acproj_blob=w1["acproj_blob"], l1_acproj_bias=w1["bias_acproj"],
+        l1_cfc_blob=w1["cfc_blob"], l1_cfc_bias=w1["bias_cfc"],
+        l1_mcproj_blob=w1["mcproj_blob"], l1_mcproj_bias=w1["bias_mcproj"],
+        l1_k_slab_init=attnref.make_kv_slab(past_k1).astype(np.float32),
+        l1_v_slab_init=attnref.make_kv_slab(past_v1).astype(np.float32),
+        r0=r0, r1=r1)
+    out["l0_sha256"] = r0["sha256"]
+    out["l1_sha256"] = r1["sha256"]
+    out["x0_l1_sha"] = _sha(x0_l1)
+    out["x0_l1_hf_sha"] = _sha(x0_l1_hf)
+    out["cross_layer_alias"] = _sha(x0_l1) == r0["sha256"]["block_out"]
+    out["device_layer1_input_ne_pure_hf"] = (
+        out["x0_l1_hf_sha"] != r0["sha256"]["block_out"])
+    return out
+
+
 def _run_block_chain(*, x0, past_k, past_v, g1, b1, g2, b2, bias_cattn,
                      cattn_blob, bias_acproj, acproj_blob, bias_cfc, cfc_blob,
                      bias_mcproj, mcproj_blob, eps, append_pos=APPEND_POS):

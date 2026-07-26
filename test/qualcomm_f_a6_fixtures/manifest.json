@@ -79,7 +79,21 @@
     "mcproj_bias": "mcproj_bias.bin",
     "k_slab_init": "k_slab_init.bin",
     "v_slab_init": "v_slab_init.bin",
-    "x0_t1": "x0_t1.bin"
+    "x0_t1": "x0_t1.bin",
+    "l1_ln1_gamma": "l1_ln1_gamma.bin",
+    "l1_ln1_beta": "l1_ln1_beta.bin",
+    "l1_ln2_gamma": "l1_ln2_gamma.bin",
+    "l1_ln2_beta": "l1_ln2_beta.bin",
+    "l1_cattn_blob": "l1_cattn_blob.bin",
+    "l1_cattn_bias": "l1_cattn_bias.bin",
+    "l1_acproj_blob": "l1_acproj_blob.bin",
+    "l1_acproj_bias": "l1_acproj_bias.bin",
+    "l1_cfc_blob": "l1_cfc_blob.bin",
+    "l1_cfc_bias": "l1_cfc_bias.bin",
+    "l1_mcproj_blob": "l1_mcproj_blob.bin",
+    "l1_mcproj_bias": "l1_mcproj_bias.bin",
+    "l1_k_slab_init": "l1_k_slab_init.bin",
+    "l1_v_slab_init": "l1_v_slab_init.bin"
   },
   "nbytes": {
     "x0": 3072,
@@ -97,7 +111,21 @@
     "mcproj_bias": 3072,
     "k_slab_init": 49152,
     "v_slab_init": 49152,
-    "x0_t1": 3072
+    "x0_t1": 3072,
+    "l1_ln1_gamma": 3072,
+    "l1_ln1_beta": 3072,
+    "l1_ln2_gamma": 3072,
+    "l1_ln2_beta": 3072,
+    "l1_cattn_blob": 1824896,
+    "l1_cattn_bias": 9216,
+    "l1_acproj_blob": 608384,
+    "l1_acproj_bias": 3072,
+    "l1_cfc_blob": 2433152,
+    "l1_cfc_bias": 12288,
+    "l1_mcproj_blob": 2433152,
+    "l1_mcproj_bias": 3072,
+    "l1_k_slab_init": 49152,
+    "l1_v_slab_init": 49152
   },
   "sha256_file": {
     "x0": "428e5a205c715c08ccf8579d2b43ee471c9e45325304b6e78b98387c2bb21039",
@@ -115,7 +143,21 @@
     "mcproj_bias": "10a0e86f0d29a95ba16fa1a2cf5cca3ccc9b8c5cc21e82ed3169f40101e459be",
     "k_slab_init": "da47c6675dd3bd1c225732eaf2f3dbb87bd459ef7a13057899199ececcd64c5f",
     "v_slab_init": "8fd367b36710785f11cc6df8ad9817ae0b5dc49d130591d2e4633ef941ee9047",
-    "x0_t1": "44b55a6e09de6dc5228571db8c79a9e650f619140d1064035f04687b4345d1cd"
+    "x0_t1": "44b55a6e09de6dc5228571db8c79a9e650f619140d1064035f04687b4345d1cd",
+    "l1_ln1_gamma": "9614528015a8b5dc32de46003e25e9bca7715ee69f4a838836c789509f51acd7",
+    "l1_ln1_beta": "c9a75b7ca299432f7c4547e856d5914595d064548e9b9d375b4e3e920219f580",
+    "l1_ln2_gamma": "b01fbb6df507a3ebe395e92e88c1df066ad477141130dff987e030caf6b5ceba",
+    "l1_ln2_beta": "fccc1781905485f36ab7d62ed9d2d265cebda07d27e9d267923ac3cbbd43a82b",
+    "l1_cattn_blob": "8175d6b57de77b6635991c57d95294fec315762f4efd29a6e562814b67acc446",
+    "l1_cattn_bias": "467fba1ba8e52f8646c93bb101234c37b07fd51ba3cb5772c010e6aa68d1ed34",
+    "l1_acproj_blob": "a9d48666b0e7b5267b5bfd5e834fb1cbdffc66675c9afef9422b785ee99341d8",
+    "l1_acproj_bias": "2637585a0b7a7cddc1cb97129712dcc3f1ee75cc4455cfb2429c956867ea24c5",
+    "l1_cfc_blob": "5d257abb78760292f1c76c8f8d65b6d9019216ecb3a07336ccff528ef146eec8",
+    "l1_cfc_bias": "65347695d5a622d1f3a42b6a95b9010a1fce980dfd707abcefcb36088f9076d8",
+    "l1_mcproj_blob": "d2a3c0ea1f47fac3a115b1c8a600f1fa0fe52052ec9912c37a7281f5703169c9",
+    "l1_mcproj_bias": "39965842da4b639219358ba6757393ade2d2d0b0b6eda6c5e51cad2ac4aec205",
+    "l1_k_slab_init": "4c6fb2abddf874bcbbe72629ebe059d0084d610ac132e91b71f12b3b0e93c882",
+    "l1_v_slab_init": "cb0ce85ea87aaf88e7285675739ebb8b1f2556426dc0744bf8f7483cdd3ebdad"
   },
   "goldens_sha256": {
     "x0": "428e5a205c715c08ccf8579d2b43ee471c9e45325304b6e78b98387c2bb21039",
@@ -130,6 +172,18 @@
     "ln2_out": "64911c254e24e344b11b2cfe6f66867dde8f9abbd8f7888dd9956b79c0f8b51e",
     "attn_out": "1f358dead0c48a031bd9826b1a6c317af97dd67cf1066d2cb1628e27cb61741b",
     "block_out": "6f0ea2b6f7d6954e567c450691057431ac57a098f3bd334072d70231ff8b0807"
+  },
+  "goldens_sha256_cross_layer": {
+    "l0_block_out": "14dd915f826b8281d7031dc9f8afcac0a614a018fd74c58654a4f48a9e13affe",
+    "l0_attn_out": "e2de63181fe2bd4ec94e7d03f51167c040912d32a703d8f54e27125c73064f6e",
+    "l1_block_out": "e0e19a596c67948ccb4f120a72bd6852d2d7b95e7135d2849ecc3053b05d790b",
+    "l1_attn_out": "eaa9fd8cd37b93f6a75671f52b8c001561587bb9ce6fa97e967991da885ca3cf",
+    "l1_ln1_out": "2415f2988de50df40255adfb97241d78d247f56a2a450eb4aed86f80bd16dbea",
+    "l1_ln2_out": "f0097aa59cb7c0e8b5ddca24b866b59800332fed16af54220f9f89ec1b675b1f",
+    "l1_x0": "14dd915f826b8281d7031dc9f8afcac0a614a018fd74c58654a4f48a9e13affe",
+    "l1_x0_hf": "5b42da1edd727d2d16b7e45087766e370d5d190bed0fa104841e06499ddb0926",
+    "cross_layer_alias": true,
+    "device_layer1_input_ne_pure_hf": true
   },
   "greedy_next_token_id": 198,
   "note_goldens": "Block boundary goldens (x0, ln1_out, ln2_out, attn_out, block_out) are A's own, reproduced by resident_full_block_ref and cross-checked by Worker-B in F-B7.1. attn_out e2de6318 and ln1_out afac98b9 match the accepted F-A5/F-A6.1.1 values.",
@@ -149,6 +203,22 @@
       "transformer.h.0.ln_2.bias"
     ],
     "x0_source": "block input, last token (block-0 ln_1 forward_pre_hook, position 6)",
-    "kv_init_source": "real c_attn forward K/V split, past 6 rows reshaped [6,12,64] into a zero [16,12,64] slab"
+    "kv_init_source": "real c_attn forward K/V split, past 6 rows reshaped [6,12,64] into a zero [16,12,64] slab",
+    "cross_layer": {
+      "l1_weight_state_keys": [
+        "transformer.h.1.attn.c_attn.weight",
+        "transformer.h.1.attn.c_proj.weight",
+        "transformer.h.1.mlp.c_fc.weight",
+        "transformer.h.1.mlp.c_proj.weight"
+      ],
+      "l1_ln_state_keys": [
+        "transformer.h.1.ln_1.weight",
+        "transformer.h.1.ln_1.bias",
+        "transformer.h.1.ln_2.weight",
+        "transformer.h.1.ln_2.bias"
+      ],
+      "l1_x0_source": "layer-0 device block_out threaded across the seam (NO fixture byte, NO H2D); the negative control l1_x0_hf is the block-1 ln_1 forward_pre_hook input at position 6",
+      "l1_kv_init_source": "real block-1 c_attn forward K/V split, past 6 rows reshaped [6,12,64] into its OWN zero [16,12,64] slab"
+    }
   }
 }
