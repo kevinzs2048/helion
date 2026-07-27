@@ -98,6 +98,30 @@ class ResidentTensor:
 
 
 @dataclass
+class ResidentLNParams:
+    """A gamma/beta pair living at an offset inside a shared parameter arena."""
+
+    _arena: HexagonTensor
+    _context: HexagonDeviceContext
+    byte_offset: int
+    n: int
+
+    @property
+    def released(self) -> bool:
+        return self._arena.released
+
+    def views(self) -> tuple[HexagonTensor, HexagonTensor]:
+        gamma = HexagonTensor(
+            self._arena.storage, "fp32", (self.n,), byte_offset=self.byte_offset
+        )
+        beta = HexagonTensor(
+            self._arena.storage, "fp32", (self.n,),
+            byte_offset=self.byte_offset + self.n * 4,
+        )
+        return gamma, beta
+
+
+@dataclass
 class ResidentKVSlab:
     """A MUTABLE, persistently-owned KV cache slab. The third resident kind.
 
@@ -482,6 +506,37 @@ class HexagonDeviceRunner:
             self._resident_parameters[key] = bundle
         return bundle.views()
 
+    def resident_ln_param_arena(
+        self, pairs: "list[tuple[np.ndarray, np.ndarray]]"
+    ) -> "list[ResidentLNParams]":
+        """Stage many LayerNorm gamma/beta pairs into ONE allocation.
+
+        Parameters, like a projection's packed weight, should be staged once and
+        reused -- staging them per invoke cost 4 H2D per block, 48 per token at
+        12 layers. But giving each pair its own allocation trades that traffic
+        for a registry entry per LayerNorm: GPT-2 needs 25, and 48 projection
+        bundles + 2 KV arenas + 25 is 75 of the 64 available. One arena spends
+        one entry for all of them.
+        """
+        if not pairs:
+            raise DeviceRunnerError("resident_ln_param_arena needs at least one pair")
+        payload = b""
+        offsets = []
+        for gamma, beta in pairs:
+            g = np.ascontiguousarray(gamma, dtype=np.float32).reshape(-1)
+            b = np.ascontiguousarray(beta, dtype=np.float32).reshape(-1)
+            if g.shape[0] != b.shape[0]:
+                raise DeviceRunnerError(
+                    f"gamma/beta length mismatch {g.shape[0]} vs {b.shape[0]}"
+                )
+            offsets.append((len(payload), g.shape[0]))
+            payload += g.tobytes() + b.tobytes()
+        ctx = self._resident_context_for_call()
+        arena = HexagonAllocator(ctx).copy_from_host(
+            payload, (len(payload),), "uint8"
+        )
+        return [ResidentLNParams(arena, ctx, off, n) for off, n in offsets]
+
     def _call_resident(
         self,
         act: np.ndarray | ResidentActivation,
@@ -647,8 +702,8 @@ class HexagonDeviceRunner:
     def resident_layernorm(
         self,
         x: ResidentTensor,
-        gamma: np.ndarray,
-        beta: np.ndarray,
+        gamma: "np.ndarray | ResidentLNParams",
+        beta: "np.ndarray | None" = None,
         *,
         eps: float,
     ) -> ResidentTensor:
@@ -669,17 +724,25 @@ class HexagonDeviceRunner:
             raise DeviceRunnerError(
                 "resident tensor belongs to another session/context"
             )
-        g = np.ascontiguousarray(gamma, dtype=np.float32).reshape(-1)
-        b = np.ascontiguousarray(beta, dtype=np.float32).reshape(-1)
-        if g.shape[0] != x.n or b.shape[0] != x.n:
-            raise DeviceRunnerError(
-                f"gamma/beta length {g.shape[0]}/{b.shape[0]} != last dim {x.n}"
-            )
         allocator = HexagonAllocator(ctx)
-        gamma_t = beta_t = out = None
-        try:
+        staged = isinstance(gamma, ResidentLNParams)
+        if staged:
+            if gamma.n != x.n:
+                raise DeviceRunnerError(
+                    f"staged LN params length {gamma.n} != last dim {x.n}"
+                )
+            gamma_t, beta_t = gamma.views()
+        else:
+            g = np.ascontiguousarray(gamma, dtype=np.float32).reshape(-1)
+            b = np.ascontiguousarray(beta, dtype=np.float32).reshape(-1)
+            if g.shape[0] != x.n or b.shape[0] != x.n:
+                raise DeviceRunnerError(
+                    f"gamma/beta length {g.shape[0]}/{b.shape[0]} != last dim {x.n}"
+                )
             gamma_t = allocator.copy_from_host(g.tobytes(), (x.n,), "fp32")
             beta_t = allocator.copy_from_host(b.tobytes(), (x.n,), "fp32")
+        out = None
+        try:
             out = allocator.empty((x.m, x.n), "fp32")
             ctx.invoke_resident(
                 "f_a6_layernorm_f32",
@@ -697,9 +760,12 @@ class HexagonDeviceRunner:
                 out.release()
             raise
         finally:
-            for t in (gamma_t, beta_t):
-                if t is not None and not t.released:
-                    t.release()
+            # Views over a staged arena are owned by the arena, not by this
+            # call; only per-call staging is released here.
+            if not staged:
+                for t in (gamma_t, beta_t):
+                    if t is not None and not t.released:
+                        t.release()
 
     def resident_ln_requant(self, x: ResidentTensor) -> ResidentActivation:
         """Mode 527: resident fp32 [M,N] -> the u8 activation envelope.
