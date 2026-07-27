@@ -80,6 +80,11 @@ def _ledger() -> dict[str, object]:
         'if (op == "invoke_resident") {',
         'if (op != "invoke") protocol_abort',
     )
+    legacy_host = _between(
+        device_runner,
+        "        if decision.selected_path is rt.Path.LEGACY:",
+        "        return t\n",
+    )
 
     assert runner.count("from_slot[i] = true;") == 1
     assert "cache_find(want_cid)" in cache_branch
@@ -102,11 +107,13 @@ def _ledger() -> dict[str, object]:
     assert "rpc_free(outb" not in resident_invoke
     assert "rpc_free(ins" not in resident_invoke
 
-    assert "sess.invoke(" in device_runner
-    assert "invoke_resident" not in device_runner
-    assert "(act.tobytes(), int(act.size))" in device_runner
-    assert "(hr.ResidentWeight(want), len(handle.blob))" in device_runner
-    assert "inline_out=True" in device_runner
+    assert "sess.invoke(" in legacy_host
+    assert "invoke_resident" not in legacy_host
+    assert "(act.tobytes(), int(act.size))" in legacy_host
+    assert "(hr.ResidentWeight(want), len(handle.blob))" in legacy_host
+    assert "inline_out=True" in legacy_host
+    assert "if resident is not None:" in device_runner
+    assert "ctx.invoke_resident(" in device_runner
     assert "out = ab.apply_correction" in torch_op
     assert "out = out + self.bias" in torch_module
     assert "symmetric: bool = True" in torch_module
@@ -145,8 +152,12 @@ def _ledger() -> dict[str, object]:
                 "eviction": _line(RUNNER, "int cache_evict_to("),
                 "put": _line(RUNNER, "g_cache.push_back(e)"),
                 "drop": _line(RUNNER, 'if (op == "weight_drop")'),
-                "close": _line(RUNNER, "cache_clear();  /* rpcmem is freed"),
-                "eof_clear": _line(RUNNER, "cache_clear();", occurrence=3),
+                "close": _line(
+                    RUNNER, "teardown_resident_session(h);", occurrence=1
+                ),
+                "eof_clear": _line(
+                    RUNNER, "teardown_resident_session(h);", occurrence=2
+                ),
                 "from_slot_condition": (
                     "in{i}_cache names a live validated weight entry; declared "
                     "bytes match and its canary is intact"
@@ -174,7 +185,7 @@ def _ledger() -> dict[str, object]:
                 "session_pool": _line(
                     DEVICE_TENSOR, "class HexagonSessionPool:"
                 ),
-                "wired_to_production_entry": False,
+                "wired_to_production_entry": "EXPLICIT_OPT_IN",
             },
         },
         "persistent_mapping_registry": {
@@ -199,14 +210,14 @@ def _ledger() -> dict[str, object]:
                 "context_reset",
                 "close",
             ],
-            "eof_caveat": {
-                "resident_clear_without_explicit_registry_reset": _line(
-                    RUNNER, "resident_clear();", occurrence=3
+            "eof_caveat_resolution": {
+                "shared_teardown": _line(
+                    RUNNER, "void teardown_resident_session(remote_handle64 h)"
                 )
             },
         },
         "legacy_production_call_shape": {
-            "entry": _line(DEVICE_RUNNER, "def __call__(self, act:"),
+            "entry": _line(DEVICE_RUNNER, "def __call__("),
             "activation": "inline bytes",
             "weight": "legacy ResidentWeight cache reference",
             "scale": "inline bytes",
@@ -246,6 +257,10 @@ def _ledger() -> dict[str, object]:
                 "required_resolution": (
                     "add/select a symmetric resident requant contract or make an "
                     "explicit, separately validated production semantic change"
+                ),
+                "current_resolution": (
+                    "F-A8 explicit opt-in selects the frozen asymmetric mode-516 "
+                    "path; the public symmetric default remains on legacy"
                 ),
             },
         },
@@ -291,9 +306,9 @@ def test_f_a7_2_structural_runner_residency_delta() -> None:
     assert ledger["mechanisms"]["legacy_weight_lru"][
         "not_activation_residency"
     ]
-    assert not ledger["mechanisms"]["generic_resident_tensor"][
+    assert ledger["mechanisms"]["generic_resident_tensor"][
         "wired_to_production_entry"
-    ]
+    ] == "EXPLICIT_OPT_IN"
     assert not ledger["legacy_production_call_shape"]["activation_resident"]
     assert not ledger["legacy_production_call_shape"]["output_resident"]
     assert len(ledger["required_delta"]) == 4

@@ -22,6 +22,7 @@ cannot run, the caller gets an exception: silently returning host numbers under
 
 from __future__ import annotations
 
+import hashlib
 import tempfile
 import uuid
 from dataclasses import dataclass
@@ -33,8 +34,12 @@ import torch
 from . import fused
 from . import quantized_api as api
 from . import routing as rt
+from .device import abi as resident_abi
 from .device import hexagon_cross as hx
 from .device import hexagon_runner as hr
+from .device.hexagon_device_tensor import HexagonAllocator
+from .device.hexagon_device_tensor import HexagonDeviceContext
+from .device.hexagon_device_tensor import HexagonTensor
 from .hexagon_device import DeviceConfig
 
 
@@ -46,6 +51,45 @@ class _Build:
     compile_s: float
     skel_bytes: int
     generated_c_bytes: int
+
+
+@dataclass(frozen=True)
+class ResidentRoute:
+    """Explicit opt-in inputs for the production resident projection route.
+
+    The first layer receives host uint8 activation bytes plus the asymmetric
+    per-token qparams carried here. A later layer receives a
+    :class:`ResidentActivation` instead and therefore needs no host qparams:
+    they are views of mode 516's resident output envelope.
+
+    This object is deliberately never inferred from environment or global
+    state. Absence means the frozen legacy ``invoke`` path.
+    """
+
+    zero_point_u8: np.ndarray | None = None
+    bias: np.ndarray | None = None
+
+
+@dataclass
+class ResidentActivation:
+    """A mode-516 asymmetric envelope retained in one resident context.
+
+    It is an ownership handle, not residency evidence. Off-board code can
+    inspect the descriptor call shape but cannot turn this host object into an
+    identity/residency/adb verdict.
+    """
+
+    _envelope: HexagonTensor
+    _context: HexagonDeviceContext
+    m: int
+    k: int
+
+    @property
+    def released(self) -> bool:
+        return self._envelope.released
+
+    def release(self) -> None:
+        self._envelope.release()
 
 
 class DeviceRunnerError(RuntimeError):
@@ -62,7 +106,8 @@ class HexagonDeviceRunner:
     """
 
     def __init__(self, cfg: DeviceConfig | None = None, *,
-                 workdir: Path | None = None, counters: bool = True) -> None:
+                 workdir: Path | None = None, counters: bool = True,
+                 resident_context: HexagonDeviceContext | None = None) -> None:
         self.cfg = cfg or DeviceConfig.from_env()
         self.root = Path(workdir or tempfile.mkdtemp(prefix="helion_qapi_"))
         self.io = self.root / "io"
@@ -71,6 +116,14 @@ class HexagonDeviceRunner:
         self._builds: dict[str, _Build] = {}
         self._sessions: dict[str, hr.ResidentSession] = {}
         self._runner_bin: Path | None = None
+        # F-A8: the generic resident route owns a resident-only skel/session,
+        # not a legacy fused-mode build. ``resident_context`` is an explicit
+        # injection seam for board-free structural tests; production lazily
+        # constructs the real ResidentSession on first opted-in call.
+        self._resident_context = resident_context
+        self._resident_session: hr.ResidentSession | None = None
+        self._resident_weights: dict[str, HexagonTensor] = {}
+        self._resident_biases: dict[str, HexagonTensor] = {}
         self.stats = {"kernel_builds": 0, "kernel_cache_hits": 0,
                       "sessions_opened": 0, "session_reuses": 0, "invocations": 0,
                       "weight_uploads": 0}
@@ -145,9 +198,217 @@ class HexagonDeviceRunner:
         self.stats["sessions_opened"] += 1
         return s
 
+    def _resident_context_for_call(self) -> HexagonDeviceContext:
+        """Return the one generic-resident context owned by this runner."""
+        if self._resident_context is not None:
+            return self._resident_context
+        built = hx.cross_compile_skel(
+            "/* fixed resident kernels; no JIT kernel source */\n",
+            "",
+            self.root / "resident_build",
+            omit_adapter_c=True,
+            resident_only=True,
+        )
+        sess = hr.ResidentSession(
+            self.cfg,
+            built.so_path,
+            self._runner(),
+            f"qapi_resident_{built.build_id}",
+        )
+        sess.open()
+        self._resident_session = sess
+        self._resident_context = HexagonDeviceContext(sess)
+        self.stats["sessions_opened"] += 1
+        return self._resident_context
+
+    @staticmethod
+    def _resident_qparam_bytes(
+        scale: np.ndarray, zero_point_u8: np.ndarray, m: int
+    ) -> bytes:
+        scale32 = np.ascontiguousarray(scale, dtype=np.float32)
+        zp32 = np.ascontiguousarray(zero_point_u8, dtype=np.int32)
+        if scale32.shape != (m,):
+            raise DeviceRunnerError(
+                f"resident activation scale must be [{m}], got {scale32.shape}"
+            )
+        if zp32.shape != (m,):
+            raise DeviceRunnerError(
+                f"resident uint8 zero point must be [{m}], got {zp32.shape}"
+            )
+        if np.any(zp32 < 0) or np.any(zp32 > 255):
+            raise DeviceRunnerError("resident uint8 zero point must be in [0, 255]")
+        return zp32.tobytes() + scale32.tobytes()
+
+    def _resident_weight(
+        self, allocator: HexagonAllocator, handle: api.PackedWeightHandle
+    ) -> HexagonTensor:
+        resident = self._resident_weights.get(handle.cache_id)
+        if resident is None or resident.released:
+            resident = allocator.copy_from_host(
+                handle.blob, (len(handle.blob),), "int8"
+            )
+            self._resident_weights[handle.cache_id] = resident
+        return resident
+
+    def _resident_bias(
+        self, allocator: HexagonAllocator, bias: np.ndarray, n: int
+    ) -> HexagonTensor:
+        bias32 = np.ascontiguousarray(bias, dtype=np.float32)
+        if bias32.shape != (n,):
+            raise DeviceRunnerError(
+                f"resident bias must be [{n}], got {bias32.shape}"
+            )
+        key = hashlib.sha256(bias32.tobytes()).hexdigest()
+        resident = self._resident_biases.get(key)
+        if resident is None or resident.released:
+            resident = allocator.copy_from_host(bias32.tobytes(), (n,), "fp32")
+            self._resident_biases[key] = resident
+        return resident
+
+    def _call_resident(
+        self,
+        act: np.ndarray | ResidentActivation,
+        handle: api.PackedWeightHandle,
+        ascale: np.ndarray | None,
+        route: ResidentRoute,
+    ) -> ResidentActivation:
+        """513 projection -> optional 514 bias -> asymmetric 516 envelope.
+
+        Every kernel operand is a descriptor. Host bytes appear only while
+        staging immutable weight/bias or the genuine first activation; a prior
+        mode-516 result is consumed by descriptor on the next call. No output is
+        materialized here.
+        """
+        if handle.layout_id != api.LAYOUT_Q8:
+            raise DeviceRunnerError(
+                "resident production route currently requires the frozen Q8 "
+                "projection ABI; Q4 has no resident projection binding"
+            )
+        handle.validate()
+        ctx = self._resident_context_for_call()
+        allocator = HexagonAllocator(ctx)
+        ingress: HexagonTensor | None = None
+        if isinstance(act, ResidentActivation):
+            if act.released:
+                raise DeviceRunnerError("resident activation has been released")
+            if act._context is not ctx:
+                raise DeviceRunnerError(
+                    "resident activation belongs to another session/context"
+                )
+            if route.zero_point_u8 is not None or ascale is not None:
+                raise DeviceRunnerError(
+                    "resident activation already carries mode-516 qparams; "
+                    "host scale/zero-point substitution is refused"
+                )
+            envelope = act._envelope
+            m, k = act.m, act.k
+            if k != handle.k:
+                raise DeviceRunnerError(
+                    f"resident activation K={k} != packed weight K={handle.k}"
+                )
+        else:
+            host_act = np.ascontiguousarray(act)
+            if host_act.dtype != np.uint8 or host_act.ndim != 2:
+                raise DeviceRunnerError(
+                    "resident host activation must be uint8 [M,K]"
+                )
+            if ascale is None or route.zero_point_u8 is None:
+                raise DeviceRunnerError(
+                    "first resident activation requires asymmetric scale and "
+                    "uint8 zero point"
+                )
+            m, k = host_act.shape
+            if k != handle.k:
+                raise DeviceRunnerError(
+                    f"resident activation K={k} != packed weight K={handle.k}"
+                )
+            qparam = self._resident_qparam_bytes(
+                ascale, route.zero_point_u8, m
+            )
+            ingress = allocator.copy_from_host(
+                host_act.tobytes() + qparam, (m * k + m * 8,), "uint8"
+            )
+            envelope = ingress
+
+        n = handle.n
+        act_view: HexagonTensor | None = None
+        qparam_view: HexagonTensor | None = None
+        pre: HexagonTensor | None = None
+        final: HexagonTensor | None = None
+        output: HexagonTensor | None = None
+        try:
+            act_view = envelope.view((m, k), byte_offset=0)
+            qparam_view = envelope.view((m * 8,), byte_offset=m * k)
+            weight = self._resident_weight(allocator, handle)
+            pre = allocator.empty((m, n), "fp32")
+            ctx.invoke_resident(
+                "f_a3_q8_projection_m1",
+                [act_view.desc(), weight.desc(), qparam_view.desc()],
+                pre.desc(),
+                mode=resident_abi.resident_mode_for("f_a3_q8_projection_m1"),
+                M=m,
+                N=n,
+                K=k,
+            )
+            if route.bias is None:
+                final = pre
+            else:
+                bias = self._resident_bias(allocator, route.bias, n)
+                final = allocator.empty((m, n), "fp32")
+                ctx.invoke_resident(
+                    "f_a3_bias_add_f32",
+                    [pre.desc(), bias.desc()],
+                    final.desc(),
+                    mode=resident_abi.resident_mode_for("f_a3_bias_add_f32"),
+                    M=m,
+                    N=n,
+                    K=0,
+                )
+                pre.release()
+            output = allocator.empty((m * n + m * 8,), "uint8")
+            ctx.invoke_resident(
+                "f_a4_requant_u8",
+                [final.desc()],
+                output.desc(),
+                mode=resident_abi.resident_mode_for("f_a4_requant_u8"),
+                M=m,
+                N=n,
+                K=0,
+            )
+            final.release()
+            return ResidentActivation(output, ctx, m, n)
+        except Exception:
+            if output is not None and not output.released:
+                output.release()
+            if final is not None and not final.released:
+                final.release()
+            if pre is not None and not pre.released:
+                pre.release()
+            raise
+        finally:
+            if act_view is not None and not act_view.released:
+                act_view.release()
+            if qparam_view is not None and not qparam_view.released:
+                qparam_view.release()
+            if ingress is not None and not ingress.released:
+                ingress.release()
+
     # -- the call the API makes ----------------------------------------------
-    def __call__(self, act: np.ndarray, handle: api.PackedWeightHandle,
-                 ascale: np.ndarray, decision: rt.RouteDecision) -> torch.Tensor:
+    def __call__(
+        self,
+        act: np.ndarray | ResidentActivation,
+        handle: api.PackedWeightHandle,
+        ascale: np.ndarray | None,
+        decision: rt.RouteDecision | None,
+        *,
+        resident: ResidentRoute | None = None,
+    ) -> torch.Tensor | ResidentActivation:
+        # F-A8.1 is explicit opt-in. The absence of this argument preserves the
+        # frozen legacy request/reply route below as the production default.
+        if resident is not None:
+            return self._call_resident(act, handle, ascale, resident)
+        if decision is None:
+            raise DeviceRunnerError("legacy route requires a RouteDecision")
         if decision.selected_path is rt.Path.LEGACY:
             raise DeviceRunnerError(
                 f"routing did not select a device path: {decision.reason} "
@@ -268,6 +529,20 @@ class HexagonDeviceRunner:
         return t
 
     def close(self) -> None:
+        if self._resident_session is not None:
+            try:
+                # Advance the host generation while the transport is live, so
+                # any outstanding ResidentActivation becomes stale before the
+                # shared runner teardown frees its storage.
+                if self._resident_context is not None:
+                    self._resident_context.reset()
+                self._resident_session.close()
+            except Exception:
+                pass
+            self._resident_session = None
+            self._resident_context = None
+            self._resident_weights.clear()
+            self._resident_biases.clear()
         for s in self._sessions.values():
             try:
                 s.close()
@@ -282,6 +557,7 @@ class HexagonDeviceRunner:
         self.close()
 
 
-# No `_w` file-staging helper any more: as of v3 nothing this module sends
-# reaches the device as a file. Activation and scale go inline, the weight goes
-# resident, the output comes back inline.
+# No `_w` file-staging helper any more. On the default legacy route activation
+# and scale go inline, the weight uses the legacy cache, and output comes back
+# inline. The explicit F-A8 route instead uses generic resident buffer ops and
+# descriptors; neither route stages per-call files.

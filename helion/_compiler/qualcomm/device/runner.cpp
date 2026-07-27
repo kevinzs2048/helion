@@ -807,6 +807,22 @@ int coherency_invalidate_hook(void * /*ctx*/, long long fd, long long /*offset*/
     return 0;              /* uncached backing: host read sees latest DSP bytes */
 }
 
+/* F-A8.0: ONE teardown sequence for every resident-session exit.
+ *
+ * Normal close and stdin EOF used to duplicate this lifecycle and had drifted:
+ * EOF freed resident rpcmem before resetting the persistent mapping registry.
+ * Keep the order in one function so a future lifecycle edit cannot repair one
+ * exit while leaving the other unsafe. Registry/coherency state is dropped
+ * while every fd still names live rpcmem, then the buffers and domain die. */
+void teardown_resident_session(remote_handle64 h) {
+    cache_clear();
+    helion_resident_registry_reset(&g_map_registry, registry_unmap_hook, nullptr);
+    helion_resident_coherency_reset(&g_coherency);
+    resident_clear();
+    helion_hexagon_close(h);
+    ++g_domain_closes;
+}
+
 /* One operand descriptor as parsed off the invoke_resident request.
  *
  * The host sends inputs:[{desc},...] and output:{desc} -- NESTED objects the
@@ -1212,16 +1228,8 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
         last_request = rid;
 
         if (op == "close") {
-            cache_clear();  /* rpcmem is freed on the way out, not left to exit */
-            /* F-A3.7: unmap every registry storage before the domain dies --
-             * symmetric with context_reset, so a close leaves no fastrpc
-             * mapping outstanding. */
-            helion_resident_registry_reset(&g_map_registry, registry_unmap_hook,
-                                           nullptr);
-            helion_resident_coherency_reset(&g_coherency);
-            resident_clear();  /* every resident buffer dies with the domain */
-            helion_hexagon_close(h);
-            ++g_domain_closes;
+            /* F-A8.0: the same unmap/reset/free/close sequence as stdin EOF. */
+            teardown_resident_session(h);
             std::printf(
                 "{\"op\":\"close\",\"session_id\":\"%s\",\"request_id\":%lld,"
                 "\"status\":\"closed\",\"fd_count\":%d,\"rpcmem_alloc\":%ld,"
@@ -2077,13 +2085,8 @@ int resident_main(const std::string &session_id, const std::string &build_id) {
             t_reply_done = now_us();
         }
     }
-    /* EOF without an explicit close: the host loses the session. Release the
-     * resident weight cache AND every resident tensor buffer and close the
-     * domain so nothing is leaked on the way out. */
-    cache_clear();
-    resident_clear();
-    helion_hexagon_close(h);
-    ++g_domain_closes;
+    /* EOF without an explicit close is the same teardown event as close. */
+    teardown_resident_session(h);
     return 0;
 }
 
