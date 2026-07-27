@@ -893,8 +893,28 @@ class HexagonDeviceRunner:
                 f"kv row has {row.shape[0]} elements, slab expects "
                 f"{slab.row_elems}"
             )
-        allocator = HexagonAllocator(ctx)
-        slab_view = row_t = None
+        row_t = HexagonAllocator(ctx).copy_from_host(
+            row.tobytes(), (slab.row_elems,), "fp32"
+        )
+        try:
+            return self._kv_append(slab, row_t)
+        finally:
+            if not row_t.released:
+                row_t.release()
+
+    def _kv_append(
+        self, slab: ResidentKVSlab, row_tensor: HexagonTensor
+    ) -> ResidentTensor:
+        """Shared 521 body. ``row_tensor`` is already resident either way."""
+        if slab.released:
+            raise DeviceRunnerError("kv slab has been released")
+        if slab.append_pos >= slab.capacity:
+            raise DeviceRunnerError(
+                f"kv capacity invariant violated: append_pos "
+                f"{slab.append_pos} would reach capacity {slab.capacity}"
+            )
+        ctx = slab._context
+        slab_view = None
         try:
             # in0 and out0 are the SAME slab view. The kernel copies in0 into
             # out0 and then writes the new row, so aliasing them makes the copy
@@ -903,12 +923,9 @@ class HexagonDeviceRunner:
             # entry per token and defeat the arena packing the entries[64]
             # budget forces.
             slab_view = self._kv_slab_view(slab)
-            row_t = allocator.copy_from_host(
-                row.tobytes(), (slab.row_elems,), "fp32"
-            )
             ctx.invoke_resident(
                 "f_a5_kv_append_read",
-                [slab_view.desc(), row_t.desc()],
+                [slab_view.desc(), row_tensor.desc()],
                 slab_view.desc(),
                 mode=resident_abi.resident_mode_for("f_a5_kv_append_read"),
                 M=slab.append_pos,
@@ -916,13 +933,61 @@ class HexagonDeviceRunner:
                 K=slab.capacity,
             )
         finally:
-            if row_t is not None and not row_t.released:
-                row_t.release()
             if slab_view is not None and not slab_view.released:
                 slab_view.release()
         # advance ONLY after the device accepted the append
         slab.append_pos += 1
         return self.resident_kv_read(slab)
+
+    def resident_slice(
+        self, x: ResidentTensor, start: int, length: int
+    ) -> ResidentTensor:
+        """A resident view of ``x``'s elements ``[start, start+length)``.
+
+        No copy and no transfer: the view names the same allocation at a byte
+        offset. This is what lets a fused output be consumed in pieces -- the
+        QKV projection writes one buffer and Q, K and V are read out of it by
+        descriptor instead of being split on the host.
+        """
+        if not isinstance(x, ResidentTensor):
+            raise DeviceRunnerError(
+                f"slice consumes a ResidentTensor, got {type(x).__name__}"
+            )
+        if x.released:
+            raise DeviceRunnerError("slice input has been released")
+        total = x.m * x.n
+        if start < 0 or length <= 0 or start + length > total:
+            raise DeviceRunnerError(
+                f"slice [{start}, {start + length}) out of bounds for {total}"
+            )
+        base = x._tensor
+        view = HexagonTensor(
+            base.storage,
+            "fp32",
+            (length,),
+            byte_offset=base.byte_offset + start * 4,
+        )
+        return ResidentTensor(view, x._context, 1, length)
+
+    def resident_kv_append_resident(
+        self, slab: ResidentKVSlab, row: ResidentTensor
+    ) -> ResidentTensor:
+        """Mode 521 with the appended row already resident.
+
+        The transfer-free form: the row is a descriptor into an existing
+        resident buffer, so a decode step appends K/V without any host round
+        trip. :meth:`resident_kv_append_read` is the host-ingress form.
+        """
+        if not isinstance(row, ResidentTensor):
+            raise DeviceRunnerError(
+                f"kv append expects a ResidentTensor row, got {type(row).__name__}"
+            )
+        if row.m * row.n != slab.row_elems:
+            raise DeviceRunnerError(
+                f"kv row has {row.m * row.n} elements, slab expects "
+                f"{slab.row_elems}"
+            )
+        return self._kv_append(slab, row._tensor)
 
     def resident_kv_read(self, slab: ResidentKVSlab) -> ResidentTensor:
         """The readable prefix ``[append_pos, row_elems]`` of a slab.
@@ -952,6 +1017,156 @@ class HexagonDeviceRunner:
             (slab.capacity * slab.row_elems,),
             byte_offset=slab.byte_offset,
         )
+
+    # ------------------------------------------------------------------
+    # F-A11.5: the remaining six attention ops.
+    #
+    # 520/525 are Q8 projections (same operand contract as 513/517), 526 is a
+    # requant (same core as 516), and 522/523/524 are fp32 compute. Kept as
+    # separate public entries for the reason the earlier ops are: each is a
+    # distinct kernel identity and a distinct observable boundary.
+    # ------------------------------------------------------------------
+    def resident_c_attn(
+        self, act: ResidentActivation, handle: api.PackedWeightHandle
+    ) -> ResidentTensor:
+        """Mode 520: the QKV projection -> pre-bias fp32 [M, 3*hidden]."""
+        return self._resident_q8_projection(
+            act, handle, "f_a5_c_attn_q8_projection_m1"
+        )
+
+    def resident_attn_cproj(
+        self, act: ResidentActivation, handle: api.PackedWeightHandle
+    ) -> ResidentTensor:
+        """Mode 525: the attention output projection -> pre-bias fp32 [M,N]."""
+        return self._resident_q8_projection(
+            act, handle, "f_a5_attn_cproj_q8_projection_m1"
+        )
+
+    def resident_ctx_requant(self, x: ResidentTensor) -> ResidentActivation:
+        """Mode 526: attention context fp32 -> u8 envelope (own identity,
+        forwards to the frozen 516 core)."""
+        if not isinstance(x, ResidentTensor):
+            raise DeviceRunnerError(
+                f"ctx requant consumes a ResidentTensor, got {type(x).__name__}"
+            )
+        if x.released:
+            raise DeviceRunnerError("ctx requant input has been released")
+        ctx = x._context
+        if ctx is not self._resident_context_for_call():
+            raise DeviceRunnerError(
+                "resident tensor belongs to another session/context"
+            )
+        out = HexagonAllocator(ctx).empty((x.m * x.n + x.m * 8,), "uint8")
+        try:
+            ctx.invoke_resident(
+                "f_a5_ctx_requant_u8",
+                [x._tensor.desc()],
+                out.desc(),
+                mode=resident_abi.resident_mode_for("f_a5_ctx_requant_u8"),
+                M=x.m,
+                N=x.n,
+                K=0,
+            )
+        except Exception:
+            if not out.released:
+                out.release()
+            raise
+        return ResidentActivation(out, ctx, x.m, x.n)
+
+    def resident_qk_scaled(
+        self,
+        q: ResidentTensor,
+        k_read: ResidentTensor,
+        *,
+        heads: int,
+        head_dim: int,
+        scale: float,
+    ) -> ResidentTensor:
+        """Mode 522: per-head QK^T * scale -> scores [heads, keys].
+
+        ``k_read`` must be the slab's LOGICAL prefix, not its capacity: the
+        number of keys is taken from its row count, so a caller that passes the
+        whole slab would silently attend over unwritten rows.
+        """
+        keys = k_read.m
+        return self._resident_attn_compute(
+            "f_a5_qk_scaled", [q, k_read], m=heads, n=keys, k=head_dim,
+            out_elems=heads * keys, eps=float(scale),
+        )
+
+    def resident_softmax_causal(self, scores: ResidentTensor) -> ResidentTensor:
+        """Mode 523: causal softmax over the last dim of [heads, keys].
+
+        Transcendental: like LayerNorm and GELU its fp32 output is not expected
+        to be bit-identical to a host reference, and must be judged by the
+        frozen fp32 predicate rather than by byte equality.
+        """
+        return self._resident_attn_compute(
+            "f_a5_softmax_causal_f32", [scores], m=scores.m, n=scores.n, k=0,
+            out_elems=scores.m * scores.n,
+        )
+
+    def resident_v_aggregate(
+        self,
+        probs: ResidentTensor,
+        v_read: ResidentTensor,
+        *,
+        heads: int,
+        head_dim: int,
+    ) -> ResidentTensor:
+        """Mode 524: probs @ V -> the context row [1, heads*head_dim].
+
+        ``v_read`` is the slab's logical prefix, for the same reason as 522.
+        """
+        keys = v_read.m
+        return self._resident_attn_compute(
+            "f_a5_v_aggregate", [probs, v_read], m=heads, n=keys, k=head_dim,
+            out_elems=heads * head_dim,
+        )
+
+    def _resident_attn_compute(
+        self,
+        kernel_id: str,
+        inputs: "list[ResidentTensor]",
+        *,
+        m: int,
+        n: int,
+        k: int,
+        out_elems: int,
+        eps: float = 0.0,
+    ) -> ResidentTensor:
+        """Shared body for the fp32 attention kernels (522/523/524)."""
+        for t in inputs:
+            if not isinstance(t, ResidentTensor):
+                raise DeviceRunnerError(
+                    f"{kernel_id} consumes ResidentTensor, got {type(t).__name__}"
+                )
+            if t.released:
+                raise DeviceRunnerError(f"{kernel_id} input has been released")
+        ctx = inputs[0]._context
+        if any(t._context is not ctx for t in inputs):
+            raise DeviceRunnerError(f"{kernel_id} inputs span two contexts")
+        if ctx is not self._resident_context_for_call():
+            raise DeviceRunnerError(
+                "resident tensor belongs to another session/context"
+            )
+        out = HexagonAllocator(ctx).empty((out_elems,), "fp32")
+        try:
+            ctx.invoke_resident(
+                kernel_id,
+                [t._tensor.desc() for t in inputs],
+                out.desc(),
+                mode=resident_abi.resident_mode_for(kernel_id),
+                M=m,
+                N=n,
+                K=k,
+                eps=eps,
+            )
+        except Exception:
+            if not out.released:
+                out.release()
+            raise
+        return ResidentTensor(out, ctx, 1, out_elems)
 
     def resident_projection(
         self, act: ResidentActivation, handle: api.PackedWeightHandle
