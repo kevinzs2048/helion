@@ -98,6 +98,69 @@ class ResidentTensor:
 
 
 @dataclass
+class ResidentKVSlab:
+    """A MUTABLE, persistently-owned KV cache slab. The third resident kind.
+
+    ``ResidentTensor`` and ``ResidentActivation`` are single-assignment values:
+    an op consumes one and produces a new buffer, and a holder may assume the
+    contents it saw are the contents it will keep seeing. **A KV slab breaks
+    that assumption on purpose.** Mode 521 overwrites one row in place and the
+    logical length grows, so two holders of the same slab observe different
+    contents before and after an append.
+
+    Three consequences, all deliberate:
+
+    * ``append_pos`` is state the buffer cannot tell you. It lives here and is
+      advanced only by :meth:`HexagonDeviceRunner.resident_kv_append_read`.
+    * the allocation is fixed at ``[capacity, row_elems]`` while the readable
+      prefix is ``[append_pos, row_elems]`` -- a logical length distinct from
+      the allocation, which neither other kind carries.
+    * a slab is a **view into an arena**, not its own allocation. The DSP
+      registry is a fixed ``entries[64]`` array
+      (``HELION_RESIDENT_REGISTRY_MAX``), and GPT-2 needs 24 slabs on top of 48
+      projection bundles, which does not fit. Packing K and V into shared
+      arenas is therefore mandatory, not an optimisation.
+
+    Residency evidence for this kind must never be "same fd across invokes":
+    a stale slab and a double-appended slab have exactly the same fd. Callers
+    reporting residency must publish ``append_pos`` monotonicity and the
+    capacity invariant as separate observable facts.
+    """
+
+    _arena: HexagonTensor
+    _context: HexagonDeviceContext
+    byte_offset: int
+    capacity: int
+    row_elems: int
+    append_pos: int = 0
+
+    @property
+    def released(self) -> bool:
+        return self._arena.released
+
+    @property
+    def logical_rows(self) -> int:
+        """Rows actually written so far -- the readable prefix length."""
+        return self.append_pos
+
+    def identity(self) -> dict:
+        """The observable facts a judge needs. fd alone is NOT residency."""
+        storage = self._arena.storage
+        return {
+            "fd": storage.fd,
+            "allocation_id": storage.allocation_id,
+            "generation": storage.generation,
+            "byte_offset": self.byte_offset,
+            "capacity": self.capacity,
+            "row_elems": self.row_elems,
+            "append_pos": self.append_pos,
+        }
+
+    def release(self) -> None:
+        self._arena.release()
+
+
+@dataclass
 class ResidentActivation:
     """A mode-516 asymmetric envelope retained in one resident context.
 
@@ -771,6 +834,124 @@ class HexagonDeviceRunner:
                 out.release()
             raise
         return ResidentTensor(out, ctx, a.m, a.n)
+
+    # ------------------------------------------------------------------
+    # F-A11.4: the mutable KV slab and mode 521.
+    # ------------------------------------------------------------------
+    def resident_kv_arena(
+        self, slabs: int, capacity: int, row_elems: int
+    ) -> list[ResidentKVSlab]:
+        """Allocate ONE arena holding ``slabs`` KV slabs and return views.
+
+        One registry entry serves every slab in the arena. That is required, not
+        thrifty: the DSP registry is ``entries[64]``, GPT-2's 48 projection
+        bundles already occupy 48 of them, and 24 separately-allocated slabs
+        would need 75 entries in total.
+        """
+        if slabs <= 0 or capacity <= 0 or row_elems <= 0:
+            raise DeviceRunnerError(
+                f"kv arena needs positive slabs/capacity/row_elems, got "
+                f"{slabs}/{capacity}/{row_elems}"
+            )
+        ctx = self._resident_context_for_call()
+        per_slab_bytes = capacity * row_elems * 4
+        arena = HexagonAllocator(ctx).empty(
+            (slabs * capacity * row_elems,), "fp32"
+        )
+        return [
+            ResidentKVSlab(arena, ctx, i * per_slab_bytes, capacity, row_elems)
+            for i in range(slabs)
+        ]
+
+    def resident_kv_append_read(
+        self, slab: ResidentKVSlab, new_row: np.ndarray
+    ) -> ResidentTensor:
+        """Mode 521: append one row in place, return the readable prefix.
+
+        Writes ``new_row`` at ``slab.append_pos`` inside the slab and returns a
+        resident fp32 view of rows ``[0, append_pos+1)``. ``append_pos`` is
+        advanced only on success, so a failed invoke cannot leave the slab
+        claiming a row it does not hold.
+        """
+        if not isinstance(slab, ResidentKVSlab):
+            raise DeviceRunnerError(
+                f"kv append consumes a ResidentKVSlab, got {type(slab).__name__}"
+            )
+        if slab.released:
+            raise DeviceRunnerError("kv slab has been released")
+        if slab.append_pos >= slab.capacity:
+            raise DeviceRunnerError(
+                f"kv capacity invariant violated: append_pos "
+                f"{slab.append_pos} would reach capacity {slab.capacity}"
+            )
+        ctx = slab._context
+        if ctx is not self._resident_context_for_call():
+            raise DeviceRunnerError("kv slab belongs to another session/context")
+        row = np.ascontiguousarray(new_row, dtype=np.float32).reshape(-1)
+        if row.shape[0] != slab.row_elems:
+            raise DeviceRunnerError(
+                f"kv row has {row.shape[0]} elements, slab expects "
+                f"{slab.row_elems}"
+            )
+        allocator = HexagonAllocator(ctx)
+        slab_view = row_t = None
+        try:
+            # in0 and out0 are the SAME slab view. The kernel copies in0 into
+            # out0 and then writes the new row, so aliasing them makes the copy
+            # a self-copy and the append genuinely in place. The alternative --
+            # a fresh capacity-sized output per append -- would burn a registry
+            # entry per token and defeat the arena packing the entries[64]
+            # budget forces.
+            slab_view = self._kv_slab_view(slab)
+            row_t = allocator.copy_from_host(
+                row.tobytes(), (slab.row_elems,), "fp32"
+            )
+            ctx.invoke_resident(
+                "f_a5_kv_append_read",
+                [slab_view.desc(), row_t.desc()],
+                slab_view.desc(),
+                mode=resident_abi.resident_mode_for("f_a5_kv_append_read"),
+                M=slab.append_pos,
+                N=slab.row_elems,
+                K=slab.capacity,
+            )
+        finally:
+            if row_t is not None and not row_t.released:
+                row_t.release()
+            if slab_view is not None and not slab_view.released:
+                slab_view.release()
+        # advance ONLY after the device accepted the append
+        slab.append_pos += 1
+        return self.resident_kv_read(slab)
+
+    def resident_kv_read(self, slab: ResidentKVSlab) -> ResidentTensor:
+        """The readable prefix ``[append_pos, row_elems]`` of a slab.
+
+        A view, not a copy: it names the same allocation at the slab's offset
+        with the logical length, which is the whole point of separating logical
+        rows from capacity.
+        """
+        if slab.released:
+            raise DeviceRunnerError("kv slab has been released")
+        if slab.append_pos <= 0:
+            raise DeviceRunnerError("kv slab is empty; nothing to read")
+        view = HexagonTensor(
+            slab._arena.storage,
+            "fp32",
+            (slab.append_pos * slab.row_elems,),
+            byte_offset=slab.byte_offset,
+        )
+        return ResidentTensor(view, slab._context, slab.append_pos,
+                              slab.row_elems)
+
+    def _kv_slab_view(self, slab: ResidentKVSlab) -> HexagonTensor:
+        """The whole fixed-capacity slab as the kernel addresses it."""
+        return HexagonTensor(
+            slab._arena.storage,
+            "fp32",
+            (slab.capacity * slab.row_elems,),
+            byte_offset=slab.byte_offset,
+        )
 
     def resident_projection(
         self, act: ResidentActivation, handle: api.PackedWeightHandle
