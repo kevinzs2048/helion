@@ -675,6 +675,163 @@ class HexagonDeviceRunner:
             raise
         return ResidentActivation(out, ctx, x.m, x.n)
 
+    # ------------------------------------------------------------------
+    # F-A11.2b: GELU (515), c_proj projection (517), residual add (519).
+    # Independent ops for the same reason 528/527 are: FB5 freezes
+    # cproj_pre_bias, cproj_final and residual_out as separate anchors.
+    # ------------------------------------------------------------------
+    def resident_activation_from_host_envelope(
+        self, envelope: bytes, m: int, n: int
+    ) -> ResidentActivation:
+        """Stage a KNOWN u8 activation envelope into resident memory.
+
+        The explicit envelope ingress: ``u8[m*n] || azp int32[m] || ascale
+        fp32[m]``, byte-for-byte as a consumer kernel expects it. Used to feed a
+        controlled envelope (for instance a frozen one) to a projection, so that
+        a run can vary the envelope alone and hold everything else fixed.
+        """
+        want = m * n + m * 8
+        if len(envelope) != want:
+            raise DeviceRunnerError(
+                f"envelope must be {want} bytes for m={m} n={n}, got {len(envelope)}"
+            )
+        ctx = self._resident_context_for_call()
+        allocator = HexagonAllocator(ctx)
+        tensor = allocator.copy_from_host(bytes(envelope), (want,), "uint8")
+        return ResidentActivation(tensor, ctx, m, n)
+
+    def resident_gelu(self, x: ResidentTensor) -> ResidentTensor:
+        """Mode 515: gelu_new (tanh approximation) over resident fp32 [M,N]."""
+        return self._resident_unary_fp32(x, "f_a4_gelu_new_f32")
+
+    def _resident_unary_fp32(
+        self, x: ResidentTensor, kernel_id: str
+    ) -> ResidentTensor:
+        if not isinstance(x, ResidentTensor):
+            raise DeviceRunnerError(
+                f"{kernel_id} consumes a ResidentTensor, got {type(x).__name__}"
+            )
+        if x.released:
+            raise DeviceRunnerError(f"{kernel_id} input has been released")
+        ctx = x._context
+        if ctx is not self._resident_context_for_call():
+            raise DeviceRunnerError(
+                "resident tensor belongs to another session/context"
+            )
+        out = HexagonAllocator(ctx).empty((x.m, x.n), "fp32")
+        try:
+            ctx.invoke_resident(
+                kernel_id,
+                [x._tensor.desc()],
+                out.desc(),
+                mode=resident_abi.resident_mode_for(kernel_id),
+                M=x.m,
+                N=x.n,
+                K=0,
+            )
+        except Exception:
+            if not out.released:
+                out.release()
+            raise
+        return ResidentTensor(out, ctx, x.m, x.n)
+
+    def resident_residual_add(
+        self, a: ResidentTensor, b: ResidentTensor
+    ) -> ResidentTensor:
+        """Mode 519: elementwise fp32 residual add of two resident values."""
+        for t in (a, b):
+            if not isinstance(t, ResidentTensor):
+                raise DeviceRunnerError(
+                    f"residual add consumes ResidentTensor, got {type(t).__name__}"
+                )
+            if t.released:
+                raise DeviceRunnerError("residual add input has been released")
+        if (a.m, a.n) != (b.m, b.n):
+            raise DeviceRunnerError(
+                f"residual add shape mismatch {(a.m, a.n)} vs {(b.m, b.n)}"
+            )
+        ctx = a._context
+        if ctx is not b._context or ctx is not self._resident_context_for_call():
+            raise DeviceRunnerError(
+                "resident tensor belongs to another session/context"
+            )
+        out = HexagonAllocator(ctx).empty((a.m, a.n), "fp32")
+        try:
+            ctx.invoke_resident(
+                "f_a4_residual_add_f32",
+                [a._tensor.desc(), b._tensor.desc()],
+                out.desc(),
+                mode=resident_abi.resident_mode_for("f_a4_residual_add_f32"),
+                M=a.m,
+                N=a.n,
+                K=0,
+            )
+        except Exception:
+            if not out.released:
+                out.release()
+            raise
+        return ResidentTensor(out, ctx, a.m, a.n)
+
+    def resident_cproj(
+        self, act: ResidentActivation, handle: api.PackedWeightHandle
+    ) -> ResidentTensor:
+        """Mode 517: c_proj Q8 projection -> PRE-BIAS fp32 [M,N].
+
+        Operand contract is 513's: in0 = activation u8 [M,K], in1 = the full
+        HPK1 Q8 blob, in2 = the qparam record (azp int32[M] u8-domain + ascale
+        fp32[M]) -- both in0 and in2 are views into ``act``'s envelope. Bias is
+        NOT applied here; mode 514 does that separately, because FB5 freezes
+        pre-bias and final as distinct anchors.
+        """
+        if not isinstance(act, ResidentActivation):
+            raise DeviceRunnerError(
+                f"c_proj consumes a ResidentActivation, got {type(act).__name__}"
+            )
+        if act.released:
+            raise DeviceRunnerError("c_proj activation has been released")
+        if handle.layout_id != api.LAYOUT_Q8:
+            raise DeviceRunnerError("c_proj requires the frozen Q8 projection ABI")
+        handle.validate()
+        ctx = act._context
+        if ctx is not self._resident_context_for_call():
+            raise DeviceRunnerError(
+                "resident activation belongs to another session/context"
+            )
+        m, k, n = act.m, act.k, handle.n
+        if k != handle.k:
+            raise DeviceRunnerError(
+                f"c_proj activation K={k} != packed weight K={handle.k}"
+            )
+        allocator = HexagonAllocator(ctx)
+        act_view = qparam_view = weight_view = bias_view = out = None
+        try:
+            act_view = act._envelope.view((m, k), byte_offset=0)
+            qparam_view = act._envelope.view((m * 8,), byte_offset=m * k)
+            weight_view, bias_view = self._resident_parameter_views(
+                allocator, handle, None
+            )
+            out = allocator.empty((m, n), "fp32")
+            ctx.invoke_resident(
+                "f_a4_cproj_q8_projection_m1",
+                [act_view.desc(), weight_view.desc(), qparam_view.desc()],
+                out.desc(),
+                mode=resident_abi.resident_mode_for(
+                    "f_a4_cproj_q8_projection_m1"
+                ),
+                M=m,
+                N=n,
+                K=k,
+            )
+            return ResidentTensor(out, ctx, m, n)
+        except Exception:
+            if out is not None and not out.released:
+                out.release()
+            raise
+        finally:
+            for t in (act_view, qparam_view, weight_view, bias_view):
+                if t is not None and not t.released:
+                    t.release()
+
     def materialize_resident_fp32(
         self, tensor: ResidentTensor, *, release: bool = True
     ) -> np.ndarray:
