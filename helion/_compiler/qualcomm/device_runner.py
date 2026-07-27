@@ -98,6 +98,45 @@ class ResidentTensor:
 
 
 @dataclass
+class ResidentWeights:
+    """One projection's packed weight (+optional bias) inside a shared arena.
+
+    Twelve GPT-2 layers have 48 projections. Giving each its own allocation
+    spends 48 of the DSP's 64 registry entries before any KV slab, LayerNorm
+    parameter or transient exists, which is what stopped F-A11.6 at layer 11.
+    Packing a layer's four projections into one arena spends 12.
+    """
+
+    _arena: HexagonTensor
+    _context: HexagonDeviceContext
+    weight_offset: int
+    weight_bytes: int
+    bias_offset: int | None
+    bias_elements: int
+    k: int
+    n: int
+
+    @property
+    def released(self) -> bool:
+        return self._arena.released
+
+    def views(self) -> tuple[HexagonTensor, HexagonTensor | None]:
+        weight = HexagonTensor(
+            self._arena.storage, "int8", (self.weight_bytes,),
+            byte_offset=self.weight_offset,
+        )
+        bias = (
+            None
+            if self.bias_offset is None
+            else HexagonTensor(
+                self._arena.storage, "fp32", (self.bias_elements,),
+                byte_offset=self.bias_offset,
+            )
+        )
+        return weight, bias
+
+
+@dataclass
 class ResidentLNParams:
     """A gamma/beta pair living at an offset inside a shared parameter arena."""
 
@@ -343,6 +382,10 @@ class HexagonDeviceRunner:
         self._resident_context = resident_context
         self._resident_session: hr.ResidentSession | None = None
         self._resident_parameters: dict[str, _ResidentParameterBundle] = {}
+        # Headroom under HELION_MAX_INLINE_BYTES: buffer_alloc past it
+        # calls protocol_abort and kills the session, so weight arenas
+        # are packed to stay below it.
+        self._weight_arena_bytes = 4 * 1024 * 1024 - 65536
         self.stats = {"kernel_builds": 0, "kernel_cache_hits": 0,
                       "sessions_opened": 0, "session_reuses": 0, "invocations": 0,
                       "weight_uploads": 0}
@@ -536,6 +579,84 @@ class HexagonDeviceRunner:
             payload, (len(payload),), "uint8"
         )
         return [ResidentLNParams(arena, ctx, off, n) for off, n in offsets]
+
+    def resident_weight_arena(
+        self,
+        handles: "list[api.PackedWeightHandle]",
+        biases: "list[np.ndarray | None] | None" = None,
+    ) -> "list[ResidentWeights]":
+        """Stage several projections' parameters into ONE allocation.
+
+        Additive: the per-projection path in ``_resident_parameter_views`` is
+        untouched, so the legacy resident route keeps its current allocation
+        shape. Callers that need the registry headroom -- a twelve-layer decode
+        does -- opt into this instead.
+        """
+        if not handles:
+            raise DeviceRunnerError("resident_weight_arena needs at least one handle")
+        if biases is None:
+            biases = [None] * len(handles)
+        if len(biases) != len(handles):
+            raise DeviceRunnerError("handles and biases differ in length")
+        # Two budgets pull opposite ways and BOTH bind. The registry wants few
+        # large allocations (entries[64]); buffer_alloc refuses anything over
+        # HELION_MAX_INLINE_BYTES and kills the session doing it. GPT-2's 48
+        # projections are 83.54 MiB, so one arena per layer is 6.96 MiB and
+        # fatal, while one per projection is 48 entries and overflows. Packing
+        # greedily up to the byte cap gives 21 arenas: 21 + 2 KV + 1 LN + a
+        # 17-entry transient set = 41 of 64, with every allocation under 4 MiB.
+        out: list[ResidentWeights] = []
+        batch_handles: list = []
+        batch_biases: list = []
+        batch_bytes = 0
+        for handle, bias in zip(handles, biases):
+            need = len(handle.blob) + 4
+            if bias is not None:
+                need += int(np.asarray(bias).size) * 4 + 4
+            if batch_handles and batch_bytes + need > self._weight_arena_bytes:
+                out.extend(self._stage_weight_arena(batch_handles, batch_biases))
+                batch_handles, batch_biases, batch_bytes = [], [], 0
+            if need > self._weight_arena_bytes:
+                raise DeviceRunnerError(
+                    f"projection needs {need} bytes, over the "
+                    f"{self._weight_arena_bytes}-byte allocation cap"
+                )
+            batch_handles.append(handle)
+            batch_biases.append(bias)
+            batch_bytes += need
+        if batch_handles:
+            out.extend(self._stage_weight_arena(batch_handles, batch_biases))
+        return out
+
+    def _stage_weight_arena(
+        self,
+        handles: "list[api.PackedWeightHandle]",
+        biases: "list[np.ndarray | None]",
+    ) -> "list[ResidentWeights]":
+        payload = b""
+        specs = []
+        for handle, bias in zip(handles, biases):
+            handle.validate()
+            w_off = (len(payload) + 3) & ~3
+            payload += bytes(w_off - len(payload)) + handle.blob
+            b_off = None
+            b_elems = 0
+            if bias is not None:
+                b32 = np.ascontiguousarray(bias, dtype=np.float32).reshape(-1)
+                if b32.shape[0] != handle.n:
+                    raise DeviceRunnerError(
+                        f"bias must be [{handle.n}], got {b32.shape}"
+                    )
+                b_off = (len(payload) + 3) & ~3
+                payload += bytes(b_off - len(payload)) + b32.tobytes()
+                b_elems = handle.n
+            specs.append((w_off, len(handle.blob), b_off, b_elems,
+                          handle.k, handle.n))
+        ctx = self._resident_context_for_call()
+        arena = HexagonAllocator(ctx).copy_from_host(
+            payload, (len(payload),), "uint8"
+        )
+        return [ResidentWeights(arena, ctx, *spec) for spec in specs]
 
     def _call_resident(
         self,
@@ -1157,7 +1278,7 @@ class HexagonDeviceRunner:
         keys = k_read.m
         return self._resident_attn_compute(
             "f_a5_qk_scaled", [q, k_read], m=heads, n=keys, k=head_dim,
-            out_elems=heads * keys, eps=float(scale),
+            out_shape=(heads, keys), eps=float(scale),
         )
 
     def resident_softmax_causal(self, scores: ResidentTensor) -> ResidentTensor:
@@ -1169,7 +1290,7 @@ class HexagonDeviceRunner:
         """
         return self._resident_attn_compute(
             "f_a5_softmax_causal_f32", [scores], m=scores.m, n=scores.n, k=0,
-            out_elems=scores.m * scores.n,
+            out_shape=(scores.m, scores.n),
         )
 
     def resident_v_aggregate(
@@ -1187,7 +1308,7 @@ class HexagonDeviceRunner:
         keys = v_read.m
         return self._resident_attn_compute(
             "f_a5_v_aggregate", [probs, v_read], m=heads, n=keys, k=head_dim,
-            out_elems=heads * head_dim,
+            out_shape=(1, heads * head_dim),
         )
 
     def _resident_attn_compute(
@@ -1198,10 +1319,17 @@ class HexagonDeviceRunner:
         m: int,
         n: int,
         k: int,
-        out_elems: int,
+        out_shape: "tuple[int, int]",
         eps: float = 0.0,
     ) -> ResidentTensor:
-        """Shared body for the fp32 attention kernels (522/523/524)."""
+        """Shared body for the fp32 attention kernels (522/523/524).
+
+        ``out_shape`` is the LOGICAL shape the result carries, which is not the
+        same for all three: 522 and 523 produce [heads, keys] while 524 produces
+        [1, heads*head_dim]. Returning a single hardcoded shape made mode 522
+        hand mode 523 an [1, heads*keys] tensor, so 523 normalised once over all
+        heads instead of once per head. The shape is now stated per call site.
+        """
         for t in inputs:
             if not isinstance(t, ResidentTensor):
                 raise DeviceRunnerError(
@@ -1216,6 +1344,7 @@ class HexagonDeviceRunner:
             raise DeviceRunnerError(
                 "resident tensor belongs to another session/context"
             )
+        out_elems = out_shape[0] * out_shape[1]
         out = HexagonAllocator(ctx).empty((out_elems,), "fp32")
         try:
             ctx.invoke_resident(
@@ -1232,7 +1361,7 @@ class HexagonDeviceRunner:
             if not out.released:
                 out.release()
             raise
-        return ResidentTensor(out, ctx, 1, out_elems)
+        return ResidentTensor(out, ctx, out_shape[0], out_shape[1])
 
     def resident_projection(
         self, act: ResidentActivation, handle: api.PackedWeightHandle
@@ -1353,11 +1482,13 @@ class HexagonDeviceRunner:
             )
         if act.released:
             raise DeviceRunnerError(f"{kernel_id} activation has been released")
-        if handle.layout_id != api.LAYOUT_Q8:
-            raise DeviceRunnerError(
-                f"{kernel_id} requires the frozen Q8 projection ABI"
-            )
-        handle.validate()
+        packed = isinstance(handle, ResidentWeights)
+        if not packed:
+            if handle.layout_id != api.LAYOUT_Q8:
+                raise DeviceRunnerError(
+                    f"{kernel_id} requires the frozen Q8 projection ABI"
+                )
+            handle.validate()
         ctx = act._context
         if ctx is not self._resident_context_for_call():
             raise DeviceRunnerError(
@@ -1373,9 +1504,12 @@ class HexagonDeviceRunner:
         try:
             act_view = act._envelope.view((m, k), byte_offset=0)
             qparam_view = act._envelope.view((m * 8,), byte_offset=m * k)
-            weight_view, bias_view = self._resident_parameter_views(
-                allocator, handle, None
-            )
+            if packed:
+                weight_view, bias_view = handle.views()
+            else:
+                weight_view, bias_view = self._resident_parameter_views(
+                    allocator, handle, None
+                )
             out = allocator.empty((m, n), "fp32")
             ctx.invoke_resident(
                 kernel_id,
@@ -1392,7 +1526,10 @@ class HexagonDeviceRunner:
                 out.release()
             raise
         finally:
-            for t in (act_view, qparam_view, weight_view, bias_view):
+            owned = (act_view, qparam_view)
+            if not packed:
+                owned = owned + (weight_view, bias_view)
+            for t in owned:
                 if t is not None and not t.released:
                     t.release()
 
