@@ -32,6 +32,7 @@ import numpy as np
 import torch
 
 from . import fused
+from . import pack_format as pf
 from . import quantized_api as api
 from . import routing as rt
 from .device import abi as resident_abi
@@ -83,6 +84,7 @@ class ResidentActivation:
     _context: HexagonDeviceContext
     m: int
     k: int
+    _host_shape: tuple[int, ...] | None = None
 
     @property
     def released(self) -> bool:
@@ -90,6 +92,111 @@ class ResidentActivation:
 
     def release(self) -> None:
         self._envelope.release()
+
+
+@dataclass
+class _ResidentParameterBundle:
+    """One mapping for one projection's packed weight plus optional bias."""
+
+    buffer: HexagonTensor
+    weight_bytes: int
+    bias_offset: int | None
+    bias_elements: int
+
+    def views(self) -> tuple[HexagonTensor, HexagonTensor | None]:
+        weight = HexagonTensor(
+            self.buffer.storage, "int8", (self.weight_bytes,), byte_offset=0
+        )
+        bias = (
+            None
+            if self.bias_offset is None
+            else HexagonTensor(
+                self.buffer.storage,
+                "fp32",
+                (self.bias_elements,),
+                byte_offset=self.bias_offset,
+            )
+        )
+        return weight, bias
+
+
+GPT2_LAYER_COUNT = 12
+GPT2_PROJECTION_SHAPES = (
+    (768, 2304),
+    (768, 768),
+    (768, 3072),
+    (3072, 768),
+)
+GPT2_PROJECTION_COUNT = GPT2_LAYER_COUNT * len(GPT2_PROJECTION_SHAPES)
+RESIDENT_REGISTRY_CAPACITY = 64
+
+
+def resident_capacity_bound(
+    projection_count: int = GPT2_PROJECTION_COUNT,
+) -> dict[str, int]:
+    """Structural mapping high-water for the projection-only resident route.
+
+    Weight+bias share one mapping per projection. At the peak all parameter
+    bundles are live together with the prior activation envelope and two
+    transient outputs: pre-bias+final, or final+next-envelope. The two pairs do
+    not overlap because pre-bias is released before next-envelope allocation.
+    """
+    if projection_count <= 0:
+        raise DeviceRunnerError(
+            f"projection_count must be positive, got {projection_count}"
+        )
+    parameter_buffers = projection_count
+    activation_envelopes = 1
+    transient_outputs = 2
+    high_water = parameter_buffers + activation_envelopes + transient_outputs
+    return {
+        "projection_count": projection_count,
+        "parameter_bundle_buffers": parameter_buffers,
+        "activation_envelope_buffers": activation_envelopes,
+        "transient_output_buffers": transient_outputs,
+        "resident_buffer_high_water": high_water,
+        "registry_capacity": RESIDENT_REGISTRY_CAPACITY,
+        "registry_headroom": RESIDENT_REGISTRY_CAPACITY - high_water,
+    }
+
+
+def resident_gpt2_byte_bound(m: int = 1) -> dict[str, int]:
+    """Structural byte high-water for GPT-2's 48 Q8 projections.
+
+    This is the decode-token route (``M=1`` by default). It uses the canonical
+    packed-blob geometry rather than allocating example weights. Every GPT-2
+    projection has a bias, stored after its packed blob in the same bundle.
+    """
+    if m <= 0:
+        raise DeviceRunnerError(f"M must be positive, got {m}")
+    per_layer_parameter_bytes = 0
+    max_parameter_bundle_bytes = 0
+    transient_high_water = 0
+    for k, n in GPT2_PROJECTION_SHAPES:
+        weight_bytes = pf.blob_geometry(api.LAYOUT_Q8, k, n).total_bytes
+        bundle_bytes = ((weight_bytes + 3) & ~3) + n * 4
+        per_layer_parameter_bytes += bundle_bytes
+        max_parameter_bundle_bytes = max(
+            max_parameter_bundle_bytes, bundle_bytes
+        )
+        input_envelope_bytes = m * k + m * 8
+        pre_and_final_bytes = 2 * m * n * 4
+        final_and_output_bytes = m * n * 4 + m * n + m * 8
+        transient_high_water = max(
+            transient_high_water,
+            input_envelope_bytes
+            + max(pre_and_final_bytes, final_and_output_bytes),
+        )
+    parameter_bytes = GPT2_LAYER_COUNT * per_layer_parameter_bytes
+    return {
+        "M": m,
+        "parameter_bundle_bytes": parameter_bytes,
+        "max_parameter_bundle_bytes": max_parameter_bundle_bytes,
+        "max_inline_bytes": hr.MAX_INLINE_BYTES,
+        "max_inline_headroom": hr.MAX_INLINE_BYTES - max_parameter_bundle_bytes,
+        "transient_bytes_high_water": transient_high_water,
+        "resident_bytes_high_water": parameter_bytes + transient_high_water,
+    }
 
 
 class DeviceRunnerError(RuntimeError):
@@ -122,8 +229,7 @@ class HexagonDeviceRunner:
         # constructs the real ResidentSession on first opted-in call.
         self._resident_context = resident_context
         self._resident_session: hr.ResidentSession | None = None
-        self._resident_weights: dict[str, HexagonTensor] = {}
-        self._resident_biases: dict[str, HexagonTensor] = {}
+        self._resident_parameters: dict[str, _ResidentParameterBundle] = {}
         self.stats = {"kernel_builds": 0, "kernel_cache_hits": 0,
                       "sessions_opened": 0, "session_reuses": 0, "invocations": 0,
                       "weight_uploads": 0}
@@ -239,31 +345,53 @@ class HexagonDeviceRunner:
             raise DeviceRunnerError("resident uint8 zero point must be in [0, 255]")
         return zp32.tobytes() + scale32.tobytes()
 
-    def _resident_weight(
-        self, allocator: HexagonAllocator, handle: api.PackedWeightHandle
-    ) -> HexagonTensor:
-        resident = self._resident_weights.get(handle.cache_id)
-        if resident is None or resident.released:
-            resident = allocator.copy_from_host(
-                handle.blob, (len(handle.blob),), "int8"
-            )
-            self._resident_weights[handle.cache_id] = resident
-        return resident
+    def _resident_parameter_views(
+        self,
+        allocator: HexagonAllocator,
+        handle: api.PackedWeightHandle,
+        bias: np.ndarray | None,
+    ) -> tuple[HexagonTensor, HexagonTensor | None]:
+        """Return weight/bias views over one persistent allocation.
 
-    def _resident_bias(
-        self, allocator: HexagonAllocator, bias: np.ndarray, n: int
-    ) -> HexagonTensor:
-        bias32 = np.ascontiguousarray(bias, dtype=np.float32)
-        if bias32.shape != (n,):
-            raise DeviceRunnerError(
-                f"resident bias must be [{n}], got {bias32.shape}"
+        One mapping per projection keeps GPT-2's 48 projection parameters below
+        the frozen 64-entry registry. Separate weight and bias allocations would
+        require 96 persistent entries before any activation/output existed.
+        """
+        bias32: np.ndarray | None = None
+        if bias is not None:
+            bias32 = np.ascontiguousarray(bias, dtype=np.float32)
+            if bias32.shape != (handle.n,):
+                raise DeviceRunnerError(
+                    f"resident bias must be [{handle.n}], got {bias32.shape}"
+                )
+        bias_key = (
+            "none"
+            if bias32 is None
+            else hashlib.sha256(bias32.tobytes()).hexdigest()
+        )
+        key = f"{handle.cache_id}:{bias_key}"
+        bundle = self._resident_parameters.get(key)
+        if bundle is None or bundle.buffer.released:
+            bias_offset = None
+            payload = handle.blob
+            if bias32 is not None:
+                bias_offset = (len(handle.blob) + 3) & ~3
+                payload = (
+                    handle.blob
+                    + bytes(bias_offset - len(handle.blob))
+                    + bias32.tobytes()
+                )
+            buffer = allocator.copy_from_host(
+                payload, (len(payload),), "uint8"
             )
-        key = hashlib.sha256(bias32.tobytes()).hexdigest()
-        resident = self._resident_biases.get(key)
-        if resident is None or resident.released:
-            resident = allocator.copy_from_host(bias32.tobytes(), (n,), "fp32")
-            self._resident_biases[key] = resident
-        return resident
+            bundle = _ResidentParameterBundle(
+                buffer=buffer,
+                weight_bytes=len(handle.blob),
+                bias_offset=bias_offset,
+                bias_elements=0 if bias32 is None else handle.n,
+            )
+            self._resident_parameters[key] = bundle
+        return bundle.views()
 
     def _call_resident(
         self,
@@ -333,31 +461,34 @@ class HexagonDeviceRunner:
         n = handle.n
         act_view: HexagonTensor | None = None
         qparam_view: HexagonTensor | None = None
+        weight_view: HexagonTensor | None = None
+        bias_view: HexagonTensor | None = None
         pre: HexagonTensor | None = None
         final: HexagonTensor | None = None
         output: HexagonTensor | None = None
         try:
             act_view = envelope.view((m, k), byte_offset=0)
             qparam_view = envelope.view((m * 8,), byte_offset=m * k)
-            weight = self._resident_weight(allocator, handle)
+            weight_view, bias_view = self._resident_parameter_views(
+                allocator, handle, route.bias
+            )
             pre = allocator.empty((m, n), "fp32")
             ctx.invoke_resident(
                 "f_a3_q8_projection_m1",
-                [act_view.desc(), weight.desc(), qparam_view.desc()],
+                [act_view.desc(), weight_view.desc(), qparam_view.desc()],
                 pre.desc(),
                 mode=resident_abi.resident_mode_for("f_a3_q8_projection_m1"),
                 M=m,
                 N=n,
                 K=k,
             )
-            if route.bias is None:
+            if bias_view is None:
                 final = pre
             else:
-                bias = self._resident_bias(allocator, route.bias, n)
                 final = allocator.empty((m, n), "fp32")
                 ctx.invoke_resident(
                     "f_a3_bias_add_f32",
-                    [pre.desc(), bias.desc()],
+                    [pre.desc(), bias_view.desc()],
                     final.desc(),
                     mode=resident_abi.resident_mode_for("f_a3_bias_add_f32"),
                     M=m,
@@ -390,8 +521,48 @@ class HexagonDeviceRunner:
                 act_view.release()
             if qparam_view is not None and not qparam_view.released:
                 qparam_view.release()
+            if weight_view is not None and not weight_view.released:
+                weight_view.release()
+            if bias_view is not None and not bias_view.released:
+                bias_view.release()
             if ingress is not None and not ingress.released:
                 ingress.release()
+
+    def materialize_resident(
+        self, activation: ResidentActivation, *, release: bool = True
+    ) -> torch.Tensor:
+        """The explicit terminal D2H owner for a mode-516 envelope.
+
+        No intermediate call reaches this method. It performs one envelope D2H,
+        dequantizes the asymmetric u8 values on the host, and optionally releases
+        the final resident allocation after the copy succeeds.
+        """
+        ctx = self._resident_context_for_call()
+        if activation.released:
+            raise DeviceRunnerError("cannot materialize a released activation")
+        if activation._context is not ctx:
+            raise DeviceRunnerError(
+                "terminal activation belongs to another session/context"
+            )
+        raw = HexagonAllocator(ctx).copy_to_host(activation._envelope)
+        m, n = activation.m, activation.k
+        q_end = m * n
+        zp_end = q_end + m * 4
+        q_u8 = np.frombuffer(raw[:q_end], dtype=np.uint8).reshape(m, n)
+        zp_u8 = np.frombuffer(raw[q_end:zp_end], dtype=np.int32)
+        scale = np.frombuffer(raw[zp_end:], dtype=np.float32)
+        if zp_u8.shape != (m,) or scale.shape != (m,):
+            raise DeviceRunnerError(
+                "terminal mode-516 envelope has an invalid qparam extent"
+            )
+        host = (
+            (q_u8.astype(np.float32) - zp_u8[:, None].astype(np.float32))
+            * scale[:, None]
+        )
+        result = torch.from_numpy(np.ascontiguousarray(host))
+        if release:
+            activation.release()
+        return result
 
     # -- the call the API makes ----------------------------------------------
     def __call__(
@@ -529,20 +700,23 @@ class HexagonDeviceRunner:
         return t
 
     def close(self) -> None:
-        if self._resident_session is not None:
+        if self._resident_context is not None:
             try:
                 # Advance the host generation while the transport is live, so
                 # any outstanding ResidentActivation becomes stale before the
-                # shared runner teardown frees its storage.
-                if self._resident_context is not None:
-                    self._resident_context.reset()
+                # shared runner teardown frees its storage. The same reset also
+                # makes an explicitly injected structural context close cleanly.
+                self._resident_context.context_reset()
+            except Exception:
+                pass
+        if self._resident_session is not None:
+            try:
                 self._resident_session.close()
             except Exception:
                 pass
             self._resident_session = None
-            self._resident_context = None
-            self._resident_weights.clear()
-            self._resident_biases.clear()
+        self._resident_context = None
+        self._resident_parameters.clear()
         for s in self._sessions.values():
             try:
                 s.close()

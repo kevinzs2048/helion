@@ -21,6 +21,7 @@ proves ``(k, n)`` survives pack/unpack unswapped.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import torch
 from torch import nn
@@ -29,6 +30,9 @@ from . import activation_bridge as ab
 from . import pack_format as pf
 from . import quantized_api as api
 from . import torch_op
+
+if TYPE_CHECKING:
+    from .device_runner import ResidentActivation
 
 
 class ModuleSwapError(ValueError):
@@ -149,7 +153,9 @@ class HexagonQuantizedLinear(nn.Module):
                  bias: torch.Tensor | None, *, layout_id: int,
                  execution: str = "host", path: str = "auto",
                  symmetric: bool = True, epilogue: str = "default",
-                 experimental_numerics: bool = False) -> None:
+                 experimental_numerics: bool = False,
+                 resident_execution: torch_op.ResidentModelExecution | None = None,
+                 ) -> None:
         super().__init__()
         k, n = q_weight.shape
         self.k = int(k)
@@ -159,6 +165,22 @@ class HexagonQuantizedLinear(nn.Module):
         self.execution = execution
         self.path = path
         self.symmetric = symmetric
+        self.resident_execution = resident_execution
+        if resident_execution is not None:
+            if execution != "device":
+                raise ModuleSwapError(
+                    "resident execution requires execution='device'"
+                )
+            if symmetric:
+                raise ModuleSwapError(
+                    "resident execution is pinned to the Phase D asymmetric "
+                    "path; pass symmetric=False explicitly"
+                )
+            if layout_id != api.LAYOUT_Q8:
+                raise ModuleSwapError(
+                    "resident execution requires Q8; no resident Q4 projection "
+                    "ABI exists"
+                )
         if epilogue not in torch_op.VALID_EPILOGUES:
             raise ModuleSwapError(
                 f"epilogue must be one of {torch_op.VALID_EPILOGUES}, "
@@ -223,6 +245,9 @@ class HexagonQuantizedLinear(nn.Module):
         """
         state = dict(self.__dict__)
         state["experimental_numerics"] = False
+        # A live model execution owns a session and resident buffers. It is an
+        # explicit runtime authority, not checkpoint/module configuration.
+        state["resident_execution"] = None
         return state
 
     def _load_from_state_dict(self, *args, **kwargs):  # noqa: D102
@@ -237,7 +262,10 @@ class HexagonQuantizedLinear(nn.Module):
     def from_module(cls, mod: nn.Module, *, layout_id: int = api.LAYOUT_Q8,
                     execution: str = "host", path: str = "auto",
                     symmetric: bool = True, epilogue: str = "default",
-                    experimental_numerics: bool = False
+                    experimental_numerics: bool = False,
+                    resident_execution: (
+                        torch_op.ResidentModelExecution | None
+                    ) = None,
                     ) -> "HexagonQuantizedLinear":
         k, n, _ = _kn_of(mod)
         why = geometry_reason(k, n)
@@ -248,10 +276,53 @@ class HexagonQuantizedLinear(nn.Module):
         bias = getattr(mod, "bias", None)
         return cls(q, scale, bias, layout_id=layout_id, execution=execution,
                    path=path, symmetric=symmetric, epilogue=epilogue,
-                   experimental_numerics=experimental_numerics)
+                   experimental_numerics=experimental_numerics,
+                   resident_execution=resident_execution)
 
     # -- forward ------------------------------------------------------------
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self, x: torch.Tensor | ResidentActivation
+    ) -> torch.Tensor | ResidentActivation:
+        if self.resident_execution is not None:
+            from .device_runner import ResidentActivation
+
+            if isinstance(x, ResidentActivation):
+                if x.k != self.k:
+                    raise ModuleSwapError(
+                        f"resident input K={x.k} != weight K={self.k}"
+                    )
+                output = torch_op.resident_quantized_linear(
+                    x,
+                    None,
+                    None,
+                    self.ensure_registered(),
+                    self.bias,
+                    self.resident_execution,
+                )
+                prior_shape = x._host_shape or (x.m, x.k)
+                output._host_shape = tuple(prior_shape[:-1]) + (self.n,)
+                return output
+            shape = tuple(x.shape)
+            flat = x.reshape(-1, x.shape[-1]).contiguous()
+            if flat.shape[1] != self.k:
+                raise ModuleSwapError(
+                    f"input K={flat.shape[1]} != weight K={self.k}"
+                )
+            q, scale, zp = ab.quantize_activation_per_token(
+                flat, symmetric=False
+            )
+            output = torch_op.resident_quantized_linear(
+                q.contiguous(),
+                scale.contiguous(),
+                zp.to(torch.int32).contiguous(),
+                self.ensure_registered(),
+                self.bias,
+                self.resident_execution,
+            )
+            # The resident envelope carries flattened [M,N]. Non-flat shape is
+            # restored once, by the terminal owner after its sole D2H.
+            output._host_shape = shape[:-1] + (self.n,)
+            return output
         shape_out = x.shape[:-1] + (self.n,)
         flat = x.reshape(-1, x.shape[-1]).contiguous()
         if flat.shape[1] != self.k:
@@ -270,7 +341,11 @@ class HexagonQuantizedLinear(nn.Module):
 
 def swap_layers(model: nn.Module, names: list[str], *,
                 layout_id: int = api.LAYOUT_Q8, execution: str = "host",
-                strict: bool = True) -> dict[str, str]:
+                strict: bool = True, symmetric: bool = True,
+                resident_execution: (
+                    torch_op.ResidentModelExecution | None
+                ) = None,
+                ) -> dict[str, str]:
     """Replace the named modules in place. Returns name -> handle id.
 
     ``strict=True`` (FORCE) raises if a named layer cannot be represented;
@@ -288,7 +363,8 @@ def swap_layers(model: nn.Module, names: list[str], *,
         mod = (parent[int(last)] if last.isdigit() else getattr(parent, last))
         try:
             new = HexagonQuantizedLinear.from_module(
-                mod, layout_id=layout_id, execution=execution)
+                mod, layout_id=layout_id, execution=execution,
+                symmetric=symmetric, resident_execution=resident_execution)
         except ModuleSwapError:
             if strict:
                 raise
@@ -299,6 +375,19 @@ def swap_layers(model: nn.Module, names: list[str], *,
             setattr(parent, last, new)
         swapped[name] = new.handle_id
     return swapped
+
+
+def materialize_resident_output(
+    execution: torch_op.ResidentModelExecution,
+    output: ResidentActivation | None = None,
+) -> torch.Tensor:
+    """The public model-terminal owner for the single final envelope D2H."""
+    target = execution.current if output is None else output
+    shape = None if target is None else target._host_shape
+    host = execution.materialize(target)
+    if shape is not None:
+        return host.reshape(shape)
+    return host
 
 
 # ------------------------------------------------------------- torchao ----

@@ -212,6 +212,175 @@ def runner_count() -> int:
         return len(_RUNNERS)
 
 
+class ResidentModelExecution:
+    """Explicit owner for a chain of resident quantized-linear calls.
+
+    The owner makes two boundaries unambiguous: it releases an intermediate
+    envelope only after the next projection has consumed it, and it alone may
+    perform the single terminal D2H. Constructing one does not change any module
+    or global default; a module must be wired to this exact owner explicitly.
+    """
+
+    def __init__(self, runner=None) -> None:
+        self.runner = runner if runner is not None else device_runner()
+        self._current = None
+        self._closed = False
+        self.layer_invocations = 0
+        self.terminal_d2h_count = 0
+
+    @property
+    def current(self):
+        return self._current
+
+    @property
+    def capacity_bound(self) -> dict[str, int]:
+        from . import device_runner as dr
+
+        return dr.resident_capacity_bound()
+
+    def _require_open(self) -> None:
+        if self._closed:
+            raise RouteContractError("resident model execution is closed")
+
+    def linear(
+        self,
+        x,
+        x_scale: torch.Tensor | None,
+        x_zero_point: torch.Tensor | None,
+        handle_id: str,
+        bias: torch.Tensor | None,
+    ):
+        """Run one public projection and retain its mode-516 envelope."""
+        from . import device_runner as dr
+
+        self._require_open()
+        entry = REGISTRY.entry(handle_id)
+        handle = entry.handle
+        handle.validate()
+        if bias is not None:
+            if bias.device.type != "cpu":
+                raise RouteContractError(
+                    f"resident bias must be on cpu, got {bias.device}"
+                )
+            if bias.dtype != torch.float32 or tuple(bias.shape) != (handle.n,):
+                raise RouteContractError(
+                    "resident bias must be float32 "
+                    f"[{handle.n}], got {bias.dtype} {tuple(bias.shape)}"
+                )
+            bias_np = bias.detach().contiguous().numpy()
+        else:
+            bias_np = None
+        previous = None
+        if isinstance(x, dr.ResidentActivation):
+            if x is not self._current:
+                raise RouteContractError(
+                    "resident input is not the envelope currently owned by "
+                    "this model execution"
+                )
+            if x_scale is not None or x_zero_point is not None:
+                raise RouteContractError(
+                    "resident input already carries qparams; host substitution "
+                    "is refused"
+                )
+            previous = x
+            runner_input = x
+            scale_np = None
+            route = dr.ResidentRoute(bias=bias_np)
+        else:
+            if self._current is not None:
+                raise RouteContractError(
+                    "resident model execution already owns an intermediate; "
+                    "consume, materialize, or close it before a new CPU ingress"
+                )
+            if x_scale is None or x_zero_point is None:
+                raise RouteContractError(
+                    "initial resident input requires scale and signed zero point"
+                )
+            _check_operands(x, x_scale, x_zero_point)
+            u8, zp_u8 = ab.to_uint8(x, x_zero_point)
+            runner_input = u8.detach().cpu().numpy()
+            scale_np = x_scale.detach().cpu().numpy()
+            route = dr.ResidentRoute(
+                zero_point_u8=zp_u8.detach().cpu().numpy(), bias=bias_np
+            )
+        with _INVOKE_LOCK:
+            try:
+                output = self.runner(
+                    runner_input,
+                    handle,
+                    scale_np,
+                    None,
+                    resident=route,
+                )
+            except SessionInvalidatedError:
+                _evict_dead_runner()
+                raise
+        if not isinstance(output, dr.ResidentActivation):
+            raise RouteContractError(
+                "resident runner returned a host tensor instead of an envelope"
+            )
+        if previous is not None:
+            previous.release()
+        self._current = output
+        self.layer_invocations += 1
+        entry.last_evidence = {
+            "execution": "device",
+            "route": "resident_explicit_opt_in",
+            "evidence_level": "STRUCTURAL",
+            "quantization": "asymmetric_mode_516",
+            "identity": "NOT_MEASURED",
+            "residency": "NOT_MEASURED",
+            "adb": "NOT_MEASURED",
+            "reply_stats": "NOT_MEASURED",
+        }
+        return output
+
+    def materialize(self, activation=None) -> torch.Tensor:
+        """Perform the one terminal D2H and consume the final envelope."""
+        self._require_open()
+        target = self._current if activation is None else activation
+        if target is None or target is not self._current:
+            raise RouteContractError(
+                "terminal D2H must consume this execution's current envelope"
+            )
+        result = self.runner.materialize_resident(target, release=True)
+        self._current = None
+        self.terminal_d2h_count += 1
+        return result
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        if self._current is not None and not self._current.released:
+            self._current.release()
+        self._current = None
+        self._closed = True
+
+    def __enter__(self) -> "ResidentModelExecution":
+        self._require_open()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+
+def resident_quantized_linear(
+    x,
+    x_scale: torch.Tensor | None,
+    x_zero_point: torch.Tensor | None,
+    handle_id: str,
+    bias: torch.Tensor | None,
+    execution: ResidentModelExecution,
+):
+    """Public Python bridge from a swapped module to the resident owner."""
+    if not isinstance(execution, ResidentModelExecution):
+        raise RouteContractError(
+            "resident quantized linear requires an explicit "
+            "ResidentModelExecution owner"
+        )
+    return execution.linear(x, x_scale, x_zero_point, handle_id, bias)
+
+
 def _check_operands(x_q: torch.Tensor, x_scale: torch.Tensor,
                     x_zero_point: torch.Tensor) -> None:
     """Frozen input types. No implicit cast, broadcast or silent copy.
