@@ -602,9 +602,14 @@ class HexagonDeviceRunner:
         # large allocations (entries[64]); buffer_alloc refuses anything over
         # HELION_MAX_INLINE_BYTES and kills the session doing it. GPT-2's 48
         # projections are 83.54 MiB, so one arena per layer is 6.96 MiB and
-        # fatal, while one per projection is 48 entries and overflows. Packing
-        # greedily up to the byte cap gives 21 arenas: 21 + 2 KV + 1 LN + a
-        # 17-entry transient set = 41 of 64, with every allocation under 4 MiB.
+        # fatal, while one per projection is 48 entries and overflows.
+        #
+        # This packs greedily in the order given. For GPT-2's per-layer order
+        # (c_attn, attn c_proj, c_fc, mlp c_proj) that yields 3 bins per layer,
+        # so 36 arenas for 12 layers, measured high-water 57 of 64. A global
+        # bin-packing across layers would reach 21, but 36 fits and the greedy
+        # order is the one callers actually use; the number is an outcome of
+        # the cap and the input order, not a target.
         out: list[ResidentWeights] = []
         batch_handles: list = []
         batch_biases: list = []
