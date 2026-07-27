@@ -59,7 +59,7 @@ class TestArtifactIdentityTable(unittest.TestCase):
             for row in t["rows"].values():
                 self.assertEqual(row["partial_build_id"], pid)
                 self.assertEqual(row["epilogue_build_id"],
-                                 "1bad9fa393cb3975518b883bdeae6a6e")
+                                 pdm.EPILOGUE_BUILD_ID)
 
     @unittest.skipUnless(__import__("os").environ.get("HEXAGON_SDK_ROOT"),
                          "no SDK")

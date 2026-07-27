@@ -83,7 +83,19 @@ CORRECTED_PARTIAL_SYMBOL = {
     "q8": "_hexkl_q8_corrected_partial_slow",
     "q4": "_hexkl_q4_corrected_partial_slow",
 }
-EPILOGUE_BUILD_ID = "1bad9fa393cb3975518b883bdeae6a6e"
+# REBASED at F-A10.1.3 for the same named cause as the corrected-partial ids
+# above: q8_epilogue_jit.build_descriptor also folds the whole
+# helion_hexagon_abi.h into its deps_sha, and 805225ea grew that header's base
+# region. Its other two deps (helion_f32_epilogue.h, helion_pack_format.h) are
+# byte-identical at Phase D and HEAD, so abi.h is again the sole contributor.
+# Bookkeeping only: all six epilogue hashes (generated_source, kernel, adapter,
+# spec, ir, artifact) and the emitted symbol are byte-identical on the ancestor
+# tree that still produces 1bad9fa3.. and on HEAD.
+#   1bad9fa393cb3975518b883bdeae6a6e -> 7b1aae58b7c164c9a394602bf775ab77
+# Found because it halted the HEAD Gate 1a run at stage "short"; the rebase of
+# the corrected-partial ids alone was not sufficient to start the gate.
+EPILOGUE_BUILD_ID = "7b1aae58b7c164c9a394602bf775ab77"
+SUPERSEDED_EPILOGUE_BUILD_ID = "1bad9fa393cb3975518b883bdeae6a6e"
 EPILOGUE_SYMBOL = "_hexkl_q8_epilogue_helion_q8_scalar_epilogue"
 
 
