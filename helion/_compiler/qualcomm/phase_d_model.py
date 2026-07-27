@@ -41,10 +41,44 @@ PROJECTION_SHAPE = {
 LM_HEAD_SHAPE = (768, 50257)   # NOT compiler-supported (N-tail 17)
 
 # The frozen shape-agnostic device build ids (D-A1/D-A2 + Gap B epilogue).
+#
+# REBASED at F-A10.1.3 (B contract 8cc80117). Superseded Phase D values, kept
+# here so the old identity never disappears from the record:
+#
+#     q8: e654b0ccb69d8b9e303d31b69e49404c  -> 64c609ee45d5f707ae69e0946259c37b
+#     q4: 807eb63ccc5d9c3c2d25fa0a04bab0ad  -> 62cf0becd2bfbad5a1498c7269e1f32c
+#
+# Named cause: 805225ea (Phase F-A2.5) added
+# ``#define HEX_ERR_LEGACY_UNSUPPORTED 1006`` at helion_hexagon_abi.h:20, i.e.
+# inside the BASE region, in the legacy namespace. ``deps_sha`` hashes that
+# header, so a genuine legacy-ABI addition genuinely moved the artifact
+# identity. F-A3.5's base-region projection neither can nor should absorb it:
+# the projection exists to ignore RESIDENT-region growth, and by its own design
+# "a future edit to the base region still moves the legacy identity". Only
+# pinning deps_sha to the 2026-07-22 header bytes would reproduce the old ids,
+# which would turn deps_sha into a constant and stop it detecting any future
+# ABI break -- rejected.
+#
+# This rebase is bookkeeping only. Across the change the kernel, adapter,
+# spec_build, compute_source, ir and artifact hashes are all unchanged for both
+# dtypes, and no numeric anchor is touched: F-A10.1 reproduced all 15 Phase D
+# Q8 E2E values bit-exactly on silicon while the drifted id was already
+# present. Evidence: worker-a/f_a10_1_2/F_A10_1_2_REBASE_EVIDENCE.md.
 CORRECTED_PARTIAL_BUILD_ID = {
+    "q8": "64c609ee45d5f707ae69e0946259c37b",
+    "q4": "62cf0becd2bfbad5a1498c7269e1f32c",
+}
+# The pre-F-A10.1.3 Phase D identities, retained for provenance. Never delete:
+# B's IDENTITY_REBASE_WITHOUT_NAMED_CAUSE requires the superseded value and its
+# named cause to remain recoverable.
+SUPERSEDED_CORRECTED_PARTIAL_BUILD_ID = {
     "q8": "e654b0ccb69d8b9e303d31b69e49404c",
     "q4": "807eb63ccc5d9c3c2d25fa0a04bab0ad",
 }
+SUPERSEDED_BUILD_ID_CAUSE = (
+    "805225ea Phase F-A2.5: HEX_ERR_LEGACY_UNSUPPORTED 1006 added to the base "
+    "region of helion_hexagon_abi.h (legacy namespace, hashed by deps_sha)"
+)
 CORRECTED_PARTIAL_SYMBOL = {
     "q8": "_hexkl_q8_corrected_partial_slow",
     "q4": "_hexkl_q4_corrected_partial_slow",
