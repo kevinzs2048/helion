@@ -232,7 +232,8 @@ def _build_native_kernels():
             _DEVICE_DIR / "helion_resident_q8_native.c",
             _DEVICE_DIR / "helion_resident_mlp_native.c",
             _DEVICE_DIR / "helion_resident_attention_native.c",
-            _DEVICE_DIR / "helion_resident_layernorm_native.c"]
+            _DEVICE_DIR / "helion_resident_layernorm_native.c",
+            _DEVICE_DIR / "helion_resident_symmetric_requant_native.c"]
     r = subprocess.run(
         ["cc", "-std=c11", "-fPIC", "-shared", "-ffp-contract=off",
          "-I", str(_DEVICE_DIR), *[str(s) for s in srcs], "-o", str(so), "-lm"],

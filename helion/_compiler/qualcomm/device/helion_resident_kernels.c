@@ -122,6 +122,13 @@ int helion_resident_ln_requant_u8(
         const unsigned char *in0, int in0_elements,
         unsigned char *out0, int out0_elements);
 
+/* F-A7.3: additive production-compatible symmetric requant. This is a separate
+ * translation unit and symbol; frozen asymmetric mode 516 is not repurposed. */
+int helion_resident_symmetric_requant_u8(
+        int M, int N,
+        const unsigned char *in0, int in0_elements,
+        unsigned char *out0, int out0_elements);
+
 /* F-A2.3/F-A3.4: element counts are the numel PARSED FROM THE DESCRIPTOR
  * (product of shape[0..rank-1]) passed in by the skel wrapper -- NOT re-derived
  * as in_bytes/sizeof(T). The wrapper has already run helion_resident_validate_
@@ -224,6 +231,10 @@ int helion_resident_kernel_entry(int mode, int M, int N, int K, float eps,
     }
     if (mode == HELION_RESIDENT_MODE_F_A6_LN_REQUANT_U8) {
         return helion_resident_ln_requant_u8(
+            M, N, in0, in0_elements, out0, out0_elements);
+    }
+    if (mode == HELION_RESIDENT_MODE_F_A7_SYMMETRIC_REQUANT_U8) {
+        return helion_resident_symmetric_requant_u8(
             M, N, in0, in0_elements, out0, out0_elements);
     }
     return HEX_ERR_BAD_MODE;

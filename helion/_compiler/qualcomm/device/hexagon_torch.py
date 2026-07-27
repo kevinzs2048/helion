@@ -89,6 +89,10 @@ F_A5_CTX_REQUANT_KERNEL_ID = "f_a5_ctx_requant_u8"
 F_A6_LAYERNORM_KERNEL_ID = "f_a6_layernorm_f32"
 F_A6_LN_REQUANT_KERNEL_ID = "f_a6_ln_requant_u8"
 
+# F-A7.3 production-compatible symmetric per-token requant (mode 529). It is a
+# distinct kernel identity; asymmetric mode 516 is neither reused nor changed.
+F_A7_SYMMETRIC_REQUANT_KERNEL_ID = "f_a7_symmetric_requant_u8"
+
 # F-A5.3 pool roles for the attention/KV dispatched outputs. Each dispatched
 # boundary acquires under its own role so no two share a slot; the KV slabs carry
 # their own K/V roles. The pool itself is the OPTIONAL F-A5.4 seam -- absent, the
@@ -126,6 +130,7 @@ POOL_ROLE_FINAL = "final"
 # handed to another slot; absent a pool the handlers allocate fresh (F-A3 behavior).
 POOL_ROLE_LN_OUT = "ln_out"
 POOL_ROLE_LN_REQUANT_ENVELOPE = "ln_requant_envelope"
+POOL_ROLE_SYMMETRIC_REQUANT_ENVELOPE = "symmetric_requant_envelope"
 
 # F-A3.11 pool roles for the two remaining per-arm churning storages the real
 # two-arm perf schedule produces (beyond the two dispatched outputs above):
@@ -997,6 +1002,47 @@ def _handle_ln_requant(func, args, kwargs):
     return _wrap(out, module)
 
 
+def _handle_symmetric_requant(func, args, kwargs):
+    """Mode 529: production-compatible symmetric fp32 -> uint8 envelope."""
+    x = args[0]
+    M, N = int(args[1]), int(args[2])
+    module = _require_same_module([(x, "activation")], str(func))
+    xr = x._resident
+    _require_dtype(x, "fp32", f"{func} activation")
+    if tuple(xr.shape) != (M, N):
+        raise DeviceDispatchError(
+            "shape",
+            0,
+            f"{func} activation shape {tuple(xr.shape)} != "
+            f"declared (M,N)=({M},{N})",
+        )
+    envelope_nbytes = M * N + M * 8
+    out = _acquire_output(
+        module,
+        POOL_ROLE_SYMMETRIC_REQUANT_ENVELOPE,
+        (envelope_nbytes,),
+        "uint8",
+    )
+    mode = abi.resident_mode_for(F_A7_SYMMETRIC_REQUANT_KERNEL_ID)
+    module.context.invoke_resident(
+        F_A7_SYMMETRIC_REQUANT_KERNEL_ID,
+        [xr.desc()],
+        out.desc(),
+        mode=mode,
+        M=M,
+        N=N,
+        K=0,
+    )
+    _record_dispatch(
+        module,
+        func,
+        kernel_id=F_A7_SYMMETRIC_REQUANT_KERNEL_ID,
+        mode=mode,
+        handler="symmetric_requant_u8",
+    )
+    return _wrap(out, module)
+
+
 # --- the two PUBLIC torch custom ops (the dispatcher entrypoint) -------------
 #
 # Registering these under ``helion_hexagon`` is what gives a real model something
@@ -1024,6 +1070,7 @@ _ATTN_CPROJ_PROJECTION_OP = f"{OP_NAMESPACE}::attn_cproj_q8_projection_m1"
 # F-A6 full-block runtime ops (modes 528 / 527).
 _LAYERNORM_OP = f"{OP_NAMESPACE}::layernorm_f32"
 _LN_REQUANT_OP = f"{OP_NAMESPACE}::ln_requant_u8"
+_SYMMETRIC_REQUANT_OP = f"{OP_NAMESPACE}::symmetric_requant_u8"
 
 
 @torch.library.custom_op(_PROJECTION_OP, mutates_args=())
@@ -1256,6 +1303,23 @@ def _ln_requant_u8_fake(x, M, N):
     return x.new_empty((envelope_nbytes,), dtype=torch.uint8)
 
 
+@torch.library.custom_op(_SYMMETRIC_REQUANT_OP, mutates_args=())
+def symmetric_requant_u8(x: torch.Tensor, M: int, N: int) -> torch.Tensor:
+    raise DeviceDispatchError(
+        "unsupported-op",
+        0,
+        "helion_hexagon::symmetric_requant_u8 is a resident hexagon kernel; "
+        "it must be called on hexagon device tensors (routing through "
+        "__torch_dispatch__) -- there is no CPU/host implementation",
+    )
+
+
+@symmetric_requant_u8.register_fake
+def _symmetric_requant_u8_fake(x, M, N):
+    envelope_nbytes = M * N + M * 8
+    return x.new_empty((envelope_nbytes,), dtype=torch.uint8)
+
+
 # The table is keyed by BOTH the exact overload and its packet, so a lookup
 # matches whether PyTorch handed us aten.add.Tensor or the aten.add packet.
 _DISPATCH = {
@@ -1295,6 +1359,8 @@ _DISPATCH = {
     torch.ops.helion_hexagon.layernorm_f32: _handle_layernorm,
     torch.ops.helion_hexagon.ln_requant_u8.default: _handle_ln_requant,
     torch.ops.helion_hexagon.ln_requant_u8: _handle_ln_requant,
+    torch.ops.helion_hexagon.symmetric_requant_u8.default: _handle_symmetric_requant,
+    torch.ops.helion_hexagon.symmetric_requant_u8: _handle_symmetric_requant,
 }
 
 

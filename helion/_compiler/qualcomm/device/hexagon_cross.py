@@ -208,6 +208,10 @@ def build_fingerprint(
         # attention sources; a change to their source must invalidate the object.
         "resident_layernorm_native_sha256": _sha256_file(
             d / "helion_resident_layernorm_native.c"),
+        # F-A7.3: additive symmetric production requant mode 529 is a separate
+        # native TU and must invalidate every resident skel when it changes.
+        "resident_symmetric_requant_native_sha256": _sha256_file(
+            d / "helion_resident_symmetric_requant_native.c"),
         # F-A3.9: the DSP-side cache-maintenance layer is #included (with IMPL)
         # into skel_wrapper.c and compiled into every resident object; since
         # wrapper_sha256 hashes only skel_wrapper.c and not its transitive
@@ -316,6 +320,9 @@ def cross_compile_skel(
         # 527 LN->u8 requant, own TU) link into every resident skel; 527 forwards
         # to the frozen helion_resident_requant_u8 core in the same object.
         d / "helion_resident_layernorm_native.c",
+        # F-A7.3: production-compatible symmetric per-token requant (mode 529)
+        # lives in a new TU. Frozen asymmetric mode 516 remains untouched.
+        d / "helion_resident_symmetric_requant_native.c",
     ]
     if not omit_adapter_c:
         sources.append(adapter_path)

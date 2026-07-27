@@ -175,6 +175,11 @@ RESIDENT_KERNEL_MODES = {
     # untouched) NOR 516 itself. Mode 518 stays DELETED and must never be bound.
     "f_a6_layernorm_f32": 528,  # shape-generic fp32 LayerNorm (biased var, eps 1e-5)
     "f_a6_ln_requant_u8": 527,  # LN out fp32[1,768] -> u8 envelope, forwards to 516
+    # F-A7.3 production-seam prerequisite. 529 is the next unoccupied resident
+    # selector after the existing 1/2 and 513-528 bindings (518 stays deleted).
+    # It is a semantic twin of production's DEFAULT symmetric per-token bridge,
+    # not an alias for asymmetric mode 516.
+    "f_a7_symmetric_requant_u8": 529,
 }
 # the set of selectors the DSP dispatcher actually honors (0 is not among them).
 RESIDENT_VALID_MODES = frozenset(RESIDENT_KERNEL_MODES.values())
