@@ -72,6 +72,32 @@ class ResidentRoute:
 
 
 @dataclass
+class ResidentTensor:
+    """A resident fp32 value with NO quantization envelope.
+
+    The second resident kind. ``ResidentActivation`` is a mode-516/527 u8
+    envelope carrying its own qparams; this is a plain fp32 buffer -- what a
+    LayerNorm consumes and produces. Keeping them as distinct types is
+    deliberate: a requant op must not be handed an envelope and a projection
+    must not be handed raw fp32, and a wrong kind has to fail loudly rather than
+    be reinterpreted. Like ``ResidentActivation`` this is an ownership handle,
+    not residency evidence.
+    """
+
+    _tensor: HexagonTensor
+    _context: HexagonDeviceContext
+    m: int
+    n: int
+
+    @property
+    def released(self) -> bool:
+        return self._tensor.released
+
+    def release(self) -> None:
+        self._tensor.release()
+
+
+@dataclass
 class ResidentActivation:
     """A mode-516 asymmetric envelope retained in one resident context.
 
@@ -527,6 +553,161 @@ class HexagonDeviceRunner:
                 bias_view.release()
             if ingress is not None and not ingress.released:
                 ingress.release()
+
+    # ------------------------------------------------------------------
+    # F-A11.2a: resident LayerNorm (528) and LN requant (527).
+    #
+    # These are independent ops, not a composite: mode 528's fp32 output is a
+    # value in its own right (FB7 anchors ln1_out/ln2_out) and mode 527's
+    # envelope is another (ln1_envelope/ln2_envelope). Fusing them would hide
+    # the boundary between two separately frozen anchors.
+    #
+    # The kernels are issued here, in the production runner, through the same
+    # ``ctx.invoke_resident`` + ``resident_abi.resident_mode_for`` path the
+    # 513/514/516 route uses. No proof driver is imported: the board-free
+    # ``resident_layernorm_ref`` / ``resident_layernorm_native`` modules were
+    # read as reference for the operand contract and are NOT called.
+    # ------------------------------------------------------------------
+    def resident_fp32_from_host(self, host: np.ndarray) -> ResidentTensor:
+        """The deliberate fp32 ingress: one H2D, returns a resident fp32 value."""
+        x = np.ascontiguousarray(host, dtype=np.float32)
+        if x.ndim != 2:
+            raise DeviceRunnerError(
+                f"resident fp32 ingress needs a 2-D [M,N] array, got {x.shape}"
+            )
+        ctx = self._resident_context_for_call()
+        allocator = HexagonAllocator(ctx)
+        m, n = x.shape
+        tensor = allocator.copy_from_host(x.tobytes(), (m, n), "fp32")
+        return ResidentTensor(tensor, ctx, m, n)
+
+    def resident_layernorm(
+        self,
+        x: ResidentTensor,
+        gamma: np.ndarray,
+        beta: np.ndarray,
+        *,
+        eps: float,
+    ) -> ResidentTensor:
+        """Mode 528: strict-fp32 LayerNorm over the last dim of a resident value.
+
+        ``gamma``/``beta`` are ordinary [N] operands staged as resident buffers,
+        so one shape-generic kernel serves ln_1 and ln_2. ``eps`` rides the
+        invoke signature. The input is NOT released here: its owner decides.
+        """
+        if not isinstance(x, ResidentTensor):
+            raise DeviceRunnerError(
+                f"resident LayerNorm consumes a ResidentTensor, got {type(x).__name__}"
+            )
+        if x.released:
+            raise DeviceRunnerError("resident LayerNorm input has been released")
+        ctx = x._context
+        if ctx is not self._resident_context_for_call():
+            raise DeviceRunnerError(
+                "resident tensor belongs to another session/context"
+            )
+        g = np.ascontiguousarray(gamma, dtype=np.float32).reshape(-1)
+        b = np.ascontiguousarray(beta, dtype=np.float32).reshape(-1)
+        if g.shape[0] != x.n or b.shape[0] != x.n:
+            raise DeviceRunnerError(
+                f"gamma/beta length {g.shape[0]}/{b.shape[0]} != last dim {x.n}"
+            )
+        allocator = HexagonAllocator(ctx)
+        gamma_t = beta_t = out = None
+        try:
+            gamma_t = allocator.copy_from_host(g.tobytes(), (x.n,), "fp32")
+            beta_t = allocator.copy_from_host(b.tobytes(), (x.n,), "fp32")
+            out = allocator.empty((x.m, x.n), "fp32")
+            ctx.invoke_resident(
+                "f_a6_layernorm_f32",
+                [x._tensor.desc(), gamma_t.desc(), beta_t.desc()],
+                out.desc(),
+                mode=resident_abi.resident_mode_for("f_a6_layernorm_f32"),
+                M=x.m,
+                N=x.n,
+                K=0,
+                eps=float(eps),
+            )
+            return ResidentTensor(out, ctx, x.m, x.n)
+        except Exception:
+            if out is not None and not out.released:
+                out.release()
+            raise
+        finally:
+            for t in (gamma_t, beta_t):
+                if t is not None and not t.released:
+                    t.release()
+
+    def resident_ln_requant(self, x: ResidentTensor) -> ResidentActivation:
+        """Mode 527: resident fp32 [M,N] -> the u8 activation envelope.
+
+        Own build identity; forwards to the frozen 516 requant core. Produces a
+        ``ResidentActivation`` -- the kind a projection can consume. The input is
+        NOT released here.
+        """
+        if not isinstance(x, ResidentTensor):
+            raise DeviceRunnerError(
+                f"resident LN requant consumes a ResidentTensor, got "
+                f"{type(x).__name__}"
+            )
+        if x.released:
+            raise DeviceRunnerError("resident LN requant input has been released")
+        ctx = x._context
+        if ctx is not self._resident_context_for_call():
+            raise DeviceRunnerError(
+                "resident tensor belongs to another session/context"
+            )
+        allocator = HexagonAllocator(ctx)
+        out = allocator.empty((x.m * x.n + x.m * 8,), "uint8")
+        try:
+            ctx.invoke_resident(
+                "f_a6_ln_requant_u8",
+                [x._tensor.desc()],
+                out.desc(),
+                mode=resident_abi.resident_mode_for("f_a6_ln_requant_u8"),
+                M=x.m,
+                N=x.n,
+                K=0,
+            )
+        except Exception:
+            if not out.released:
+                out.release()
+            raise
+        return ResidentActivation(out, ctx, x.m, x.n)
+
+    def materialize_resident_fp32(
+        self, tensor: ResidentTensor, *, release: bool = True
+    ) -> np.ndarray:
+        """Terminal D2H for a resident fp32 value (no dequantization)."""
+        if not isinstance(tensor, ResidentTensor):
+            raise DeviceRunnerError(
+                f"expected a ResidentTensor, got {type(tensor).__name__}"
+            )
+        if tensor.released:
+            raise DeviceRunnerError("resident fp32 tensor has been released")
+        raw = HexagonAllocator(tensor._context).copy_to_host(tensor._tensor)
+        out = np.frombuffer(raw, dtype=np.float32).reshape(tensor.m, tensor.n).copy()
+        if release:
+            tensor.release()
+        return out
+
+    def materialize_resident_envelope_bytes(
+        self, activation: ResidentActivation, *, release: bool = True
+    ) -> bytes:
+        """Terminal D2H returning the envelope BYTES exactly as the device wrote
+        them (u8[M,N] || azp int32[M] || ascale fp32[M]).
+
+        ``materialize_resident`` dequantizes on the host and returns a float
+        tensor; the FB7 envelope anchors are hashes of the raw device bytes, so
+        they need this instead. Same single-D2H discipline.
+        """
+        if activation.released:
+            raise DeviceRunnerError("resident envelope has been released")
+        raw = HexagonAllocator(activation._context).copy_to_host(
+            activation._envelope)
+        if release:
+            activation.release()
+        return bytes(raw)
 
     def materialize_resident(
         self, activation: ResidentActivation, *, release: bool = True
