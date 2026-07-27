@@ -1297,6 +1297,27 @@ def _b74_descriptor(desc) -> dict:
     }
 
 
+# The FROZEN cross-layer descriptor-handoff contract is exactly
+# ``{fd, offset, bytes, shape, strides}`` -- no ``generation`` (that field lives
+# in the identity verdict only), and the byte-count field is named ``bytes``,
+# NOT ``span`` (``_b74_descriptor``'s ``span`` is the separate F-B7.4 resident
+# record and is never substituted for the contract name here). This helper is
+# what the cross-layer ``descriptor`` verdict is built from, for the seam and
+# for any real counterexample alike.
+_XLAYER_DESCRIPTOR_FIELDS = ("fd", "offset", "bytes", "shape", "strides")
+
+
+def _xlayer_descriptor(desc) -> dict:
+    """The frozen cross-layer descriptor-handoff record for one wire operand."""
+    return {
+        "fd": desc.fd,
+        "offset": desc.byte_offset,
+        "bytes": desc.logical_bytes,
+        "shape": tuple(desc.shape),
+        "strides": tuple(desc.strides),
+    }
+
+
 def _run_full_block_token_arm(module, pool, fixture, x0_bytes, s_k_slab,
                               s_v_slab, w, k_slab_dt, v_slab_dt,
                               append_pos, logical_len):
@@ -2340,6 +2361,23 @@ def run_full_block_cross_layer_chain(
         for (s_k, s_v, _, _) in kv_slabs]
     n_checked_out_before_window = pool.stats()["n_checked_out"]
 
+    # A COMPLETE, REAL counterexample from a distinct backend allocation: a live
+    # KV slab (layer-0 K). Both records are read straight off the real tensor --
+    # the full descriptor {fd,offset,bytes,shape,strides} for the descriptor
+    # verdict, and the full identity triple {fd,allocation_id,generation} for the
+    # identity verdict -- so neither judgement is exercised with a hand-picked
+    # partial field set.
+    _decoy_s_k = kv_slabs[0][0]
+    _d_decoy = _decoy_s_k.desc()
+    counterexample_other_allocation = {
+        "descriptor": _xlayer_descriptor(_d_decoy),
+        "identity": {
+            "fd": _d_decoy.fd,
+            "allocation_id": _decoy_s_k.storage.allocation_id,
+            "generation": _d_decoy.mapping_generation,
+        },
+    }
+
     # --- layer-0: acquire x0 + H2D the segment input; leave block_out resident.
     boundary_before_evt = session.event_log.mark()
     r0 = _run_full_block_layer_arm(
@@ -2353,6 +2391,31 @@ def run_full_block_cross_layer_chain(
 
     # --- layer-1: thread layer-0's device block_out as x0 (no H2D); final D2H.
     carry_s_x0 = r0["s_block_out"]
+    # A GENUINE second descriptor of the SAME seam storage, captured while it is
+    # live (between L0's close and L1's open): a flattened (M*HIDDEN,) view of the
+    # identical allocation. It shares fd / allocation_id / generation with the
+    # seam (storage identity is continuous) but has a DIFFERENT descriptor
+    # geometry (shape/strides), so it is the witness that separates the two
+    # judgements: it must satisfy storage-identity continuity yet fail the full
+    # cross-layer descriptor handoff. Released immediately so it adds no lifetime.
+    # Tightening (c): RECORD the witness's local footprint so it can be checked
+    # once tests run. Bracket it with real event marks and a pool snapshot taken
+    # IMMEDIATELY before and after view()+desc()+release(). The mechanism reason
+    # to EXPECT both deltas to be 0 is that view() allocates nothing
+    # (offset-only), desc() only reads, and release() only decrefs a Storage
+    # still referenced by carry_s_x0 -- so no _request, no buffer_release, no
+    # pool acquire/recycle fires. The recorded deltas turn "immediate release
+    # adds no observation" from an assumption into something the recorder
+    # verifies; the FULL 42-event / last-consumer / reacquire / allocation /
+    # high-water observables are attested by the cross-layer full regression, not
+    # by this local bracket.
+    witness_evt_before = session.event_log.mark()
+    witness_pool_before = pool.stats()["n_checked_out"]
+    witness_view = carry_s_x0.view((_M * _HIDDEN,), byte_offset=0)
+    d_witness = witness_view.desc()
+    witness_view.release()
+    witness_evt_after = session.event_log.mark()
+    witness_pool_after = pool.stats()["n_checked_out"]
     r1 = _run_full_block_layer_arm(
         module, pool, w_per_layer[1], kv_slabs[1][0], kv_slabs[1][1],
         kv_slabs[1][2], kv_slabs[1][3], carry_s_x0=carry_s_x0,
@@ -2395,30 +2458,44 @@ def run_full_block_cross_layer_chain(
     o0, o1 = oracle["l0"], oracle["l1"]
 
     # ---- assemble the observed dict ----
-    # The cross-layer alias: layer-0's block_out descriptor (captured during L0's
-    # run, at its I21) vs layer-1's x0 descriptor (captured during L1's run, at
-    # its I1). They are the SAME resident storage threaded across the seam, so
-    # fd / allocation_id / generation are equal by construction -- the point the
-    # alias proves is that NO copy / re-acquire / H2D happened between them (also
-    # attested independently by l1_x0_reacquired / l1_x0_h2d_issued below). The
-    # wire descriptor (.desc()) carries fd + mapping_generation; allocation_id is
-    # storage identity. HexagonStorage.allocation_id is a backend-assigned STRING
-    # tag; the alias records the storage's stable integer object identity so the
-    # equality-of-alias assertion reads a single int-typed field that is equal iff
-    # both layers point at the SAME storage object (the seam).
+    # The cross-layer seam is verified by TWO independent judgements over the SAME
+    # threaded storage -- never one mixed boolean:
+    #
+    #   (1) STORAGE-IDENTITY CONTINUITY -- {fd, allocation_id, generation}: the
+    #       three fields that name the backend allocation itself. Read verbatim
+    #       off the carried storage: fd (int) and generation (int) are the raw
+    #       backend descriptor fields (.desc() -> fd + mapping_generation);
+    #       allocation_id is the backend-assigned tag from
+    #       HexagonStorage.allocation_id -- an OPAQUE backend value (a string in
+    #       the off-board/production contract) recorded as-is, NEVER a Python
+    #       object id, hash, re-numbering, or a value parsed for its textual form.
+    #       Equal L0==L1 iff no copy / re-acquire / H2D happened at the seam.
+    #
+    #   (2) CROSS-LAYER DESCRIPTOR HANDOFF -- the FROZEN {fd, offset, bytes,
+    #       shape, strides} contract (no ``generation``; ``bytes`` not ``span``):
+    #       the full wire descriptor L1 consumes must be the
+    #       complete geometry L0 emitted. A second descriptor of the SAME
+    #       allocation with different geometry (the flattened witness above)
+    #       satisfies (1) but MUST fail (2); geometry is never inferred from
+    #       identity.
+    #
+    # Both records come straight from the live descriptors; the witness is a real
+    # alternate descriptor of the seam storage (same allocation, different shape).
     d_l0_block = r0["d_block_out"]       # layer-0's block_out (its I21 output)
     d_l1_x0 = r1["d_x0_first"]           # layer-1's x0 (its I1 input) == carry
-    alias_allocation_id = id(carry_s_x0.storage)
-    alias_l0 = {
+    identity_l0 = {
         "fd": d_l0_block.fd,
-        "allocation_id": alias_allocation_id,
+        "allocation_id": carry_s_x0.storage.allocation_id,
         "generation": d_l0_block.mapping_generation,
     }
-    alias_l1 = {
+    identity_l1 = {
         "fd": d_l1_x0.fd,
-        "allocation_id": alias_allocation_id,
+        "allocation_id": carry_s_x0.storage.allocation_id,
         "generation": d_l1_x0.mapping_generation,
     }
+    descriptor_l0 = _xlayer_descriptor(d_l0_block)
+    descriptor_l1 = _xlayer_descriptor(d_l1_x0)
+    descriptor_witness = _xlayer_descriptor(d_witness)  # same alloc, diff geom
     l0_block_out_sha = _sha(r0["block_out"])
     # layer-1's x0 IS layer-0's block_out storage threaded across the seam, so
     # the bytes L1 consumes are exactly r0["block_out"] (board-free read of the
@@ -2439,12 +2516,29 @@ def run_full_block_cross_layer_chain(
         ],
     }
     cross_layer = {
-        "alias": {
-            "l0_block_out": alias_l0,
-            "l1_x0": alias_l1,
-            "byte_sha_equal": l1_x0_sha == l0_block_out_sha,
-            "l1_x0_sha": l1_x0_sha,
+        # (1) storage-identity continuity: the backend-allocation triple.
+        "identity": {
+            "l0_block_out": identity_l0,
+            "l1_x0": identity_l1,
+            # A second descriptor of the SAME seam storage (flattened view): its
+            # backend identity triple is IDENTICAL -- continuity holds even when
+            # the descriptor geometry differs. Recorded so a recorder can prove
+            # (1) passes on the witness while (2) fails.
+            "witness_same_allocation": {
+                "fd": d_witness.fd,
+                "allocation_id": carry_s_x0.storage.allocation_id,
+                "generation": d_witness.mapping_generation,
+            },
         },
+        # (2) full cross-layer descriptor handoff: complete wire geometry.
+        "descriptor": {
+            "l0_block_out": descriptor_l0,
+            "l1_x0": descriptor_l1,
+            # Same allocation, DIFFERENT geometry: must be rejected by (2).
+            "witness_same_allocation": descriptor_witness,
+        },
+        "byte_sha_equal": l1_x0_sha == l0_block_out_sha,
+        "l1_x0_sha": l1_x0_sha,
         "l0_block_out_last_consumer": _L1_LAST_CONSUMER,
         "l1_x0_reacquired": r1["x0_reacquired"],
         "l1_x0_h2d_issued": r1["x0_h2d_issued"],
@@ -2452,6 +2546,19 @@ def run_full_block_cross_layer_chain(
             "h2d_count": inter_h2d,
             "d2h_count": inter_d2h,
         },
+        # Tightening (c) evidence: the flat-view witness's LOCAL footprint --
+        # the event count and pool check-out count measured across its own
+        # bracket. Expected 0/0 (view/desc/release are refcount-neutral), to be
+        # confirmed once tests run. The frozen 42-event trace / allocation /
+        # high-water observables are covered by the full regression, not here.
+        "witness_perturbation": {
+            "event_delta": witness_evt_after - witness_evt_before,
+            "pool_checkout_delta": witness_pool_after - witness_pool_before,
+        },
+        # A COMPLETE, REAL record from a DIFFERENT backend allocation (a live KV
+        # slab): full descriptor for the descriptor verdict, full identity triple
+        # for the identity verdict. Both judgements reject it.
+        "counterexample_other_allocation": counterexample_other_allocation,
     }
     # Whole-segment transfer counts DERIVED from the request-event slice.
     seg_h2d_count = _event_count(
@@ -2479,6 +2586,7 @@ def run_full_block_cross_layer_chain(
             slabs.append({
                 "fd": s.storage.fd,
                 "allocation_id": s.storage.allocation_id,
+                "generation": s.storage.generation,
                 "nbytes": s.storage.nbytes,
                 "capacity": _CAP,
                 "append_pos": _APPEND_POS,

@@ -90,8 +90,18 @@ _L1_ATTN_OUT_SHA = "eaa9fd8cd37b93f6a75671f52b8c001561587bb9ce6fa97e967991da885c
 _L1_LN1_OUT_SHA = "2415f2988de50df40255adfb97241d78d247f56a2a450eb4aed86f80bd16dbea"
 _L1_LN2_OUT_SHA = "f0097aa59cb7c0e8b5ddca24b866b59800332fed16af54220f9f89ec1b675b1f"
 
-# Cross-layer descriptor-identity fields + last consumer of L0 block_out.
-_ALIAS_FIELDS = ("fd", "allocation_id", "generation")
+# The seam is verified by TWO independent judgements, never one mixed boolean:
+#   (1) storage-identity continuity -- the backend-allocation triple;
+#   (2) full cross-layer descriptor handoff -- the complete wire geometry.
+# A second descriptor of the SAME allocation with different geometry must pass
+# (1) and fail (2). allocation_id is an OPAQUE backend value: it is compared for
+# raw equality only, never parsed for a textual form (no ``blk<N>`` shape rule).
+# The descriptor-handoff contract is EXACTLY {fd,offset,bytes,shape,strides}:
+# ``generation`` belongs to identity only and is never mixed in here, and the
+# byte-count field is named ``bytes`` (never ``span`` -- a field-name near-miss
+# does not satisfy the frozen contract).
+_IDENTITY_FIELDS = ("fd", "allocation_id", "generation")
+_DESCRIPTOR_FIELDS = ("fd", "offset", "bytes", "shape", "strides")
 _L0_BLOCK_OUT_LAST_CONSUMER = "l1_residual_add(519)"
 # The pure-HF layer-1 input at this position is CLOSE but NOT byte-identical to
 # the quantized device layer-0 output -- freezing this inequality forbids a future
@@ -171,22 +181,59 @@ class TestCrossLayerTrace(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# (b) cross-layer descriptor alias + whole-segment transfer.
+# (b1) STORAGE-IDENTITY CONTINUITY -- the backend-allocation triple only.
+#      This judgement answers ONLY "is L1's x0 the SAME backend allocation as
+#      L0's block_out". It never inspects geometry, and allocation_id is
+#      compared as an opaque value (raw equality), never parsed for a form.
 # ---------------------------------------------------------------------------
-class TestCrossLayerAlias(unittest.TestCase):
-    def test_l0_block_out_is_l1_x0_same_descriptor(self):
-        obs = _run_chain()
-        alias = obs["cross_layer"]["alias"]
-        for field in _ALIAS_FIELDS:
-            self.assertEqual(
-                alias["l0_block_out"][field], alias["l1_x0"][field],
-                f"cross-layer descriptor field {field!r} must match")
+def _identity_matches(a, b):
+    return all(a[f] == b[f] for f in _IDENTITY_FIELDS)
 
-    def test_l1_x0_byte_sha_equals_l0_block_out_sha(self):
+
+def _descriptor_matches(a, b):
+    return all(a[f] == b[f] for f in _DESCRIPTOR_FIELDS)
+
+
+class TestStorageIdentityContinuity(unittest.TestCase):
+    def test_l1_x0_is_same_backend_allocation_as_l0_block_out(self):
         obs = _run_chain()
-        alias = obs["cross_layer"]["alias"]
-        self.assertTrue(alias["byte_sha_equal"])
-        self.assertEqual(alias["l1_x0_sha"], _L0_BLOCK_OUT_SHA)
+        ident = obs["cross_layer"]["identity"]
+        self.assertTrue(_identity_matches(ident["l0_block_out"], ident["l1_x0"]))
+
+    def test_identity_fields_are_raw_backend_values_not_object_id(self):
+        # fd + generation are the raw wire-descriptor ints; allocation_id is the
+        # backend's own opaque allocation tag recorded verbatim (NOT a Python
+        # object id / hash / re-numbering). We assert only TYPE + raw equality --
+        # never the textual form of the opaque id.
+        obs = _run_chain()
+        ident = obs["cross_layer"]["identity"]
+        for side in ("l0_block_out", "l1_x0"):
+            self.assertIsInstance(ident[side]["fd"], int)
+            self.assertIsInstance(ident[side]["generation"], int)
+        # allocation_id equality is what carries the seam claim; it is the SAME
+        # opaque object on both sides.
+        self.assertEqual(
+            ident["l0_block_out"]["allocation_id"],
+            ident["l1_x0"]["allocation_id"])
+
+    def test_different_real_allocation_breaks_continuity(self):
+        # A DIFFERENT REAL backend allocation (a live KV slab), recorded as a
+        # COMPLETE identity triple straight off the tensor -- not a hand-picked
+        # subset, no arithmetic, no object address, no synthetic value. Its
+        # distinct allocation means continuity must be rejected.
+        obs = _run_chain()
+        ident = obs["cross_layer"]["identity"]
+        decoy = obs["cross_layer"]["counterexample_other_allocation"]["identity"]
+        self.assertEqual(set(decoy), set(_IDENTITY_FIELDS))
+        self.assertNotEqual(
+            decoy["allocation_id"], ident["l1_x0"]["allocation_id"])
+        self.assertFalse(_identity_matches(ident["l0_block_out"], decoy))
+
+    def test_byte_sha_equals_l0_block_out_sha(self):
+        obs = _run_chain()
+        cl = obs["cross_layer"]
+        self.assertTrue(cl["byte_sha_equal"])
+        self.assertEqual(cl["l1_x0_sha"], _L0_BLOCK_OUT_SHA)
 
     def test_l0_block_out_last_consumer_is_l1_residual(self):
         obs = _run_chain()
@@ -196,9 +243,9 @@ class TestCrossLayerAlias(unittest.TestCase):
 
     def test_l1_input_not_reacquired_and_not_h2d(self):
         obs = _run_chain()
-        alias = obs["cross_layer"]
-        self.assertFalse(alias["l1_x0_reacquired"])
-        self.assertFalse(alias["l1_x0_h2d_issued"])
+        cl = obs["cross_layer"]
+        self.assertFalse(cl["l1_x0_reacquired"])
+        self.assertFalse(cl["l1_x0_h2d_issued"])
 
     def test_inter_layer_boundary_zero_transfer(self):
         obs = _run_chain()
@@ -206,14 +253,105 @@ class TestCrossLayerAlias(unittest.TestCase):
         self.assertEqual(b["h2d_count"], _INTER_LAYER_H2D)
         self.assertEqual(b["d2h_count"], _INTER_LAYER_D2H)
 
-    def test_alias_predicate_discriminates(self):
+
+# ---------------------------------------------------------------------------
+# (b2) FULL CROSS-LAYER DESCRIPTOR HANDOFF -- the complete wire geometry.
+#      A separate judgement: the descriptor L1 consumes must equal, field for
+#      field, the descriptor L0 emitted -- the frozen contract
+#      {fd,offset,bytes,shape,strides}. Geometry is checked directly, never
+#      inferred from identity, and ``generation`` is NOT part of it.
+# ---------------------------------------------------------------------------
+class TestCrossLayerDescriptorHandoff(unittest.TestCase):
+    def test_l1_x0_descriptor_equals_l0_block_out_descriptor(self):
         obs = _run_chain()
-        alias = copy.deepcopy(obs["cross_layer"]["alias"])
-        # Break the alias: a copy would give a DIFFERENT allocation_id.
-        alias["l1_x0"]["allocation_id"] += 1
-        matched = all(
-            alias["l0_block_out"][f] == alias["l1_x0"][f] for f in _ALIAS_FIELDS)
-        self.assertFalse(matched)
+        d = obs["cross_layer"]["descriptor"]
+        for field in _DESCRIPTOR_FIELDS:
+            self.assertEqual(
+                d["l0_block_out"][field], d["l1_x0"][field],
+                f"cross-layer descriptor field {field!r} must match")
+
+    def test_descriptor_fields_are_the_frozen_contract(self):
+        # The wire descriptor carries EXACTLY {fd,offset,bytes,shape,strides}:
+        # no ``generation`` (identity-only), and ``bytes`` -- not ``span``.
+        obs = _run_chain()
+        d = obs["cross_layer"]["descriptor"]
+        for side in ("l0_block_out", "l1_x0", "witness_same_allocation"):
+            self.assertEqual(set(d[side]), set(_DESCRIPTOR_FIELDS))
+            self.assertNotIn("generation", d[side])
+            self.assertNotIn("span", d[side])
+
+    def test_different_real_allocation_is_rejected(self):
+        # A DIFFERENT real allocation (a live KV slab), recorded as a COMPLETE
+        # real descriptor {fd,offset,bytes,shape,strides} -- not a partial field
+        # splice onto the seam. Its distinct fd/geometry means the descriptor
+        # handoff must reject it.
+        obs = _run_chain()
+        d = obs["cross_layer"]["descriptor"]
+        decoy = obs["cross_layer"]["counterexample_other_allocation"]["descriptor"]
+        self.assertEqual(set(decoy), set(_DESCRIPTOR_FIELDS))
+        self.assertNotEqual(decoy["fd"], d["l0_block_out"]["fd"])
+        self.assertFalse(_descriptor_matches(d["l0_block_out"], decoy))
+
+
+# ---------------------------------------------------------------------------
+# (b3) THE WITNESS: one storage, two descriptors. A second REAL descriptor of
+#      the SAME seam allocation (a flattened view) must PASS storage-identity
+#      continuity and FAIL the full descriptor handoff. This is what forbids
+#      collapsing the two judgements into a single alias boolean.
+# ---------------------------------------------------------------------------
+class TestSameAllocationDifferentDescriptorWitness(unittest.TestCase):
+    def test_witness_passes_identity_continuity(self):
+        obs = _run_chain()
+        ident = obs["cross_layer"]["identity"]
+        self.assertTrue(
+            _identity_matches(ident["l0_block_out"],
+                              ident["witness_same_allocation"]))
+
+    def test_witness_fails_descriptor_handoff(self):
+        obs = _run_chain()
+        d = obs["cross_layer"]["descriptor"]
+        # Same allocation, DIFFERENT geometry -> the full descriptor handoff
+        # must reject it even though identity continuity holds.
+        self.assertFalse(
+            _descriptor_matches(d["l0_block_out"],
+                                d["witness_same_allocation"]))
+
+    def test_witness_is_a_real_geometry_difference(self):
+        # The witness genuinely differs in geometry (shape/strides), not merely a
+        # renamed field: at least one of the descriptor geometry fields differs.
+        obs = _run_chain()
+        d = obs["cross_layer"]["descriptor"]
+        geometry = ("offset", "bytes", "shape", "strides")
+        differs = any(
+            d["l0_block_out"][f] != d["witness_same_allocation"][f]
+            for f in geometry)
+        self.assertTrue(differs)
+
+    def test_identity_and_descriptor_are_not_the_same_verdict(self):
+        # The two judgements must be able to DISAGREE: identity says "same
+        # allocation", descriptor says "not the same handoff". If a single
+        # boolean stood in for both, this pair could never diverge.
+        obs = _run_chain()
+        ident = obs["cross_layer"]["identity"]
+        d = obs["cross_layer"]["descriptor"]
+        identity_ok = _identity_matches(
+            ident["l0_block_out"], ident["witness_same_allocation"])
+        descriptor_ok = _descriptor_matches(
+            d["l0_block_out"], d["witness_same_allocation"])
+        self.assertTrue(identity_ok)
+        self.assertFalse(descriptor_ok)
+        self.assertNotEqual(identity_ok, descriptor_ok)
+
+    def test_witness_event_and_pool_checkout_deltas_are_zero(self):
+        # Tightening (c), NARROW scope: the flat-view witness adds no request
+        # event and no pool check-out across its own local bracket. This checks
+        # exactly those two deltas -- the full 42-event trace, last-consumer,
+        # reacquire, allocation/high-water and transfer counts are covered by the
+        # cross-layer + A6.1/A6.3/A6.4/A6.5 regressions, not restated here.
+        obs = _run_chain()
+        wp = obs["cross_layer"]["witness_perturbation"]
+        self.assertEqual(wp["event_delta"], 0)
+        self.assertEqual(wp["pool_checkout_delta"], 0)
 
 
 class TestSegmentTransfer(unittest.TestCase):
