@@ -43,8 +43,15 @@ def _blob_and_inputs(dtype, K, N, M, seed):
 
 class TestArtifactIdentityTable(unittest.TestCase):
     def test_one_partial_id_reused_across_four_shapes(self):
-        for dtype, pid in (("q8", "e654b0ccb69d8b9e303d31b69e49404c"),
-                           ("q4", "807eb63ccc5d9c3c2d25fa0a04bab0ad")):
+        # The invariant here is REUSE -- one partial id shared by all four
+        # shapes -- not the id's literal value. Pinning the value belongs to
+        # test_identity_matches_a_fresh_rebuild, which compares against an
+        # actual rebuild and is therefore strictly stronger than a literal.
+        # Reading it from the module also keeps this assertion coupled to the
+        # constant it is about (a literal here would be the
+        # LEDGER_CONSTANT_DECOUPLED_FROM_ASSERTION shape).
+        for dtype in ("q8", "q4"):
+            pid = pdm.CORRECTED_PARTIAL_BUILD_ID[dtype]
             t = pdm.artifact_identity_table(dtype)
             self.assertTrue(t["partial_build_id_reused_across_shapes"])
             self.assertEqual(t["distinct_partial_build_ids"], [pid])
