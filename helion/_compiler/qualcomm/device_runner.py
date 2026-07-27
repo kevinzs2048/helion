@@ -772,6 +772,92 @@ class HexagonDeviceRunner:
             raise
         return ResidentTensor(out, ctx, a.m, a.n)
 
+    def resident_projection(
+        self, act: ResidentActivation, handle: api.PackedWeightHandle
+    ) -> ResidentTensor:
+        """Mode 513: the c_fc-stage Q8 projection -> PRE-BIAS fp32 [M,N].
+
+        Same operand contract as 517; a separate public entry because 513 and
+        517 are distinct kernel identities serving different stages of the MLP.
+        """
+        return self._resident_q8_projection(
+            act, handle, "f_a3_q8_projection_m1"
+        )
+
+    def resident_bias_add(
+        self, x: ResidentTensor, bias: np.ndarray
+    ) -> ResidentTensor:
+        """Mode 514: add an fp32 bias [N] to a resident fp32 [M,N]."""
+        if not isinstance(x, ResidentTensor):
+            raise DeviceRunnerError(
+                f"bias add consumes a ResidentTensor, got {type(x).__name__}"
+            )
+        if x.released:
+            raise DeviceRunnerError("bias add input has been released")
+        ctx = x._context
+        if ctx is not self._resident_context_for_call():
+            raise DeviceRunnerError(
+                "resident tensor belongs to another session/context"
+            )
+        b = np.ascontiguousarray(bias, dtype=np.float32).reshape(-1)
+        if b.shape[0] != x.n:
+            raise DeviceRunnerError(
+                f"bias length {b.shape[0]} != N {x.n}"
+            )
+        allocator = HexagonAllocator(ctx)
+        bias_t = out = None
+        try:
+            bias_t = allocator.copy_from_host(b.tobytes(), (x.n,), "fp32")
+            out = allocator.empty((x.m, x.n), "fp32")
+            ctx.invoke_resident(
+                "f_a3_bias_add_f32",
+                [x._tensor.desc(), bias_t.desc()],
+                out.desc(),
+                mode=resident_abi.resident_mode_for("f_a3_bias_add_f32"),
+                M=x.m,
+                N=x.n,
+                K=0,
+            )
+            return ResidentTensor(out, ctx, x.m, x.n)
+        except Exception:
+            if out is not None and not out.released:
+                out.release()
+            raise
+        finally:
+            if bias_t is not None and not bias_t.released:
+                bias_t.release()
+
+    def resident_requant(self, x: ResidentTensor) -> ResidentActivation:
+        """Mode 516: the frozen asymmetric requant core, resident fp32 -> u8
+        envelope. 527 is the LN-output sibling with its own identity."""
+        if not isinstance(x, ResidentTensor):
+            raise DeviceRunnerError(
+                f"requant consumes a ResidentTensor, got {type(x).__name__}"
+            )
+        if x.released:
+            raise DeviceRunnerError("requant input has been released")
+        ctx = x._context
+        if ctx is not self._resident_context_for_call():
+            raise DeviceRunnerError(
+                "resident tensor belongs to another session/context"
+            )
+        out = HexagonAllocator(ctx).empty((x.m * x.n + x.m * 8,), "uint8")
+        try:
+            ctx.invoke_resident(
+                "f_a4_requant_u8",
+                [x._tensor.desc()],
+                out.desc(),
+                mode=resident_abi.resident_mode_for("f_a4_requant_u8"),
+                M=x.m,
+                N=x.n,
+                K=0,
+            )
+        except Exception:
+            if not out.released:
+                out.release()
+            raise
+        return ResidentActivation(out, ctx, x.m, x.n)
+
     def resident_cproj(
         self, act: ResidentActivation, handle: api.PackedWeightHandle
     ) -> ResidentTensor:
@@ -783,14 +869,32 @@ class HexagonDeviceRunner:
         NOT applied here; mode 514 does that separately, because FB5 freezes
         pre-bias and final as distinct anchors.
         """
+        return self._resident_q8_projection(
+            act, handle, "f_a4_cproj_q8_projection_m1"
+        )
+
+    def _resident_q8_projection(
+        self,
+        act: ResidentActivation,
+        handle: api.PackedWeightHandle,
+        kernel_id: str,
+    ) -> ResidentTensor:
+        """Shared body for the two Q8 projection identities (513 and 517).
+
+        in0 = activation u8 [M,K] and in2 = the qparam record are both views
+        into ``act``'s envelope; in1 is the full HPK1 blob. Bias is not applied.
+        """
         if not isinstance(act, ResidentActivation):
             raise DeviceRunnerError(
-                f"c_proj consumes a ResidentActivation, got {type(act).__name__}"
+                f"{kernel_id} consumes a ResidentActivation, got "
+                f"{type(act).__name__}"
             )
         if act.released:
-            raise DeviceRunnerError("c_proj activation has been released")
+            raise DeviceRunnerError(f"{kernel_id} activation has been released")
         if handle.layout_id != api.LAYOUT_Q8:
-            raise DeviceRunnerError("c_proj requires the frozen Q8 projection ABI")
+            raise DeviceRunnerError(
+                f"{kernel_id} requires the frozen Q8 projection ABI"
+            )
         handle.validate()
         ctx = act._context
         if ctx is not self._resident_context_for_call():
@@ -800,7 +904,7 @@ class HexagonDeviceRunner:
         m, k, n = act.m, act.k, handle.n
         if k != handle.k:
             raise DeviceRunnerError(
-                f"c_proj activation K={k} != packed weight K={handle.k}"
+                f"{kernel_id} activation K={k} != packed weight K={handle.k}"
             )
         allocator = HexagonAllocator(ctx)
         act_view = qparam_view = weight_view = bias_view = out = None
@@ -812,12 +916,10 @@ class HexagonDeviceRunner:
             )
             out = allocator.empty((m, n), "fp32")
             ctx.invoke_resident(
-                "f_a4_cproj_q8_projection_m1",
+                kernel_id,
                 [act_view.desc(), weight_view.desc(), qparam_view.desc()],
                 out.desc(),
-                mode=resident_abi.resident_mode_for(
-                    "f_a4_cproj_q8_projection_m1"
-                ),
+                mode=resident_abi.resident_mode_for(kernel_id),
                 M=m,
                 N=n,
                 K=k,
