@@ -1423,6 +1423,59 @@ class HexagonDeviceRunner:
             if bias_t is not None and not bias_t.released:
                 bias_t.release()
 
+    def resident_bias_add_resident(
+        self, x: ResidentTensor, weights: ResidentWeights
+    ) -> ResidentTensor:
+        """Mode 514 reading the bias from the weight arena instead of the host.
+
+        Same kernel identity and operand order as ``resident_bias_add``; the
+        only difference is that the bias descriptor points into the arena the
+        projection's weight already lives in. A full GPT-2 decode step performs
+        48 bias adds, so staging each bias per call would put 48 parameter H2D
+        transfers inside the hot window -- the same defect the LayerNorm
+        parameter arena removed for gamma/beta.
+        """
+        if not isinstance(x, ResidentTensor):
+            raise DeviceRunnerError(
+                f"bias add consumes a ResidentTensor, got {type(x).__name__}"
+            )
+        if x.released:
+            raise DeviceRunnerError("bias add input has been released")
+        if weights.released:
+            raise DeviceRunnerError("weight arena has been released")
+        ctx = x._context
+        if ctx is not self._resident_context_for_call():
+            raise DeviceRunnerError(
+                "resident tensor belongs to another session/context"
+            )
+        if weights._context is not ctx:
+            raise DeviceRunnerError(
+                "weight arena belongs to another session/context"
+            )
+        _, bias_t = weights.views()
+        if bias_t is None:
+            raise DeviceRunnerError("weight arena entry carries no bias")
+        if weights.bias_elements != x.n:
+            raise DeviceRunnerError(
+                f"bias length {weights.bias_elements} != N {x.n}"
+            )
+        out = HexagonAllocator(ctx).empty((x.m, x.n), "fp32")
+        try:
+            ctx.invoke_resident(
+                "f_a3_bias_add_f32",
+                [x._tensor.desc(), bias_t.desc()],
+                out.desc(),
+                mode=resident_abi.resident_mode_for("f_a3_bias_add_f32"),
+                M=x.m,
+                N=x.n,
+                K=0,
+            )
+            return ResidentTensor(out, ctx, x.m, x.n)
+        except Exception:
+            if not out.released:
+                out.release()
+            raise
+
     def resident_requant(self, x: ResidentTensor) -> ResidentActivation:
         """Mode 516: the frozen asymmetric requant core, resident fp32 -> u8
         envelope. 527 is the LN-output sibling with its own identity."""
