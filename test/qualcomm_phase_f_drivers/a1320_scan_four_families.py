@@ -8,6 +8,16 @@ reproducible payload behind the fact that run ②'s artifacts carry NONE of the
 four evidence families the production route stamps NOT_MEASURED:
 identity / residency / adb / reply_stats.
 
+IMPORTANT -- "ABSENT" here means the *stamped opt-in evidence family* is
+absent, NOT that the artifact contains no identity content at all. The
+run (2) blobs DO carry identity-triple *component telemetry* scattered in
+ordinary request/reply/invocation fields: allocation_id, generation,
+mapping_generation, and descriptor._raw_desc_fields. That component
+telemetry is NOT the same thing as a stamped `identity` evidence family,
+and its mere presence does NOT prove residency-identity. Component-present
+!= family-stamped != residency-identity-proven; this scanner only reports
+the stamped-family axis (leaf-exact family names), never the component axis.
+
 Run with no arguments to scan the two committed run ② fixtures under
 run2_products/; pass explicit paths to scan other artifacts.
 
