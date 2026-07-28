@@ -38,6 +38,7 @@ from . import routing as rt
 from .device import abi as resident_abi
 from .device import hexagon_cross as hx
 from .device import hexagon_runner as hr
+from .device.hexagon_bridge import ChainWindowGuard
 from .device.hexagon_device_tensor import HexagonAllocator
 from .device.hexagon_device_tensor import HexagonDeviceContext
 from .device.hexagon_device_tensor import HexagonTensor
@@ -237,6 +238,13 @@ class ResidentActivation:
     m: int
     k: int
     _host_shape: tuple[int, ...] | None = None
+    # F-A13.20: the four-family evidence COLLECTED FROM the resident call that
+    # produced this envelope (identity/residency/adb/reply_stats). It is
+    # populated from the run -- never asserted by this object, which remains an
+    # ownership handle, not residency evidence. ``None`` on paths that did not
+    # run the three-kernel chain (e.g. a bare handle); off-board it degrades to
+    # a STRUCTURAL descriptor with every family NOT_MEASURED.
+    helion_route_evidence: dict | None = None
 
     @property
     def released(self) -> bool:
@@ -663,6 +671,96 @@ class HexagonDeviceRunner:
         )
         return [ResidentWeights(arena, ctx, *spec) for spec in specs]
 
+    @staticmethod
+    def _resident_call_evidence(
+        ctx: HexagonDeviceContext,
+        guard: ChainWindowGuard,
+        replies: list[dict],
+        ev_start: int | None,
+    ) -> dict:
+        """Collect the four evidence families FROM a completed resident chain.
+
+        ``replies`` is the ordered list of ``invoke_resident`` reply dicts the
+        chain returned, one per kernel that actually ran (the mode-514 bias add
+        is optional, so the list is 2 or 3 long). Nothing here asserts
+        residency:
+
+        * ``identity`` / ``residency`` are read straight off the DSP-authored
+          evidence each board reply carries -- the ``(fd, generation,
+          byte_offset, span)`` tuple of every operand, and the DSP's own proof
+          that each producer's output buffer IS the next consumer's input
+          buffer by reference (equal identity tuples across the boundary).
+        * ``adb`` is the guard's in-window spawn COUNT only. The
+          ``adb_procs_*`` process listings (which carry live lock tokens, home
+          paths, and the device ip) are NEVER stamped here.
+        * ``reply_stats`` is the session's own request-event window plus each
+          reply's ``rpc_rc``/``abi_path`` and the session id.
+
+        Off-board (``ctx.is_board`` False) there is no board to measure: the
+        guard wraps an in-process transport (its spawn count is degenerate, not
+        residency), and the numeric session carries no board reply. So EVERY
+        family degrades to ``NOT_MEASURED`` and the whole record is a
+        ``STRUCTURAL`` descriptor with ``reason="off_board"`` -- an in-process
+        model manufactures no family verdict, matching the F-A8 board-free
+        contract that no fd/count it returns participates in a verdict.
+        """
+        if not ctx.is_board:
+            return {
+                "evidence_level": "STRUCTURAL",
+                "reason": "off_board",
+                "identity": "NOT_MEASURED",
+                "residency": "NOT_MEASURED",
+                "adb": "NOT_MEASURED",
+                "reply_stats": "NOT_MEASURED",
+            }
+        boundary = guard.boundary()
+        adb = {
+            "opened_at": boundary["opened_at"],
+            "closed_at": boundary["closed_at"],
+            "adb_in_window": boundary["adb_in_window"],
+        }
+        session = ctx.session
+        reply_stats = {
+            "session_id": getattr(session, "session_id", None),
+            "invokes_collected": len(replies),
+            "rpc_rc": [r["resp"].get("rpc_rc") for r in replies],
+            "abi_path": [r["resp"].get("abi_path") for r in replies],
+        }
+        if ev_start is not None:
+            reply_stats["session_events_in_window"] = (
+                session.event_log.total() - ev_start
+            )
+        identity = []
+        for r in replies:
+            evi = r["resp"]["evidence"]
+            identity.append({
+                "kernel_id": r["kernel_id"],
+                "mode": evi.get("mode"),
+                "mapping_status": evi.get("mapping_status"),
+                "in0": resident_abi.resident_evidence_identity(evi["in0"]),
+                "out": resident_abi.resident_evidence_identity(evi["out"]),
+            })
+        residency = []
+        for i in range(len(replies) - 1):
+            producer = replies[i]["resp"]["evidence"]
+            consumer = replies[i + 1]["resp"]["evidence"]
+            prod_out = resident_abi.resident_evidence_identity(producer["out"])
+            cons_in = resident_abi.resident_evidence_identity(consumer["in0"])
+            residency.append({
+                "producer": replies[i]["kernel_id"],
+                "consumer": replies[i + 1]["kernel_id"],
+                "producer_out": prod_out,
+                "consumer_in0": cons_in,
+                "by_reference": prod_out == cons_in,
+            })
+        return {
+            "evidence_level": "MEASURED",
+            "identity": identity,
+            "residency": residency,
+            "adb": adb,
+            "reply_stats": reply_stats,
+        }
+
     def _call_resident(
         self,
         act: np.ndarray | ResidentActivation,
@@ -736,6 +834,14 @@ class HexagonDeviceRunner:
         pre: HexagonTensor | None = None
         final: HexagonTensor | None = None
         output: HexagonTensor | None = None
+        # F-A13.20: the three kernels ride the open session pipe by descriptor.
+        # The guard forbids (and counts) any adb spawn between the first and last
+        # invoke -- a push/pull here would move a tensor by a path residency
+        # removed. ``replies`` collects each invoke's DSP reply so the evidence
+        # is read FROM the chain, not asserted about it.
+        guard = ChainWindowGuard()
+        replies: list[dict] = []
+        ev_start: int | None = None
         try:
             act_view = envelope.view((m, k), byte_offset=0)
             qparam_view = envelope.view((m * 8,), byte_offset=m * k)
@@ -743,7 +849,13 @@ class HexagonDeviceRunner:
                 allocator, handle, route.bias
             )
             pre = allocator.empty((m, n), "fp32")
-            ctx.invoke_resident(
+            # Open the adb window immediately before the first invoke, after the
+            # weight/bias/pre staging above, so legitimate pre-chain allocation
+            # is not counted. The event mark is the session's own request index.
+            event_log = getattr(ctx.session, "event_log", None)
+            ev_start = event_log.total() if event_log is not None else None
+            guard.open(at_request_id=ev_start)
+            proj_resp = ctx.invoke_resident(
                 "f_a3_q8_projection_m1",
                 [act_view.desc(), weight_view.desc(), qparam_view.desc()],
                 pre.desc(),
@@ -752,11 +864,14 @@ class HexagonDeviceRunner:
                 N=n,
                 K=k,
             )
+            replies.append(
+                {"kernel_id": "f_a3_q8_projection_m1", "resp": proj_resp}
+            )
             if bias_view is None:
                 final = pre
             else:
                 final = allocator.empty((m, n), "fp32")
-                ctx.invoke_resident(
+                bias_resp = ctx.invoke_resident(
                     "f_a3_bias_add_f32",
                     [pre.desc(), bias_view.desc()],
                     final.desc(),
@@ -765,9 +880,12 @@ class HexagonDeviceRunner:
                     N=n,
                     K=0,
                 )
+                replies.append(
+                    {"kernel_id": "f_a3_bias_add_f32", "resp": bias_resp}
+                )
                 pre.release()
             output = allocator.empty((m * n + m * 8,), "uint8")
-            ctx.invoke_resident(
+            requant_resp = ctx.invoke_resident(
                 "f_a4_requant_u8",
                 [final.desc()],
                 output.desc(),
@@ -776,8 +894,20 @@ class HexagonDeviceRunner:
                 N=n,
                 K=0,
             )
+            replies.append(
+                {"kernel_id": "f_a4_requant_u8", "resp": requant_resp}
+            )
             final.release()
-            return ResidentActivation(output, ctx, m, n)
+            # Close the window (restore adb) before reading the boundary count
+            # into evidence; close is idempotent with the finally below.
+            end_mark = event_log.total() if event_log is not None else None
+            guard.close(at_request_id=end_mark)
+            evidence = self._resident_call_evidence(
+                ctx, guard, replies, ev_start
+            )
+            return ResidentActivation(
+                output, ctx, m, n, helion_route_evidence=evidence
+            )
         except Exception:
             if output is not None and not output.released:
                 output.release()
@@ -787,6 +917,7 @@ class HexagonDeviceRunner:
                 pre.release()
             raise
         finally:
+            guard.close()
             if act_view is not None and not act_view.released:
                 act_view.release()
             if qparam_view is not None and not qparam_view.released:

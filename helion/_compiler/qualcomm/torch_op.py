@@ -323,15 +323,24 @@ class ResidentModelExecution:
             previous.release()
         self._current = output
         self.layer_invocations += 1
+        # F-A13.20: land the four evidence families FROM the run that produced
+        # this envelope, not as constants. ``device_runner._call_resident``
+        # attaches ``helion_route_evidence`` collected off the resident chain:
+        # DSP-authored identity/residency, the adb in-window spawn COUNT (never
+        # the process listing), and the session reply stats. Off-board the
+        # collector honestly reports ``STRUCTURAL`` with the board families
+        # ``NOT_MEASURED``; a missing dict (no chain ran) falls back the same
+        # way, so a family is never stamped as measured when it was not.
+        ev = getattr(output, "helion_route_evidence", None) or {}
         entry.last_evidence = {
             "execution": "device",
             "route": "resident_explicit_opt_in",
-            "evidence_level": "STRUCTURAL",
+            "evidence_level": ev.get("evidence_level", "STRUCTURAL"),
             "quantization": "asymmetric_mode_516",
-            "identity": "NOT_MEASURED",
-            "residency": "NOT_MEASURED",
-            "adb": "NOT_MEASURED",
-            "reply_stats": "NOT_MEASURED",
+            "identity": ev.get("identity", "NOT_MEASURED"),
+            "residency": ev.get("residency", "NOT_MEASURED"),
+            "adb": ev.get("adb", "NOT_MEASURED"),
+            "reply_stats": ev.get("reply_stats", "NOT_MEASURED"),
         }
         return output
 
