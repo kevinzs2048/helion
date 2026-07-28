@@ -1,0 +1,3629 @@
+{
+ "stages": [],
+ "requests": [
+  {
+   "t_utc": 1785181233.7830367,
+   "op": "buffer_alloc",
+   "request_id": 1,
+   "request": {
+    "op": "buffer_alloc",
+    "nbytes": 264
+   },
+   "reply": {
+    "op": "buffer_alloc",
+    "session_id": "sc84da7de8540",
+    "request_id": 1,
+    "allocation_id": "res0",
+    "fd": 12,
+    "nbytes": 264,
+    "mapping_generation": 1,
+    "fd_count": 16
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181233.809403,
+   "op": "buffer_copy_h2d",
+   "request_id": 2,
+   "request": {
+    "op": "buffer_copy_h2d",
+    "allocation_id": "res0",
+    "byte_offset": 0,
+    "nbytes": 264
+   },
+   "reply": {
+    "op": "buffer_copy_h2d",
+    "session_id": "sc84da7de8540",
+    "request_id": 2,
+    "copied": 264
+   },
+   "request_had_payload_bytes": true,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181233.8159952,
+   "op": "buffer_alloc",
+   "request_id": 3,
+   "request": {
+    "op": "buffer_alloc",
+    "nbytes": 68736
+   },
+   "reply": {
+    "op": "buffer_alloc",
+    "session_id": "sc84da7de8540",
+    "request_id": 3,
+    "allocation_id": "res1",
+    "fd": 14,
+    "nbytes": 68736,
+    "mapping_generation": 1,
+    "fd_count": 17
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181233.819523,
+   "op": "buffer_copy_h2d",
+   "request_id": 4,
+   "request": {
+    "op": "buffer_copy_h2d",
+    "allocation_id": "res1",
+    "byte_offset": 0,
+    "nbytes": 68736
+   },
+   "reply": {
+    "op": "buffer_copy_h2d",
+    "session_id": "sc84da7de8540",
+    "request_id": 4,
+    "copied": 68736
+   },
+   "request_had_payload_bytes": true,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181233.8319614,
+   "op": "buffer_alloc",
+   "request_id": 5,
+   "request": {
+    "op": "buffer_alloc",
+    "nbytes": 1024
+   },
+   "reply": {
+    "op": "buffer_alloc",
+    "session_id": "sc84da7de8540",
+    "request_id": 5,
+    "allocation_id": "res2",
+    "fd": 16,
+    "nbytes": 1024,
+    "mapping_generation": 1,
+    "fd_count": 18
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181233.837347,
+   "op": "invoke_resident",
+   "request_id": 6,
+   "request": {
+    "op": "invoke_resident",
+    "kernel_id": "f_a3_q8_projection_m1",
+    "mode": 513,
+    "M": 1,
+    "N": 256,
+    "K": 256,
+    "eps": 0.0,
+    "inputs": [
+     {
+      "fd": 12,
+      "byte_offset": 0,
+      "storage_bytes": 264,
+      "logical_bytes": 256,
+      "dtype": "uint8",
+      "rank": 2,
+      "shape": [
+       1,
+       256
+      ],
+      "strides": [
+       256,
+       1
+      ],
+      "mapping_generation": 1
+     },
+     {
+      "fd": 14,
+      "byte_offset": 0,
+      "storage_bytes": 68736,
+      "logical_bytes": 67712,
+      "dtype": "int8",
+      "rank": 1,
+      "shape": [
+       67712
+      ],
+      "strides": [
+       1
+      ],
+      "mapping_generation": 1
+     },
+     {
+      "fd": 12,
+      "byte_offset": 256,
+      "storage_bytes": 264,
+      "logical_bytes": 8,
+      "dtype": "uint8",
+      "rank": 1,
+      "shape": [
+       8
+      ],
+      "strides": [
+       1
+      ],
+      "mapping_generation": 1
+     }
+    ],
+    "output": {
+     "fd": 16,
+     "byte_offset": 0,
+     "storage_bytes": 1024,
+     "logical_bytes": 1024,
+     "dtype": "fp32",
+     "rank": 2,
+     "shape": [
+      1,
+      256
+     ],
+     "strides": [
+      256,
+      1
+     ],
+     "mapping_generation": 1
+    }
+   },
+   "reply": {
+    "op": "invoke_resident",
+    "session_id": "sc84da7de8540",
+    "request_id": 6,
+    "kernel_id": "f_a3_q8_projection_m1",
+    "rpc_rc": 0,
+    "mode": 513,
+    "invoke_us": 1045,
+    "canary_ok": 1,
+    "abi_path": "fd_offset_dsp_map",
+    "mapping": "hit",
+    "evidence": {
+     "magic": 1213351254,
+     "abi_version": 3,
+     "rc": 0,
+     "mapping_status": 0,
+     "mode": 513,
+     "n_operands": 4,
+     "n_inputs": 3,
+     "operands": [
+      {
+       "fd": 12,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 256,
+       "dsp_addr": 4261396480
+      },
+      {
+       "fd": 14,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 67712,
+       "dsp_addr": 536936448
+      },
+      {
+       "fd": 12,
+       "generation": 1,
+       "byte_offset": 256,
+       "span": 8,
+       "dsp_addr": 4261396736
+      },
+      {
+       "fd": 16,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 1024,
+       "dsp_addr": 4261400576
+      }
+     ],
+     "in0": {
+      "fd": 12,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 256,
+      "dsp_addr": 4261396480
+     },
+     "out": {
+      "fd": 16,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 1024,
+      "dsp_addr": 4261400576
+     }
+    },
+    "resident_invokes": 1,
+    "fd_count": 18
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181233.844386,
+   "op": "buffer_alloc",
+   "request_id": 7,
+   "request": {
+    "op": "buffer_alloc",
+    "nbytes": 1024
+   },
+   "reply": {
+    "op": "buffer_alloc",
+    "session_id": "sc84da7de8540",
+    "request_id": 7,
+    "allocation_id": "res3",
+    "fd": 17,
+    "nbytes": 1024,
+    "mapping_generation": 1,
+    "fd_count": 19
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181233.8498416,
+   "op": "invoke_resident",
+   "request_id": 8,
+   "request": {
+    "op": "invoke_resident",
+    "kernel_id": "f_a3_bias_add_f32",
+    "mode": 514,
+    "M": 1,
+    "N": 256,
+    "K": 0,
+    "eps": 0.0,
+    "inputs": [
+     {
+      "fd": 16,
+      "byte_offset": 0,
+      "storage_bytes": 1024,
+      "logical_bytes": 1024,
+      "dtype": "fp32",
+      "rank": 2,
+      "shape": [
+       1,
+       256
+      ],
+      "strides": [
+       256,
+       1
+      ],
+      "mapping_generation": 1
+     },
+     {
+      "fd": 14,
+      "byte_offset": 67712,
+      "storage_bytes": 68736,
+      "logical_bytes": 1024,
+      "dtype": "fp32",
+      "rank": 1,
+      "shape": [
+       256
+      ],
+      "strides": [
+       1
+      ],
+      "mapping_generation": 1
+     }
+    ],
+    "output": {
+     "fd": 17,
+     "byte_offset": 0,
+     "storage_bytes": 1024,
+     "logical_bytes": 1024,
+     "dtype": "fp32",
+     "rank": 2,
+     "shape": [
+      1,
+      256
+     ],
+     "strides": [
+      256,
+      1
+     ],
+     "mapping_generation": 1
+    }
+   },
+   "reply": {
+    "op": "invoke_resident",
+    "session_id": "sc84da7de8540",
+    "request_id": 8,
+    "kernel_id": "f_a3_bias_add_f32",
+    "rpc_rc": 0,
+    "mode": 514,
+    "invoke_us": 301,
+    "canary_ok": 1,
+    "abi_path": "fd_offset_dsp_map",
+    "mapping": "hit",
+    "evidence": {
+     "magic": 1213351254,
+     "abi_version": 3,
+     "rc": 0,
+     "mapping_status": 0,
+     "mode": 514,
+     "n_operands": 3,
+     "n_inputs": 2,
+     "operands": [
+      {
+       "fd": 16,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 1024,
+       "dsp_addr": 4261400576
+      },
+      {
+       "fd": 14,
+       "generation": 1,
+       "byte_offset": 67712,
+       "span": 1024,
+       "dsp_addr": 537004160
+      },
+      {
+       "fd": 17,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 1024,
+       "dsp_addr": 4261404672
+      }
+     ],
+     "in0": {
+      "fd": 16,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 1024,
+      "dsp_addr": 4261400576
+     },
+     "out": {
+      "fd": 17,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 1024,
+      "dsp_addr": 4261404672
+     }
+    },
+    "resident_invokes": 2,
+    "fd_count": 19
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181233.8544712,
+   "op": "buffer_release",
+   "request_id": 9,
+   "request": {
+    "op": "buffer_release",
+    "allocation_id": "res2"
+   },
+   "reply": {
+    "op": "buffer_release",
+    "session_id": "sc84da7de8540",
+    "request_id": 9,
+    "released": 1
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181233.8599832,
+   "op": "buffer_alloc",
+   "request_id": 10,
+   "request": {
+    "op": "buffer_alloc",
+    "nbytes": 264
+   },
+   "reply": {
+    "op": "buffer_alloc",
+    "session_id": "sc84da7de8540",
+    "request_id": 10,
+    "allocation_id": "res4",
+    "fd": 16,
+    "nbytes": 264,
+    "mapping_generation": 1,
+    "fd_count": 19
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181233.864109,
+   "op": "invoke_resident",
+   "request_id": 11,
+   "request": {
+    "op": "invoke_resident",
+    "kernel_id": "f_a4_requant_u8",
+    "mode": 516,
+    "M": 1,
+    "N": 256,
+    "K": 0,
+    "eps": 0.0,
+    "inputs": [
+     {
+      "fd": 17,
+      "byte_offset": 0,
+      "storage_bytes": 1024,
+      "logical_bytes": 1024,
+      "dtype": "fp32",
+      "rank": 2,
+      "shape": [
+       1,
+       256
+      ],
+      "strides": [
+       256,
+       1
+      ],
+      "mapping_generation": 1
+     }
+    ],
+    "output": {
+     "fd": 16,
+     "byte_offset": 0,
+     "storage_bytes": 264,
+     "logical_bytes": 264,
+     "dtype": "uint8",
+     "rank": 1,
+     "shape": [
+      264
+     ],
+     "strides": [
+      1
+     ],
+     "mapping_generation": 1
+    }
+   },
+   "reply": {
+    "op": "invoke_resident",
+    "session_id": "sc84da7de8540",
+    "request_id": 11,
+    "kernel_id": "f_a4_requant_u8",
+    "rpc_rc": 0,
+    "mode": 516,
+    "invoke_us": 353,
+    "canary_ok": 1,
+    "abi_path": "fd_offset_dsp_map",
+    "mapping": "hit",
+    "evidence": {
+     "magic": 1213351254,
+     "abi_version": 3,
+     "rc": 0,
+     "mapping_status": 0,
+     "mode": 516,
+     "n_operands": 2,
+     "n_inputs": 1,
+     "operands": [
+      {
+       "fd": 17,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 1024,
+       "dsp_addr": 4261404672
+      },
+      {
+       "fd": 16,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 264,
+       "dsp_addr": 4261392384
+      }
+     ],
+     "in0": {
+      "fd": 17,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 1024,
+      "dsp_addr": 4261404672
+     },
+     "out": {
+      "fd": 16,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 264,
+      "dsp_addr": 4261392384
+     }
+    },
+    "resident_invokes": 3,
+    "fd_count": 19
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181233.8691776,
+   "op": "buffer_release",
+   "request_id": 12,
+   "request": {
+    "op": "buffer_release",
+    "allocation_id": "res3"
+   },
+   "reply": {
+    "op": "buffer_release",
+    "session_id": "sc84da7de8540",
+    "request_id": 12,
+    "released": 1
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181233.8731067,
+   "op": "buffer_release",
+   "request_id": 13,
+   "request": {
+    "op": "buffer_release",
+    "allocation_id": "res0"
+   },
+   "reply": {
+    "op": "buffer_release",
+    "session_id": "sc84da7de8540",
+    "request_id": 13,
+    "released": 1
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181233.8969445,
+   "op": "buffer_alloc",
+   "request_id": 14,
+   "request": {
+    "op": "buffer_alloc",
+    "nbytes": 68736
+   },
+   "reply": {
+    "op": "buffer_alloc",
+    "session_id": "sc84da7de8540",
+    "request_id": 14,
+    "allocation_id": "res5",
+    "fd": 12,
+    "nbytes": 68736,
+    "mapping_generation": 1,
+    "fd_count": 18
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181233.9017801,
+   "op": "buffer_copy_h2d",
+   "request_id": 15,
+   "request": {
+    "op": "buffer_copy_h2d",
+    "allocation_id": "res5",
+    "byte_offset": 0,
+    "nbytes": 68736
+   },
+   "reply": {
+    "op": "buffer_copy_h2d",
+    "session_id": "sc84da7de8540",
+    "request_id": 15,
+    "copied": 68736
+   },
+   "request_had_payload_bytes": true,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181233.9168777,
+   "op": "buffer_alloc",
+   "request_id": 16,
+   "request": {
+    "op": "buffer_alloc",
+    "nbytes": 1024
+   },
+   "reply": {
+    "op": "buffer_alloc",
+    "session_id": "sc84da7de8540",
+    "request_id": 16,
+    "allocation_id": "res6",
+    "fd": 17,
+    "nbytes": 1024,
+    "mapping_generation": 1,
+    "fd_count": 19
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181233.92114,
+   "op": "invoke_resident",
+   "request_id": 17,
+   "request": {
+    "op": "invoke_resident",
+    "kernel_id": "f_a3_q8_projection_m1",
+    "mode": 513,
+    "M": 1,
+    "N": 256,
+    "K": 256,
+    "eps": 0.0,
+    "inputs": [
+     {
+      "fd": 16,
+      "byte_offset": 0,
+      "storage_bytes": 264,
+      "logical_bytes": 256,
+      "dtype": "uint8",
+      "rank": 2,
+      "shape": [
+       1,
+       256
+      ],
+      "strides": [
+       256,
+       1
+      ],
+      "mapping_generation": 1
+     },
+     {
+      "fd": 12,
+      "byte_offset": 0,
+      "storage_bytes": 68736,
+      "logical_bytes": 67712,
+      "dtype": "int8",
+      "rank": 1,
+      "shape": [
+       67712
+      ],
+      "strides": [
+       1
+      ],
+      "mapping_generation": 1
+     },
+     {
+      "fd": 16,
+      "byte_offset": 256,
+      "storage_bytes": 264,
+      "logical_bytes": 8,
+      "dtype": "uint8",
+      "rank": 1,
+      "shape": [
+       8
+      ],
+      "strides": [
+       1
+      ],
+      "mapping_generation": 1
+     }
+    ],
+    "output": {
+     "fd": 17,
+     "byte_offset": 0,
+     "storage_bytes": 1024,
+     "logical_bytes": 1024,
+     "dtype": "fp32",
+     "rank": 2,
+     "shape": [
+      1,
+      256
+     ],
+     "strides": [
+      256,
+      1
+     ],
+     "mapping_generation": 1
+    }
+   },
+   "reply": {
+    "op": "invoke_resident",
+    "session_id": "sc84da7de8540",
+    "request_id": 17,
+    "kernel_id": "f_a3_q8_projection_m1",
+    "rpc_rc": 0,
+    "mode": 513,
+    "invoke_us": 1076,
+    "canary_ok": 1,
+    "abi_path": "fd_offset_dsp_map",
+    "mapping": "hit",
+    "evidence": {
+     "magic": 1213351254,
+     "abi_version": 3,
+     "rc": 0,
+     "mapping_status": 0,
+     "mode": 513,
+     "n_operands": 4,
+     "n_inputs": 3,
+     "operands": [
+      {
+       "fd": 16,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 256,
+       "dsp_addr": 4261392384
+      },
+      {
+       "fd": 12,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 67712,
+       "dsp_addr": 537067520
+      },
+      {
+       "fd": 16,
+       "generation": 1,
+       "byte_offset": 256,
+       "span": 8,
+       "dsp_addr": 4261392640
+      },
+      {
+       "fd": 17,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 1024,
+       "dsp_addr": 4261400576
+      }
+     ],
+     "in0": {
+      "fd": 16,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 256,
+      "dsp_addr": 4261392384
+     },
+     "out": {
+      "fd": 17,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 1024,
+      "dsp_addr": 4261400576
+     }
+    },
+    "resident_invokes": 4,
+    "fd_count": 19
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181233.9258616,
+   "op": "buffer_alloc",
+   "request_id": 18,
+   "request": {
+    "op": "buffer_alloc",
+    "nbytes": 1024
+   },
+   "reply": {
+    "op": "buffer_alloc",
+    "session_id": "sc84da7de8540",
+    "request_id": 18,
+    "allocation_id": "res7",
+    "fd": 18,
+    "nbytes": 1024,
+    "mapping_generation": 1,
+    "fd_count": 20
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181233.931445,
+   "op": "invoke_resident",
+   "request_id": 19,
+   "request": {
+    "op": "invoke_resident",
+    "kernel_id": "f_a3_bias_add_f32",
+    "mode": 514,
+    "M": 1,
+    "N": 256,
+    "K": 0,
+    "eps": 0.0,
+    "inputs": [
+     {
+      "fd": 17,
+      "byte_offset": 0,
+      "storage_bytes": 1024,
+      "logical_bytes": 1024,
+      "dtype": "fp32",
+      "rank": 2,
+      "shape": [
+       1,
+       256
+      ],
+      "strides": [
+       256,
+       1
+      ],
+      "mapping_generation": 1
+     },
+     {
+      "fd": 12,
+      "byte_offset": 67712,
+      "storage_bytes": 68736,
+      "logical_bytes": 1024,
+      "dtype": "fp32",
+      "rank": 1,
+      "shape": [
+       256
+      ],
+      "strides": [
+       1
+      ],
+      "mapping_generation": 1
+     }
+    ],
+    "output": {
+     "fd": 18,
+     "byte_offset": 0,
+     "storage_bytes": 1024,
+     "logical_bytes": 1024,
+     "dtype": "fp32",
+     "rank": 2,
+     "shape": [
+      1,
+      256
+     ],
+     "strides": [
+      256,
+      1
+     ],
+     "mapping_generation": 1
+    }
+   },
+   "reply": {
+    "op": "invoke_resident",
+    "session_id": "sc84da7de8540",
+    "request_id": 19,
+    "kernel_id": "f_a3_bias_add_f32",
+    "rpc_rc": 0,
+    "mode": 514,
+    "invoke_us": 328,
+    "canary_ok": 1,
+    "abi_path": "fd_offset_dsp_map",
+    "mapping": "hit",
+    "evidence": {
+     "magic": 1213351254,
+     "abi_version": 3,
+     "rc": 0,
+     "mapping_status": 0,
+     "mode": 514,
+     "n_operands": 3,
+     "n_inputs": 2,
+     "operands": [
+      {
+       "fd": 17,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 1024,
+       "dsp_addr": 4261400576
+      },
+      {
+       "fd": 12,
+       "generation": 1,
+       "byte_offset": 67712,
+       "span": 1024,
+       "dsp_addr": 537135232
+      },
+      {
+       "fd": 18,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 1024,
+       "dsp_addr": 4261404672
+      }
+     ],
+     "in0": {
+      "fd": 17,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 1024,
+      "dsp_addr": 4261400576
+     },
+     "out": {
+      "fd": 18,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 1024,
+      "dsp_addr": 4261404672
+     }
+    },
+    "resident_invokes": 5,
+    "fd_count": 20
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181233.937152,
+   "op": "buffer_release",
+   "request_id": 20,
+   "request": {
+    "op": "buffer_release",
+    "allocation_id": "res6"
+   },
+   "reply": {
+    "op": "buffer_release",
+    "session_id": "sc84da7de8540",
+    "request_id": 20,
+    "released": 1
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181233.9434645,
+   "op": "buffer_alloc",
+   "request_id": 21,
+   "request": {
+    "op": "buffer_alloc",
+    "nbytes": 264
+   },
+   "reply": {
+    "op": "buffer_alloc",
+    "session_id": "sc84da7de8540",
+    "request_id": 21,
+    "allocation_id": "res8",
+    "fd": 17,
+    "nbytes": 264,
+    "mapping_generation": 1,
+    "fd_count": 20
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181233.9481332,
+   "op": "invoke_resident",
+   "request_id": 22,
+   "request": {
+    "op": "invoke_resident",
+    "kernel_id": "f_a4_requant_u8",
+    "mode": 516,
+    "M": 1,
+    "N": 256,
+    "K": 0,
+    "eps": 0.0,
+    "inputs": [
+     {
+      "fd": 18,
+      "byte_offset": 0,
+      "storage_bytes": 1024,
+      "logical_bytes": 1024,
+      "dtype": "fp32",
+      "rank": 2,
+      "shape": [
+       1,
+       256
+      ],
+      "strides": [
+       256,
+       1
+      ],
+      "mapping_generation": 1
+     }
+    ],
+    "output": {
+     "fd": 17,
+     "byte_offset": 0,
+     "storage_bytes": 264,
+     "logical_bytes": 264,
+     "dtype": "uint8",
+     "rank": 1,
+     "shape": [
+      264
+     ],
+     "strides": [
+      1
+     ],
+     "mapping_generation": 1
+    }
+   },
+   "reply": {
+    "op": "invoke_resident",
+    "session_id": "sc84da7de8540",
+    "request_id": 22,
+    "kernel_id": "f_a4_requant_u8",
+    "rpc_rc": 0,
+    "mode": 516,
+    "invoke_us": 374,
+    "canary_ok": 1,
+    "abi_path": "fd_offset_dsp_map",
+    "mapping": "hit",
+    "evidence": {
+     "magic": 1213351254,
+     "abi_version": 3,
+     "rc": 0,
+     "mapping_status": 0,
+     "mode": 516,
+     "n_operands": 2,
+     "n_inputs": 1,
+     "operands": [
+      {
+       "fd": 18,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 1024,
+       "dsp_addr": 4261404672
+      },
+      {
+       "fd": 17,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 264,
+       "dsp_addr": 4261400576
+      }
+     ],
+     "in0": {
+      "fd": 18,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 1024,
+      "dsp_addr": 4261404672
+     },
+     "out": {
+      "fd": 17,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 264,
+      "dsp_addr": 4261400576
+     }
+    },
+    "resident_invokes": 6,
+    "fd_count": 20
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181233.9512448,
+   "op": "buffer_release",
+   "request_id": 23,
+   "request": {
+    "op": "buffer_release",
+    "allocation_id": "res7"
+   },
+   "reply": {
+    "op": "buffer_release",
+    "session_id": "sc84da7de8540",
+    "request_id": 23,
+    "released": 1
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181233.9544742,
+   "op": "buffer_release",
+   "request_id": 24,
+   "request": {
+    "op": "buffer_release",
+    "allocation_id": "res4"
+   },
+   "reply": {
+    "op": "buffer_release",
+    "session_id": "sc84da7de8540",
+    "request_id": 24,
+    "released": 1
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181233.9765253,
+   "op": "buffer_alloc",
+   "request_id": 25,
+   "request": {
+    "op": "buffer_alloc",
+    "nbytes": 68736
+   },
+   "reply": {
+    "op": "buffer_alloc",
+    "session_id": "sc84da7de8540",
+    "request_id": 25,
+    "allocation_id": "res9",
+    "fd": 16,
+    "nbytes": 68736,
+    "mapping_generation": 1,
+    "fd_count": 19
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181233.9825275,
+   "op": "buffer_copy_h2d",
+   "request_id": 26,
+   "request": {
+    "op": "buffer_copy_h2d",
+    "allocation_id": "res9",
+    "byte_offset": 0,
+    "nbytes": 68736
+   },
+   "reply": {
+    "op": "buffer_copy_h2d",
+    "session_id": "sc84da7de8540",
+    "request_id": 26,
+    "copied": 68736
+   },
+   "request_had_payload_bytes": true,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181233.9932125,
+   "op": "buffer_alloc",
+   "request_id": 27,
+   "request": {
+    "op": "buffer_alloc",
+    "nbytes": 1024
+   },
+   "reply": {
+    "op": "buffer_alloc",
+    "session_id": "sc84da7de8540",
+    "request_id": 27,
+    "allocation_id": "res10",
+    "fd": 18,
+    "nbytes": 1024,
+    "mapping_generation": 1,
+    "fd_count": 20
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181233.9986541,
+   "op": "invoke_resident",
+   "request_id": 28,
+   "request": {
+    "op": "invoke_resident",
+    "kernel_id": "f_a3_q8_projection_m1",
+    "mode": 513,
+    "M": 1,
+    "N": 256,
+    "K": 256,
+    "eps": 0.0,
+    "inputs": [
+     {
+      "fd": 17,
+      "byte_offset": 0,
+      "storage_bytes": 264,
+      "logical_bytes": 256,
+      "dtype": "uint8",
+      "rank": 2,
+      "shape": [
+       1,
+       256
+      ],
+      "strides": [
+       256,
+       1
+      ],
+      "mapping_generation": 1
+     },
+     {
+      "fd": 16,
+      "byte_offset": 0,
+      "storage_bytes": 68736,
+      "logical_bytes": 67712,
+      "dtype": "int8",
+      "rank": 1,
+      "shape": [
+       67712
+      ],
+      "strides": [
+       1
+      ],
+      "mapping_generation": 1
+     },
+     {
+      "fd": 17,
+      "byte_offset": 256,
+      "storage_bytes": 264,
+      "logical_bytes": 8,
+      "dtype": "uint8",
+      "rank": 1,
+      "shape": [
+       8
+      ],
+      "strides": [
+       1
+      ],
+      "mapping_generation": 1
+     }
+    ],
+    "output": {
+     "fd": 18,
+     "byte_offset": 0,
+     "storage_bytes": 1024,
+     "logical_bytes": 1024,
+     "dtype": "fp32",
+     "rank": 2,
+     "shape": [
+      1,
+      256
+     ],
+     "strides": [
+      256,
+      1
+     ],
+     "mapping_generation": 1
+    }
+   },
+   "reply": {
+    "op": "invoke_resident",
+    "session_id": "sc84da7de8540",
+    "request_id": 28,
+    "kernel_id": "f_a3_q8_projection_m1",
+    "rpc_rc": 0,
+    "mode": 513,
+    "invoke_us": 1022,
+    "canary_ok": 1,
+    "abi_path": "fd_offset_dsp_map",
+    "mapping": "hit",
+    "evidence": {
+     "magic": 1213351254,
+     "abi_version": 3,
+     "rc": 0,
+     "mapping_status": 0,
+     "mode": 513,
+     "n_operands": 4,
+     "n_inputs": 3,
+     "operands": [
+      {
+       "fd": 17,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 256,
+       "dsp_addr": 4261400576
+      },
+      {
+       "fd": 16,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 67712,
+       "dsp_addr": 537198592
+      },
+      {
+       "fd": 17,
+       "generation": 1,
+       "byte_offset": 256,
+       "span": 8,
+       "dsp_addr": 4261400832
+      },
+      {
+       "fd": 18,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 1024,
+       "dsp_addr": 4261392384
+      }
+     ],
+     "in0": {
+      "fd": 17,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 256,
+      "dsp_addr": 4261400576
+     },
+     "out": {
+      "fd": 18,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 1024,
+      "dsp_addr": 4261392384
+     }
+    },
+    "resident_invokes": 7,
+    "fd_count": 20
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.002762,
+   "op": "buffer_alloc",
+   "request_id": 29,
+   "request": {
+    "op": "buffer_alloc",
+    "nbytes": 1024
+   },
+   "reply": {
+    "op": "buffer_alloc",
+    "session_id": "sc84da7de8540",
+    "request_id": 29,
+    "allocation_id": "res11",
+    "fd": 19,
+    "nbytes": 1024,
+    "mapping_generation": 1,
+    "fd_count": 21
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.008505,
+   "op": "invoke_resident",
+   "request_id": 30,
+   "request": {
+    "op": "invoke_resident",
+    "kernel_id": "f_a3_bias_add_f32",
+    "mode": 514,
+    "M": 1,
+    "N": 256,
+    "K": 0,
+    "eps": 0.0,
+    "inputs": [
+     {
+      "fd": 18,
+      "byte_offset": 0,
+      "storage_bytes": 1024,
+      "logical_bytes": 1024,
+      "dtype": "fp32",
+      "rank": 2,
+      "shape": [
+       1,
+       256
+      ],
+      "strides": [
+       256,
+       1
+      ],
+      "mapping_generation": 1
+     },
+     {
+      "fd": 16,
+      "byte_offset": 67712,
+      "storage_bytes": 68736,
+      "logical_bytes": 1024,
+      "dtype": "fp32",
+      "rank": 1,
+      "shape": [
+       256
+      ],
+      "strides": [
+       1
+      ],
+      "mapping_generation": 1
+     }
+    ],
+    "output": {
+     "fd": 19,
+     "byte_offset": 0,
+     "storage_bytes": 1024,
+     "logical_bytes": 1024,
+     "dtype": "fp32",
+     "rank": 2,
+     "shape": [
+      1,
+      256
+     ],
+     "strides": [
+      256,
+      1
+     ],
+     "mapping_generation": 1
+    }
+   },
+   "reply": {
+    "op": "invoke_resident",
+    "session_id": "sc84da7de8540",
+    "request_id": 30,
+    "kernel_id": "f_a3_bias_add_f32",
+    "rpc_rc": 0,
+    "mode": 514,
+    "invoke_us": 364,
+    "canary_ok": 1,
+    "abi_path": "fd_offset_dsp_map",
+    "mapping": "hit",
+    "evidence": {
+     "magic": 1213351254,
+     "abi_version": 3,
+     "rc": 0,
+     "mapping_status": 0,
+     "mode": 514,
+     "n_operands": 3,
+     "n_inputs": 2,
+     "operands": [
+      {
+       "fd": 18,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 1024,
+       "dsp_addr": 4261392384
+      },
+      {
+       "fd": 16,
+       "generation": 1,
+       "byte_offset": 67712,
+       "span": 1024,
+       "dsp_addr": 537266304
+      },
+      {
+       "fd": 19,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 1024,
+       "dsp_addr": 4261396480
+      }
+     ],
+     "in0": {
+      "fd": 18,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 1024,
+      "dsp_addr": 4261392384
+     },
+     "out": {
+      "fd": 19,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 1024,
+      "dsp_addr": 4261396480
+     }
+    },
+    "resident_invokes": 8,
+    "fd_count": 21
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.0135431,
+   "op": "buffer_release",
+   "request_id": 31,
+   "request": {
+    "op": "buffer_release",
+    "allocation_id": "res10"
+   },
+   "reply": {
+    "op": "buffer_release",
+    "session_id": "sc84da7de8540",
+    "request_id": 31,
+    "released": 1
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.0183396,
+   "op": "buffer_alloc",
+   "request_id": 32,
+   "request": {
+    "op": "buffer_alloc",
+    "nbytes": 264
+   },
+   "reply": {
+    "op": "buffer_alloc",
+    "session_id": "sc84da7de8540",
+    "request_id": 32,
+    "allocation_id": "res12",
+    "fd": 18,
+    "nbytes": 264,
+    "mapping_generation": 1,
+    "fd_count": 21
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.0234482,
+   "op": "invoke_resident",
+   "request_id": 33,
+   "request": {
+    "op": "invoke_resident",
+    "kernel_id": "f_a4_requant_u8",
+    "mode": 516,
+    "M": 1,
+    "N": 256,
+    "K": 0,
+    "eps": 0.0,
+    "inputs": [
+     {
+      "fd": 19,
+      "byte_offset": 0,
+      "storage_bytes": 1024,
+      "logical_bytes": 1024,
+      "dtype": "fp32",
+      "rank": 2,
+      "shape": [
+       1,
+       256
+      ],
+      "strides": [
+       256,
+       1
+      ],
+      "mapping_generation": 1
+     }
+    ],
+    "output": {
+     "fd": 18,
+     "byte_offset": 0,
+     "storage_bytes": 264,
+     "logical_bytes": 264,
+     "dtype": "uint8",
+     "rank": 1,
+     "shape": [
+      264
+     ],
+     "strides": [
+      1
+     ],
+     "mapping_generation": 1
+    }
+   },
+   "reply": {
+    "op": "invoke_resident",
+    "session_id": "sc84da7de8540",
+    "request_id": 33,
+    "kernel_id": "f_a4_requant_u8",
+    "rpc_rc": 0,
+    "mode": 516,
+    "invoke_us": 354,
+    "canary_ok": 1,
+    "abi_path": "fd_offset_dsp_map",
+    "mapping": "hit",
+    "evidence": {
+     "magic": 1213351254,
+     "abi_version": 3,
+     "rc": 0,
+     "mapping_status": 0,
+     "mode": 516,
+     "n_operands": 2,
+     "n_inputs": 1,
+     "operands": [
+      {
+       "fd": 19,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 1024,
+       "dsp_addr": 4261396480
+      },
+      {
+       "fd": 18,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 264,
+       "dsp_addr": 4261404672
+      }
+     ],
+     "in0": {
+      "fd": 19,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 1024,
+      "dsp_addr": 4261396480
+     },
+     "out": {
+      "fd": 18,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 264,
+      "dsp_addr": 4261404672
+     }
+    },
+    "resident_invokes": 9,
+    "fd_count": 21
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.0263193,
+   "op": "buffer_release",
+   "request_id": 34,
+   "request": {
+    "op": "buffer_release",
+    "allocation_id": "res11"
+   },
+   "reply": {
+    "op": "buffer_release",
+    "session_id": "sc84da7de8540",
+    "request_id": 34,
+    "released": 1
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.031612,
+   "op": "buffer_release",
+   "request_id": 35,
+   "request": {
+    "op": "buffer_release",
+    "allocation_id": "res8"
+   },
+   "reply": {
+    "op": "buffer_release",
+    "session_id": "sc84da7de8540",
+    "request_id": 35,
+    "released": 1
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.053184,
+   "op": "buffer_copy_d2h",
+   "request_id": 36,
+   "request": {
+    "op": "buffer_copy_d2h",
+    "allocation_id": "res12",
+    "byte_offset": 0,
+    "nbytes": 264
+   },
+   "reply": {
+    "op": "buffer_copy_d2h",
+    "session_id": "sc84da7de8540",
+    "request_id": 36
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": true
+  },
+  {
+   "t_utc": 1785181234.0691946,
+   "op": "buffer_release",
+   "request_id": 37,
+   "request": {
+    "op": "buffer_release",
+    "allocation_id": "res12"
+   },
+   "reply": {
+    "op": "buffer_release",
+    "session_id": "sc84da7de8540",
+    "request_id": 37,
+    "released": 1
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.07584,
+   "op": "buffer_alloc",
+   "request_id": 38,
+   "request": {
+    "op": "buffer_alloc",
+    "nbytes": 264
+   },
+   "reply": {
+    "op": "buffer_alloc",
+    "session_id": "sc84da7de8540",
+    "request_id": 38,
+    "allocation_id": "res13",
+    "fd": 17,
+    "nbytes": 264,
+    "mapping_generation": 1,
+    "fd_count": 19
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.0806782,
+   "op": "buffer_copy_h2d",
+   "request_id": 39,
+   "request": {
+    "op": "buffer_copy_h2d",
+    "allocation_id": "res13",
+    "byte_offset": 0,
+    "nbytes": 264
+   },
+   "reply": {
+    "op": "buffer_copy_h2d",
+    "session_id": "sc84da7de8540",
+    "request_id": 39,
+    "copied": 264
+   },
+   "request_had_payload_bytes": true,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.08382,
+   "op": "buffer_alloc",
+   "request_id": 40,
+   "request": {
+    "op": "buffer_alloc",
+    "nbytes": 1024
+   },
+   "reply": {
+    "op": "buffer_alloc",
+    "session_id": "sc84da7de8540",
+    "request_id": 40,
+    "allocation_id": "res14",
+    "fd": 18,
+    "nbytes": 1024,
+    "mapping_generation": 1,
+    "fd_count": 20
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.0875058,
+   "op": "invoke_resident",
+   "request_id": 41,
+   "request": {
+    "op": "invoke_resident",
+    "kernel_id": "f_a3_q8_projection_m1",
+    "mode": 513,
+    "M": 1,
+    "N": 256,
+    "K": 256,
+    "eps": 0.0,
+    "inputs": [
+     {
+      "fd": 17,
+      "byte_offset": 0,
+      "storage_bytes": 264,
+      "logical_bytes": 256,
+      "dtype": "uint8",
+      "rank": 2,
+      "shape": [
+       1,
+       256
+      ],
+      "strides": [
+       256,
+       1
+      ],
+      "mapping_generation": 1
+     },
+     {
+      "fd": 14,
+      "byte_offset": 0,
+      "storage_bytes": 68736,
+      "logical_bytes": 67712,
+      "dtype": "int8",
+      "rank": 1,
+      "shape": [
+       67712
+      ],
+      "strides": [
+       1
+      ],
+      "mapping_generation": 1
+     },
+     {
+      "fd": 17,
+      "byte_offset": 256,
+      "storage_bytes": 264,
+      "logical_bytes": 8,
+      "dtype": "uint8",
+      "rank": 1,
+      "shape": [
+       8
+      ],
+      "strides": [
+       1
+      ],
+      "mapping_generation": 1
+     }
+    ],
+    "output": {
+     "fd": 18,
+     "byte_offset": 0,
+     "storage_bytes": 1024,
+     "logical_bytes": 1024,
+     "dtype": "fp32",
+     "rank": 2,
+     "shape": [
+      1,
+      256
+     ],
+     "strides": [
+      256,
+      1
+     ],
+     "mapping_generation": 1
+    }
+   },
+   "reply": {
+    "op": "invoke_resident",
+    "session_id": "sc84da7de8540",
+    "request_id": 41,
+    "kernel_id": "f_a3_q8_projection_m1",
+    "rpc_rc": 0,
+    "mode": 513,
+    "invoke_us": 1031,
+    "canary_ok": 1,
+    "abi_path": "fd_offset_dsp_map",
+    "mapping": "hit",
+    "evidence": {
+     "magic": 1213351254,
+     "abi_version": 3,
+     "rc": 0,
+     "mapping_status": 0,
+     "mode": 513,
+     "n_operands": 4,
+     "n_inputs": 3,
+     "operands": [
+      {
+       "fd": 17,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 256,
+       "dsp_addr": 4261396480
+      },
+      {
+       "fd": 14,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 67712,
+       "dsp_addr": 536936448
+      },
+      {
+       "fd": 17,
+       "generation": 1,
+       "byte_offset": 256,
+       "span": 8,
+       "dsp_addr": 4261396736
+      },
+      {
+       "fd": 18,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 1024,
+       "dsp_addr": 4261400576
+      }
+     ],
+     "in0": {
+      "fd": 17,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 256,
+      "dsp_addr": 4261396480
+     },
+     "out": {
+      "fd": 18,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 1024,
+      "dsp_addr": 4261400576
+     }
+    },
+    "resident_invokes": 10,
+    "fd_count": 20
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.0922003,
+   "op": "buffer_alloc",
+   "request_id": 42,
+   "request": {
+    "op": "buffer_alloc",
+    "nbytes": 1024
+   },
+   "reply": {
+    "op": "buffer_alloc",
+    "session_id": "sc84da7de8540",
+    "request_id": 42,
+    "allocation_id": "res15",
+    "fd": 19,
+    "nbytes": 1024,
+    "mapping_generation": 1,
+    "fd_count": 21
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.09849,
+   "op": "invoke_resident",
+   "request_id": 43,
+   "request": {
+    "op": "invoke_resident",
+    "kernel_id": "f_a3_bias_add_f32",
+    "mode": 514,
+    "M": 1,
+    "N": 256,
+    "K": 0,
+    "eps": 0.0,
+    "inputs": [
+     {
+      "fd": 18,
+      "byte_offset": 0,
+      "storage_bytes": 1024,
+      "logical_bytes": 1024,
+      "dtype": "fp32",
+      "rank": 2,
+      "shape": [
+       1,
+       256
+      ],
+      "strides": [
+       256,
+       1
+      ],
+      "mapping_generation": 1
+     },
+     {
+      "fd": 14,
+      "byte_offset": 67712,
+      "storage_bytes": 68736,
+      "logical_bytes": 1024,
+      "dtype": "fp32",
+      "rank": 1,
+      "shape": [
+       256
+      ],
+      "strides": [
+       1
+      ],
+      "mapping_generation": 1
+     }
+    ],
+    "output": {
+     "fd": 19,
+     "byte_offset": 0,
+     "storage_bytes": 1024,
+     "logical_bytes": 1024,
+     "dtype": "fp32",
+     "rank": 2,
+     "shape": [
+      1,
+      256
+     ],
+     "strides": [
+      256,
+      1
+     ],
+     "mapping_generation": 1
+    }
+   },
+   "reply": {
+    "op": "invoke_resident",
+    "session_id": "sc84da7de8540",
+    "request_id": 43,
+    "kernel_id": "f_a3_bias_add_f32",
+    "rpc_rc": 0,
+    "mode": 514,
+    "invoke_us": 316,
+    "canary_ok": 1,
+    "abi_path": "fd_offset_dsp_map",
+    "mapping": "hit",
+    "evidence": {
+     "magic": 1213351254,
+     "abi_version": 3,
+     "rc": 0,
+     "mapping_status": 0,
+     "mode": 514,
+     "n_operands": 3,
+     "n_inputs": 2,
+     "operands": [
+      {
+       "fd": 18,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 1024,
+       "dsp_addr": 4261400576
+      },
+      {
+       "fd": 14,
+       "generation": 1,
+       "byte_offset": 67712,
+       "span": 1024,
+       "dsp_addr": 537004160
+      },
+      {
+       "fd": 19,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 1024,
+       "dsp_addr": 4261404672
+      }
+     ],
+     "in0": {
+      "fd": 18,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 1024,
+      "dsp_addr": 4261400576
+     },
+     "out": {
+      "fd": 19,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 1024,
+      "dsp_addr": 4261404672
+     }
+    },
+    "resident_invokes": 11,
+    "fd_count": 21
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.104059,
+   "op": "buffer_release",
+   "request_id": 44,
+   "request": {
+    "op": "buffer_release",
+    "allocation_id": "res14"
+   },
+   "reply": {
+    "op": "buffer_release",
+    "session_id": "sc84da7de8540",
+    "request_id": 44,
+    "released": 1
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.1082828,
+   "op": "buffer_alloc",
+   "request_id": 45,
+   "request": {
+    "op": "buffer_alloc",
+    "nbytes": 264
+   },
+   "reply": {
+    "op": "buffer_alloc",
+    "session_id": "sc84da7de8540",
+    "request_id": 45,
+    "allocation_id": "res16",
+    "fd": 18,
+    "nbytes": 264,
+    "mapping_generation": 1,
+    "fd_count": 21
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.113991,
+   "op": "invoke_resident",
+   "request_id": 46,
+   "request": {
+    "op": "invoke_resident",
+    "kernel_id": "f_a4_requant_u8",
+    "mode": 516,
+    "M": 1,
+    "N": 256,
+    "K": 0,
+    "eps": 0.0,
+    "inputs": [
+     {
+      "fd": 19,
+      "byte_offset": 0,
+      "storage_bytes": 1024,
+      "logical_bytes": 1024,
+      "dtype": "fp32",
+      "rank": 2,
+      "shape": [
+       1,
+       256
+      ],
+      "strides": [
+       256,
+       1
+      ],
+      "mapping_generation": 1
+     }
+    ],
+    "output": {
+     "fd": 18,
+     "byte_offset": 0,
+     "storage_bytes": 264,
+     "logical_bytes": 264,
+     "dtype": "uint8",
+     "rank": 1,
+     "shape": [
+      264
+     ],
+     "strides": [
+      1
+     ],
+     "mapping_generation": 1
+    }
+   },
+   "reply": {
+    "op": "invoke_resident",
+    "session_id": "sc84da7de8540",
+    "request_id": 46,
+    "kernel_id": "f_a4_requant_u8",
+    "rpc_rc": 0,
+    "mode": 516,
+    "invoke_us": 354,
+    "canary_ok": 1,
+    "abi_path": "fd_offset_dsp_map",
+    "mapping": "hit",
+    "evidence": {
+     "magic": 1213351254,
+     "abi_version": 3,
+     "rc": 0,
+     "mapping_status": 0,
+     "mode": 516,
+     "n_operands": 2,
+     "n_inputs": 1,
+     "operands": [
+      {
+       "fd": 19,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 1024,
+       "dsp_addr": 4261404672
+      },
+      {
+       "fd": 18,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 264,
+       "dsp_addr": 4261392384
+      }
+     ],
+     "in0": {
+      "fd": 19,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 1024,
+      "dsp_addr": 4261404672
+     },
+     "out": {
+      "fd": 18,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 264,
+      "dsp_addr": 4261392384
+     }
+    },
+    "resident_invokes": 12,
+    "fd_count": 21
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.1182837,
+   "op": "buffer_release",
+   "request_id": 47,
+   "request": {
+    "op": "buffer_release",
+    "allocation_id": "res15"
+   },
+   "reply": {
+    "op": "buffer_release",
+    "session_id": "sc84da7de8540",
+    "request_id": 47,
+    "released": 1
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.1235354,
+   "op": "buffer_release",
+   "request_id": 48,
+   "request": {
+    "op": "buffer_release",
+    "allocation_id": "res13"
+   },
+   "reply": {
+    "op": "buffer_release",
+    "session_id": "sc84da7de8540",
+    "request_id": 48,
+    "released": 1
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.1472478,
+   "op": "buffer_alloc",
+   "request_id": 49,
+   "request": {
+    "op": "buffer_alloc",
+    "nbytes": 1024
+   },
+   "reply": {
+    "op": "buffer_alloc",
+    "session_id": "sc84da7de8540",
+    "request_id": 49,
+    "allocation_id": "res17",
+    "fd": 17,
+    "nbytes": 1024,
+    "mapping_generation": 1,
+    "fd_count": 20
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.1525624,
+   "op": "invoke_resident",
+   "request_id": 50,
+   "request": {
+    "op": "invoke_resident",
+    "kernel_id": "f_a3_q8_projection_m1",
+    "mode": 513,
+    "M": 1,
+    "N": 256,
+    "K": 256,
+    "eps": 0.0,
+    "inputs": [
+     {
+      "fd": 18,
+      "byte_offset": 0,
+      "storage_bytes": 264,
+      "logical_bytes": 256,
+      "dtype": "uint8",
+      "rank": 2,
+      "shape": [
+       1,
+       256
+      ],
+      "strides": [
+       256,
+       1
+      ],
+      "mapping_generation": 1
+     },
+     {
+      "fd": 12,
+      "byte_offset": 0,
+      "storage_bytes": 68736,
+      "logical_bytes": 67712,
+      "dtype": "int8",
+      "rank": 1,
+      "shape": [
+       67712
+      ],
+      "strides": [
+       1
+      ],
+      "mapping_generation": 1
+     },
+     {
+      "fd": 18,
+      "byte_offset": 256,
+      "storage_bytes": 264,
+      "logical_bytes": 8,
+      "dtype": "uint8",
+      "rank": 1,
+      "shape": [
+       8
+      ],
+      "strides": [
+       1
+      ],
+      "mapping_generation": 1
+     }
+    ],
+    "output": {
+     "fd": 17,
+     "byte_offset": 0,
+     "storage_bytes": 1024,
+     "logical_bytes": 1024,
+     "dtype": "fp32",
+     "rank": 2,
+     "shape": [
+      1,
+      256
+     ],
+     "strides": [
+      256,
+      1
+     ],
+     "mapping_generation": 1
+    }
+   },
+   "reply": {
+    "op": "invoke_resident",
+    "session_id": "sc84da7de8540",
+    "request_id": 50,
+    "kernel_id": "f_a3_q8_projection_m1",
+    "rpc_rc": 0,
+    "mode": 513,
+    "invoke_us": 1103,
+    "canary_ok": 1,
+    "abi_path": "fd_offset_dsp_map",
+    "mapping": "hit",
+    "evidence": {
+     "magic": 1213351254,
+     "abi_version": 3,
+     "rc": 0,
+     "mapping_status": 0,
+     "mode": 513,
+     "n_operands": 4,
+     "n_inputs": 3,
+     "operands": [
+      {
+       "fd": 18,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 256,
+       "dsp_addr": 4261392384
+      },
+      {
+       "fd": 12,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 67712,
+       "dsp_addr": 537067520
+      },
+      {
+       "fd": 18,
+       "generation": 1,
+       "byte_offset": 256,
+       "span": 8,
+       "dsp_addr": 4261392640
+      },
+      {
+       "fd": 17,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 1024,
+       "dsp_addr": 4261400576
+      }
+     ],
+     "in0": {
+      "fd": 18,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 256,
+      "dsp_addr": 4261392384
+     },
+     "out": {
+      "fd": 17,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 1024,
+      "dsp_addr": 4261400576
+     }
+    },
+    "resident_invokes": 13,
+    "fd_count": 20
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.1606677,
+   "op": "buffer_alloc",
+   "request_id": 51,
+   "request": {
+    "op": "buffer_alloc",
+    "nbytes": 1024
+   },
+   "reply": {
+    "op": "buffer_alloc",
+    "session_id": "sc84da7de8540",
+    "request_id": 51,
+    "allocation_id": "res18",
+    "fd": 19,
+    "nbytes": 1024,
+    "mapping_generation": 1,
+    "fd_count": 21
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.1655903,
+   "op": "invoke_resident",
+   "request_id": 52,
+   "request": {
+    "op": "invoke_resident",
+    "kernel_id": "f_a3_bias_add_f32",
+    "mode": 514,
+    "M": 1,
+    "N": 256,
+    "K": 0,
+    "eps": 0.0,
+    "inputs": [
+     {
+      "fd": 17,
+      "byte_offset": 0,
+      "storage_bytes": 1024,
+      "logical_bytes": 1024,
+      "dtype": "fp32",
+      "rank": 2,
+      "shape": [
+       1,
+       256
+      ],
+      "strides": [
+       256,
+       1
+      ],
+      "mapping_generation": 1
+     },
+     {
+      "fd": 12,
+      "byte_offset": 67712,
+      "storage_bytes": 68736,
+      "logical_bytes": 1024,
+      "dtype": "fp32",
+      "rank": 1,
+      "shape": [
+       256
+      ],
+      "strides": [
+       1
+      ],
+      "mapping_generation": 1
+     }
+    ],
+    "output": {
+     "fd": 19,
+     "byte_offset": 0,
+     "storage_bytes": 1024,
+     "logical_bytes": 1024,
+     "dtype": "fp32",
+     "rank": 2,
+     "shape": [
+      1,
+      256
+     ],
+     "strides": [
+      256,
+      1
+     ],
+     "mapping_generation": 1
+    }
+   },
+   "reply": {
+    "op": "invoke_resident",
+    "session_id": "sc84da7de8540",
+    "request_id": 52,
+    "kernel_id": "f_a3_bias_add_f32",
+    "rpc_rc": 0,
+    "mode": 514,
+    "invoke_us": 294,
+    "canary_ok": 1,
+    "abi_path": "fd_offset_dsp_map",
+    "mapping": "hit",
+    "evidence": {
+     "magic": 1213351254,
+     "abi_version": 3,
+     "rc": 0,
+     "mapping_status": 0,
+     "mode": 514,
+     "n_operands": 3,
+     "n_inputs": 2,
+     "operands": [
+      {
+       "fd": 17,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 1024,
+       "dsp_addr": 4261400576
+      },
+      {
+       "fd": 12,
+       "generation": 1,
+       "byte_offset": 67712,
+       "span": 1024,
+       "dsp_addr": 537135232
+      },
+      {
+       "fd": 19,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 1024,
+       "dsp_addr": 4261404672
+      }
+     ],
+     "in0": {
+      "fd": 17,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 1024,
+      "dsp_addr": 4261400576
+     },
+     "out": {
+      "fd": 19,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 1024,
+      "dsp_addr": 4261404672
+     }
+    },
+    "resident_invokes": 14,
+    "fd_count": 21
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.168458,
+   "op": "buffer_release",
+   "request_id": 53,
+   "request": {
+    "op": "buffer_release",
+    "allocation_id": "res17"
+   },
+   "reply": {
+    "op": "buffer_release",
+    "session_id": "sc84da7de8540",
+    "request_id": 53,
+    "released": 1
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.173994,
+   "op": "buffer_alloc",
+   "request_id": 54,
+   "request": {
+    "op": "buffer_alloc",
+    "nbytes": 264
+   },
+   "reply": {
+    "op": "buffer_alloc",
+    "session_id": "sc84da7de8540",
+    "request_id": 54,
+    "allocation_id": "res19",
+    "fd": 17,
+    "nbytes": 264,
+    "mapping_generation": 1,
+    "fd_count": 21
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.1774623,
+   "op": "invoke_resident",
+   "request_id": 55,
+   "request": {
+    "op": "invoke_resident",
+    "kernel_id": "f_a4_requant_u8",
+    "mode": 516,
+    "M": 1,
+    "N": 256,
+    "K": 0,
+    "eps": 0.0,
+    "inputs": [
+     {
+      "fd": 19,
+      "byte_offset": 0,
+      "storage_bytes": 1024,
+      "logical_bytes": 1024,
+      "dtype": "fp32",
+      "rank": 2,
+      "shape": [
+       1,
+       256
+      ],
+      "strides": [
+       256,
+       1
+      ],
+      "mapping_generation": 1
+     }
+    ],
+    "output": {
+     "fd": 17,
+     "byte_offset": 0,
+     "storage_bytes": 264,
+     "logical_bytes": 264,
+     "dtype": "uint8",
+     "rank": 1,
+     "shape": [
+      264
+     ],
+     "strides": [
+      1
+     ],
+     "mapping_generation": 1
+    }
+   },
+   "reply": {
+    "op": "invoke_resident",
+    "session_id": "sc84da7de8540",
+    "request_id": 55,
+    "kernel_id": "f_a4_requant_u8",
+    "rpc_rc": 0,
+    "mode": 516,
+    "invoke_us": 390,
+    "canary_ok": 1,
+    "abi_path": "fd_offset_dsp_map",
+    "mapping": "hit",
+    "evidence": {
+     "magic": 1213351254,
+     "abi_version": 3,
+     "rc": 0,
+     "mapping_status": 0,
+     "mode": 516,
+     "n_operands": 2,
+     "n_inputs": 1,
+     "operands": [
+      {
+       "fd": 19,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 1024,
+       "dsp_addr": 4261404672
+      },
+      {
+       "fd": 17,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 264,
+       "dsp_addr": 4261400576
+      }
+     ],
+     "in0": {
+      "fd": 19,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 1024,
+      "dsp_addr": 4261404672
+     },
+     "out": {
+      "fd": 17,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 264,
+      "dsp_addr": 4261400576
+     }
+    },
+    "resident_invokes": 15,
+    "fd_count": 21
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.1804087,
+   "op": "buffer_release",
+   "request_id": 56,
+   "request": {
+    "op": "buffer_release",
+    "allocation_id": "res18"
+   },
+   "reply": {
+    "op": "buffer_release",
+    "session_id": "sc84da7de8540",
+    "request_id": 56,
+    "released": 1
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.185719,
+   "op": "buffer_release",
+   "request_id": 57,
+   "request": {
+    "op": "buffer_release",
+    "allocation_id": "res16"
+   },
+   "reply": {
+    "op": "buffer_release",
+    "session_id": "sc84da7de8540",
+    "request_id": 57,
+    "released": 1
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.2097406,
+   "op": "buffer_alloc",
+   "request_id": 58,
+   "request": {
+    "op": "buffer_alloc",
+    "nbytes": 1024
+   },
+   "reply": {
+    "op": "buffer_alloc",
+    "session_id": "sc84da7de8540",
+    "request_id": 58,
+    "allocation_id": "res20",
+    "fd": 18,
+    "nbytes": 1024,
+    "mapping_generation": 1,
+    "fd_count": 20
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.2141402,
+   "op": "invoke_resident",
+   "request_id": 59,
+   "request": {
+    "op": "invoke_resident",
+    "kernel_id": "f_a3_q8_projection_m1",
+    "mode": 513,
+    "M": 1,
+    "N": 256,
+    "K": 256,
+    "eps": 0.0,
+    "inputs": [
+     {
+      "fd": 17,
+      "byte_offset": 0,
+      "storage_bytes": 264,
+      "logical_bytes": 256,
+      "dtype": "uint8",
+      "rank": 2,
+      "shape": [
+       1,
+       256
+      ],
+      "strides": [
+       256,
+       1
+      ],
+      "mapping_generation": 1
+     },
+     {
+      "fd": 16,
+      "byte_offset": 0,
+      "storage_bytes": 68736,
+      "logical_bytes": 67712,
+      "dtype": "int8",
+      "rank": 1,
+      "shape": [
+       67712
+      ],
+      "strides": [
+       1
+      ],
+      "mapping_generation": 1
+     },
+     {
+      "fd": 17,
+      "byte_offset": 256,
+      "storage_bytes": 264,
+      "logical_bytes": 8,
+      "dtype": "uint8",
+      "rank": 1,
+      "shape": [
+       8
+      ],
+      "strides": [
+       1
+      ],
+      "mapping_generation": 1
+     }
+    ],
+    "output": {
+     "fd": 18,
+     "byte_offset": 0,
+     "storage_bytes": 1024,
+     "logical_bytes": 1024,
+     "dtype": "fp32",
+     "rank": 2,
+     "shape": [
+      1,
+      256
+     ],
+     "strides": [
+      256,
+      1
+     ],
+     "mapping_generation": 1
+    }
+   },
+   "reply": {
+    "op": "invoke_resident",
+    "session_id": "sc84da7de8540",
+    "request_id": 59,
+    "kernel_id": "f_a3_q8_projection_m1",
+    "rpc_rc": 0,
+    "mode": 513,
+    "invoke_us": 1095,
+    "canary_ok": 1,
+    "abi_path": "fd_offset_dsp_map",
+    "mapping": "hit",
+    "evidence": {
+     "magic": 1213351254,
+     "abi_version": 3,
+     "rc": 0,
+     "mapping_status": 0,
+     "mode": 513,
+     "n_operands": 4,
+     "n_inputs": 3,
+     "operands": [
+      {
+       "fd": 17,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 256,
+       "dsp_addr": 4261400576
+      },
+      {
+       "fd": 16,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 67712,
+       "dsp_addr": 537198592
+      },
+      {
+       "fd": 17,
+       "generation": 1,
+       "byte_offset": 256,
+       "span": 8,
+       "dsp_addr": 4261400832
+      },
+      {
+       "fd": 18,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 1024,
+       "dsp_addr": 4261392384
+      }
+     ],
+     "in0": {
+      "fd": 17,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 256,
+      "dsp_addr": 4261400576
+     },
+     "out": {
+      "fd": 18,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 1024,
+      "dsp_addr": 4261392384
+     }
+    },
+    "resident_invokes": 16,
+    "fd_count": 20
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.2192152,
+   "op": "buffer_alloc",
+   "request_id": 60,
+   "request": {
+    "op": "buffer_alloc",
+    "nbytes": 1024
+   },
+   "reply": {
+    "op": "buffer_alloc",
+    "session_id": "sc84da7de8540",
+    "request_id": 60,
+    "allocation_id": "res21",
+    "fd": 19,
+    "nbytes": 1024,
+    "mapping_generation": 1,
+    "fd_count": 21
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.2243955,
+   "op": "invoke_resident",
+   "request_id": 61,
+   "request": {
+    "op": "invoke_resident",
+    "kernel_id": "f_a3_bias_add_f32",
+    "mode": 514,
+    "M": 1,
+    "N": 256,
+    "K": 0,
+    "eps": 0.0,
+    "inputs": [
+     {
+      "fd": 18,
+      "byte_offset": 0,
+      "storage_bytes": 1024,
+      "logical_bytes": 1024,
+      "dtype": "fp32",
+      "rank": 2,
+      "shape": [
+       1,
+       256
+      ],
+      "strides": [
+       256,
+       1
+      ],
+      "mapping_generation": 1
+     },
+     {
+      "fd": 16,
+      "byte_offset": 67712,
+      "storage_bytes": 68736,
+      "logical_bytes": 1024,
+      "dtype": "fp32",
+      "rank": 1,
+      "shape": [
+       256
+      ],
+      "strides": [
+       1
+      ],
+      "mapping_generation": 1
+     }
+    ],
+    "output": {
+     "fd": 19,
+     "byte_offset": 0,
+     "storage_bytes": 1024,
+     "logical_bytes": 1024,
+     "dtype": "fp32",
+     "rank": 2,
+     "shape": [
+      1,
+      256
+     ],
+     "strides": [
+      256,
+      1
+     ],
+     "mapping_generation": 1
+    }
+   },
+   "reply": {
+    "op": "invoke_resident",
+    "session_id": "sc84da7de8540",
+    "request_id": 61,
+    "kernel_id": "f_a3_bias_add_f32",
+    "rpc_rc": 0,
+    "mode": 514,
+    "invoke_us": 322,
+    "canary_ok": 1,
+    "abi_path": "fd_offset_dsp_map",
+    "mapping": "hit",
+    "evidence": {
+     "magic": 1213351254,
+     "abi_version": 3,
+     "rc": 0,
+     "mapping_status": 0,
+     "mode": 514,
+     "n_operands": 3,
+     "n_inputs": 2,
+     "operands": [
+      {
+       "fd": 18,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 1024,
+       "dsp_addr": 4261392384
+      },
+      {
+       "fd": 16,
+       "generation": 1,
+       "byte_offset": 67712,
+       "span": 1024,
+       "dsp_addr": 537266304
+      },
+      {
+       "fd": 19,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 1024,
+       "dsp_addr": 4261396480
+      }
+     ],
+     "in0": {
+      "fd": 18,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 1024,
+      "dsp_addr": 4261392384
+     },
+     "out": {
+      "fd": 19,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 1024,
+      "dsp_addr": 4261396480
+     }
+    },
+    "resident_invokes": 17,
+    "fd_count": 21
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.2273088,
+   "op": "buffer_release",
+   "request_id": 62,
+   "request": {
+    "op": "buffer_release",
+    "allocation_id": "res20"
+   },
+   "reply": {
+    "op": "buffer_release",
+    "session_id": "sc84da7de8540",
+    "request_id": 62,
+    "released": 1
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.2335277,
+   "op": "buffer_alloc",
+   "request_id": 63,
+   "request": {
+    "op": "buffer_alloc",
+    "nbytes": 264
+   },
+   "reply": {
+    "op": "buffer_alloc",
+    "session_id": "sc84da7de8540",
+    "request_id": 63,
+    "allocation_id": "res22",
+    "fd": 18,
+    "nbytes": 264,
+    "mapping_generation": 1,
+    "fd_count": 21
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.236212,
+   "op": "invoke_resident",
+   "request_id": 64,
+   "request": {
+    "op": "invoke_resident",
+    "kernel_id": "f_a4_requant_u8",
+    "mode": 516,
+    "M": 1,
+    "N": 256,
+    "K": 0,
+    "eps": 0.0,
+    "inputs": [
+     {
+      "fd": 19,
+      "byte_offset": 0,
+      "storage_bytes": 1024,
+      "logical_bytes": 1024,
+      "dtype": "fp32",
+      "rank": 2,
+      "shape": [
+       1,
+       256
+      ],
+      "strides": [
+       256,
+       1
+      ],
+      "mapping_generation": 1
+     }
+    ],
+    "output": {
+     "fd": 18,
+     "byte_offset": 0,
+     "storage_bytes": 264,
+     "logical_bytes": 264,
+     "dtype": "uint8",
+     "rank": 1,
+     "shape": [
+      264
+     ],
+     "strides": [
+      1
+     ],
+     "mapping_generation": 1
+    }
+   },
+   "reply": {
+    "op": "invoke_resident",
+    "session_id": "sc84da7de8540",
+    "request_id": 64,
+    "kernel_id": "f_a4_requant_u8",
+    "rpc_rc": 0,
+    "mode": 516,
+    "invoke_us": 357,
+    "canary_ok": 1,
+    "abi_path": "fd_offset_dsp_map",
+    "mapping": "hit",
+    "evidence": {
+     "magic": 1213351254,
+     "abi_version": 3,
+     "rc": 0,
+     "mapping_status": 0,
+     "mode": 516,
+     "n_operands": 2,
+     "n_inputs": 1,
+     "operands": [
+      {
+       "fd": 19,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 1024,
+       "dsp_addr": 4261396480
+      },
+      {
+       "fd": 18,
+       "generation": 1,
+       "byte_offset": 0,
+       "span": 264,
+       "dsp_addr": 4261404672
+      }
+     ],
+     "in0": {
+      "fd": 19,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 1024,
+      "dsp_addr": 4261396480
+     },
+     "out": {
+      "fd": 18,
+      "generation": 1,
+      "byte_offset": 0,
+      "span": 264,
+      "dsp_addr": 4261404672
+     }
+    },
+    "resident_invokes": 18,
+    "fd_count": 21
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.2402096,
+   "op": "buffer_release",
+   "request_id": 65,
+   "request": {
+    "op": "buffer_release",
+    "allocation_id": "res21"
+   },
+   "reply": {
+    "op": "buffer_release",
+    "session_id": "sc84da7de8540",
+    "request_id": 65,
+    "released": 1
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.245017,
+   "op": "buffer_release",
+   "request_id": 66,
+   "request": {
+    "op": "buffer_release",
+    "allocation_id": "res19"
+   },
+   "reply": {
+    "op": "buffer_release",
+    "session_id": "sc84da7de8540",
+    "request_id": 66,
+    "released": 1
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  },
+  {
+   "t_utc": 1785181234.268882,
+   "op": "buffer_copy_d2h",
+   "request_id": 67,
+   "request": {
+    "op": "buffer_copy_d2h",
+    "allocation_id": "res22",
+    "byte_offset": 0,
+    "nbytes": 264
+   },
+   "reply": {
+    "op": "buffer_copy_d2h",
+    "session_id": "sc84da7de8540",
+    "request_id": 67
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": true
+  },
+  {
+   "t_utc": 1785181234.2753232,
+   "op": "buffer_release",
+   "request_id": 68,
+   "request": {
+    "op": "buffer_release",
+    "allocation_id": "res22"
+   },
+   "reply": {
+    "op": "buffer_release",
+    "session_id": "sc84da7de8540",
+    "request_id": 68,
+    "released": 1
+   },
+   "request_had_payload_bytes": false,
+   "reply_had_payload_bytes": false
+  }
+ ],
+ "invocations": [
+  {
+   "pass": 1,
+   "index": 1,
+   "source_kind": "physical_hexagon_storage",
+   "source_module": "helion._compiler.qualcomm.device.hexagon_device_tensor.HexagonStorage",
+   "is_board": true,
+   "storage": {
+    "fd": 16,
+    "allocation_id": "res4",
+    "generation": 1,
+    "nbytes": 264,
+    "read_point": "HexagonStorage.fd/allocation_id/generation"
+   },
+   "descriptor": {
+    "fd": 16,
+    "offset": 0,
+    "bytes": 264,
+    "shape": [
+     264
+    ],
+    "strides": [
+     1
+    ],
+    "_raw_desc_fields": {
+     "fd": 16,
+     "byte_offset": 0,
+     "storage_bytes": 264,
+     "logical_bytes": 264,
+     "dtype": "uint8",
+     "rank": 1,
+     "shape": [
+      264
+     ],
+     "strides": [
+      1
+     ],
+     "mapping_generation": 1
+    }
+   },
+   "request_index_after": 13
+  },
+  {
+   "pass": 1,
+   "index": 2,
+   "source_kind": "physical_hexagon_storage",
+   "source_module": "helion._compiler.qualcomm.device.hexagon_device_tensor.HexagonStorage",
+   "is_board": true,
+   "storage": {
+    "fd": 17,
+    "allocation_id": "res8",
+    "generation": 1,
+    "nbytes": 264,
+    "read_point": "HexagonStorage.fd/allocation_id/generation"
+   },
+   "descriptor": {
+    "fd": 17,
+    "offset": 0,
+    "bytes": 264,
+    "shape": [
+     264
+    ],
+    "strides": [
+     1
+    ],
+    "_raw_desc_fields": {
+     "fd": 17,
+     "byte_offset": 0,
+     "storage_bytes": 264,
+     "logical_bytes": 264,
+     "dtype": "uint8",
+     "rank": 1,
+     "shape": [
+      264
+     ],
+     "strides": [
+      1
+     ],
+     "mapping_generation": 1
+    }
+   },
+   "request_index_after": 24
+  },
+  {
+   "pass": 1,
+   "index": 3,
+   "source_kind": "physical_hexagon_storage",
+   "source_module": "helion._compiler.qualcomm.device.hexagon_device_tensor.HexagonStorage",
+   "is_board": true,
+   "storage": {
+    "fd": 18,
+    "allocation_id": "res12",
+    "generation": 1,
+    "nbytes": 264,
+    "read_point": "HexagonStorage.fd/allocation_id/generation"
+   },
+   "descriptor": {
+    "fd": 18,
+    "offset": 0,
+    "bytes": 264,
+    "shape": [
+     264
+    ],
+    "strides": [
+     1
+    ],
+    "_raw_desc_fields": {
+     "fd": 18,
+     "byte_offset": 0,
+     "storage_bytes": 264,
+     "logical_bytes": 264,
+     "dtype": "uint8",
+     "rank": 1,
+     "shape": [
+      264
+     ],
+     "strides": [
+      1
+     ],
+     "mapping_generation": 1
+    }
+   },
+   "request_index_after": 35
+  },
+  {
+   "pass": 2,
+   "index": 1,
+   "source_kind": "physical_hexagon_storage",
+   "source_module": "helion._compiler.qualcomm.device.hexagon_device_tensor.HexagonStorage",
+   "is_board": true,
+   "storage": {
+    "fd": 18,
+    "allocation_id": "res16",
+    "generation": 1,
+    "nbytes": 264,
+    "read_point": "HexagonStorage.fd/allocation_id/generation"
+   },
+   "descriptor": {
+    "fd": 18,
+    "offset": 0,
+    "bytes": 264,
+    "shape": [
+     264
+    ],
+    "strides": [
+     1
+    ],
+    "_raw_desc_fields": {
+     "fd": 18,
+     "byte_offset": 0,
+     "storage_bytes": 264,
+     "logical_bytes": 264,
+     "dtype": "uint8",
+     "rank": 1,
+     "shape": [
+      264
+     ],
+     "strides": [
+      1
+     ],
+     "mapping_generation": 1
+    }
+   },
+   "request_index_after": 48
+  },
+  {
+   "pass": 2,
+   "index": 2,
+   "source_kind": "physical_hexagon_storage",
+   "source_module": "helion._compiler.qualcomm.device.hexagon_device_tensor.HexagonStorage",
+   "is_board": true,
+   "storage": {
+    "fd": 17,
+    "allocation_id": "res19",
+    "generation": 1,
+    "nbytes": 264,
+    "read_point": "HexagonStorage.fd/allocation_id/generation"
+   },
+   "descriptor": {
+    "fd": 17,
+    "offset": 0,
+    "bytes": 264,
+    "shape": [
+     264
+    ],
+    "strides": [
+     1
+    ],
+    "_raw_desc_fields": {
+     "fd": 17,
+     "byte_offset": 0,
+     "storage_bytes": 264,
+     "logical_bytes": 264,
+     "dtype": "uint8",
+     "rank": 1,
+     "shape": [
+      264
+     ],
+     "strides": [
+      1
+     ],
+     "mapping_generation": 1
+    }
+   },
+   "request_index_after": 57
+  },
+  {
+   "pass": 2,
+   "index": 3,
+   "source_kind": "physical_hexagon_storage",
+   "source_module": "helion._compiler.qualcomm.device.hexagon_device_tensor.HexagonStorage",
+   "is_board": true,
+   "storage": {
+    "fd": 18,
+    "allocation_id": "res22",
+    "generation": 1,
+    "nbytes": 264,
+    "read_point": "HexagonStorage.fd/allocation_id/generation"
+   },
+   "descriptor": {
+    "fd": 18,
+    "offset": 0,
+    "bytes": 264,
+    "shape": [
+     264
+    ],
+    "strides": [
+     1
+    ],
+    "_raw_desc_fields": {
+     "fd": 18,
+     "byte_offset": 0,
+     "storage_bytes": 264,
+     "logical_bytes": 264,
+     "dtype": "uint8",
+     "rank": 1,
+     "shape": [
+      264
+     ],
+     "strides": [
+      1
+     ],
+     "mapping_generation": 1
+    }
+   },
+   "request_index_after": 66
+  }
+ ],
+ "seams": [],
+ "passes": [
+  {
+   "pass": 1,
+   "hot_start_utc": 1785181233.782007,
+   "hot_end_utc": 1785181234.053165,
+   "hot_request_index_range": [
+    0,
+    35
+   ],
+   "terminal_request_index_range": [
+    35,
+    37
+   ],
+   "terminal_host_shape": [
+    1,
+    256
+   ]
+  },
+  {
+   "pass": 2,
+   "hot_start_utc": 1785181234.075011,
+   "hot_end_utc": 1785181234.2688599,
+   "hot_request_index_range": [
+    37,
+    66
+   ],
+   "terminal_request_index_range": [
+    66,
+    68
+   ],
+   "terminal_host_shape": [
+    1,
+    256
+   ]
+  }
+ ],
+ "swapped_layers": [
+  "0",
+  "1",
+  "2"
+ ],
+ "session_ready": {
+  "event": "ready",
+  "abi_version": 2,
+  "protocol_version": 5,
+  "build_id": "qapi_resident_559d90c11c5afd56",
+  "session_id": "sc84da7de8540",
+  "pid": 22155,
+  "canary_bytes": 64,
+  "resident_tensor_abi": 2,
+  "fd_count": 7
+ },
+ "is_board": true,
+ "adb_hot_window": {
+  "definition": "<REDACTED>",
+  "start_utc": 1785181233.782007,
+  "end_utc": 1785181234.2688599,
+  "request_id_lo": 1,
+  "request_id_hi": 66,
+  "request_index_range": [
+   0,
+   66
+  ],
+  "adb_procs_before": [
+   "<REDACTED>",
+   "<REDACTED>",
+   "<REDACTED>"
+  ],
+  "adb_procs_after": [
+   "<REDACTED>",
+   "<REDACTED>",
+   "<REDACTED>"
+  ],
+  "adb_procs_sampled_during": [
+   {
+    "pass": 1,
+    "after_invoke": 1,
+    "adb_procs": [
+     "<REDACTED>",
+     "<REDACTED>",
+     "<REDACTED>"
+    ]
+   },
+   {
+    "pass": 1,
+    "after_invoke": 2,
+    "adb_procs": [
+     "<REDACTED>",
+     "<REDACTED>",
+     "<REDACTED>"
+    ]
+   },
+   {
+    "pass": 1,
+    "after_invoke": 3,
+    "adb_procs": [
+     "<REDACTED>",
+     "<REDACTED>",
+     "<REDACTED>"
+    ]
+   },
+   {
+    "pass": 2,
+    "after_invoke": 1,
+    "adb_procs": [
+     "<REDACTED>",
+     "<REDACTED>",
+     "<REDACTED>"
+    ]
+   },
+   {
+    "pass": 2,
+    "after_invoke": 2,
+    "adb_procs": [
+     "<REDACTED>",
+     "<REDACTED>",
+     "<REDACTED>"
+    ]
+   },
+   {
+    "pass": 2,
+    "after_invoke": 3,
+    "adb_procs": [
+     "<REDACTED>",
+     "<REDACTED>",
+     "<REDACTED>"
+    ]
+   }
+  ]
+ },
+ "terminal_request_index_range": [
+  66,
+  68
+ ],
+ "execution_counters": {
+  "layer_invocations": 6,
+  "terminal_d2h_count": 2
+ },
+ "session_stats": {},
+ "runner_stats": {
+  "kernel_builds": 0,
+  "kernel_cache_hits": 0,
+  "sessions_opened": 1,
+  "session_reuses": 0,
+  "invocations": 0,
+  "weight_uploads": 0
+ }
+}
