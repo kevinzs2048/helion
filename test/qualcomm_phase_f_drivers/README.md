@@ -22,8 +22,34 @@ impossible to reproduce from a clean archive.
   into the handover — the source is the reference, so agreement with it is not
   a proof of it.
 
-All three resolve the repository root from `__file__` rather than a hardcoded
-live worktree, so they run correctly from a `git archive` extraction.
+* `a1320_out_keys_extractor.py` — AST-based extractor for every literal key a
+  driver may write into a dict named `OUT` (`OUT = {...}`, `OUT["k"] = ...`,
+  `OUT.update({...})`). It is **self-test-gated**: `self_test()` reproduces the
+  known-attributed pair `a124_sweep.py -> sweep_out.json` (8/8) and `sys.exit(2)`
+  if it does not. A regex predecessor silently missed dict-literal keys three
+  times across three review rounds; the gate makes an extractor regression an
+  abort, not a wrong answer. `classify()` reports `OUT_KEYS_EXACT` (key sets
+  equal) vs `OUT_KEYS_SUBSET` (artifact keys are a strict subset — the driver
+  can write conditional keys, e.g. an `except`-branch, that a success run
+  omits). EXACT and SUBSET are **different strengths and are never summed.**
+* `a1320_rerun.py` — runs the self-test, then reports the attribution of
+  `f_a11_8/raw/run4_out.json` (the carrier of the trace summary the
+  mode-attribution ruling pins) and the whole run corpus. run4 is
+  `OUT_KEYS_SUBSET` of `a118b.py`: its keys are `a118b.py`'s 16 minus exactly
+  `{fatal, traceback, bound_by}` (the `except` branch at `a118b.py:313-315`,
+  never written by a success run), with **no key from outside the driver**
+  (`in-run4-not-in-driver: []`). Its output goes to `/tmp` so the written-path
+  test cannot apply; this structural test is its only strong-attribution route.
+* `a1320_resolve_ambiguous.py` — resolves basename-only citations by path: an
+  ambiguous artifact is `RESOLVED` **only** when a document in its own round
+  directory names its basename. Cross-round-only citations stay `UNRESOLVED`.
+  No name-uniqueness rule and no "whichever reading shrinks the residue" — 8 of
+  22 resolve, 14 stay unresolved, reported as-is. The 8 resolved all lack
+  strong structural attribution; that judgment call is Worker-B's, not made here.
+
+All resolve the repository root from `__file__` and the evidence root from
+`PHASE_F_A_EVIDENCE_ROOT`, so they run correctly from a clean-archive
+extraction rather than only against one live worktree.
 
 Worker-B's frozen fixtures live in a separate checkout. Their paths default to
 the usual location and are overridable so a clean-archive run can point at a
