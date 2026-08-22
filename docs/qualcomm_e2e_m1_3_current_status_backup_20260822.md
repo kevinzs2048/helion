@@ -33,15 +33,23 @@ before the requested scoped commit.
 - A clean-target smoke test then correctly exposed that the initial commit was
   not standalone: I159-I168 import historical I150-I158 contracts whose source
   dependency closure had remained untracked in the shared development tree.
-- The commit containing this updated document is the corrective checkpoint. It
-  must include that exact predecessor import closure and must pass the I168 CLI
-  from the target-branch worktree. Do not treat `0365a7ae` alone as a complete
-  checkout.
+- Corrective dependency-closure commit:
+  `07065e40aba99f867877b1d7b667d7233b683f60`
+- Recoverable backup branch:
+  `qualcomm-e2e-m1-3-backup-20260822`
+- The corrective tree passed the I168 CLI and all 231 I159-I168 tests from an
+  isolated archive generated only from its Git index.
+- The target branch could not be fast-forwarded to the corrective commit:
+  `/home/kevin/helion-torch` contains a different uncommitted
+  `helion/_compiler/qualcomm/device_runner.py`. Git refused the update before
+  changing any file. That work must be reviewed and merged; it must not be
+  overwritten, stashed, or discarded implicitly.
 
-Recovery rule: resolve the usable branch tip with `git rev-parse HEAD` in
-`/home/kevin/helion-torch`; do not reset to the initial scoped commit. The
-unrelated dirty files in that worktree remain intentionally outside this
-delivery.
+Recovery rule: use `qualcomm-e2e-m1-3-backup-20260822` as the standalone
+checkpoint. Do not treat the target branch at `0365a7ae` as a complete clean
+checkout, and do not reset either worktree. After the `device_runner.py`
+variants are reconciled, the target branch can incorporate the corrective
+commit normally.
 
 ## Technical result
 
@@ -72,6 +80,16 @@ The selected I159-I168 regression completed on 2026-08-17:
 ```text
 231 passed in 230.68s (0:03:50)
 ```
+
+The corrective Git-index tree was independently archived into a temporary
+clean directory and rerun on 2026-08-22:
+
+```text
+231 passed in 225.30s (0:03:45)
+```
+
+The same isolated tree also passed the I168 CLI with rc 0 and the focused
+I163-I168 suite with `191 passed in 22.55s`.
 
 Component counts:
 
