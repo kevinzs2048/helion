@@ -22,6 +22,27 @@ The scoped delivery consists of this status backup, the main handoff, the
 I168 verifier script, and the I159-I168 source/test files. All were untracked
 before the requested scoped commit.
 
+## Commit and recovery checkpoint
+
+- Initial scoped commit:
+  `0365a7ae756d55f6715dab9380b15029655389a5`
+- Commit subject:
+  `[qualcomm] E2E-M1.3: archive physical pass and offboard verifier`
+- The target branch `phase-f-device-tensor` was fast-forwarded to that commit
+  without overwriting its pre-existing unrelated working-tree changes.
+- A clean-target smoke test then correctly exposed that the initial commit was
+  not standalone: I159-I168 import historical I150-I158 contracts whose source
+  dependency closure had remained untracked in the shared development tree.
+- The commit containing this updated document is the corrective checkpoint. It
+  must include that exact predecessor import closure and must pass the I168 CLI
+  from the target-branch worktree. Do not treat `0365a7ae` alone as a complete
+  checkout.
+
+Recovery rule: resolve the usable branch tip with `git rev-parse HEAD` in
+`/home/kevin/helion-torch`; do not reset to the initial scoped commit. The
+unrelated dirty files in that worktree remain intentionally outside this
+delivery.
+
 ## Technical result
 
 - Physical state: `PHYSICAL_PASS`

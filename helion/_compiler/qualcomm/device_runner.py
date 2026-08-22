@@ -23,6 +23,7 @@ cannot run, the caller gets an exception: silently returning host numbers under
 from __future__ import annotations
 
 import hashlib
+import shutil
 import tempfile
 import uuid
 from dataclasses import dataclass
@@ -38,6 +39,7 @@ from . import routing as rt
 from .device import abi as resident_abi
 from .device import hexagon_cross as hx
 from .device import hexagon_runner as hr
+from .device import i128_block_plan as i128_plan
 from .device.hexagon_bridge import ChainWindowGuard
 from .device.hexagon_device_tensor import HexagonAllocator
 from .device.hexagon_device_tensor import HexagonDeviceContext
@@ -159,6 +161,186 @@ class ResidentLNParams:
             byte_offset=self.byte_offset + self.n * 4,
         )
         return gamma, beta
+
+
+@dataclass
+class ResidentEmbeddingArena:
+    """I123 raw GPT-2 WTE/WPE tables staged once in two resident buffers."""
+
+    token_table: HexagonTensor
+    position_table: HexagonTensor
+    _context: HexagonDeviceContext
+
+    @property
+    def released(self) -> bool:
+        return self.token_table.released and self.position_table.released
+
+    def release(self) -> None:
+        first_error: Exception | None = None
+        for tensor in (self.position_table, self.token_table):
+            try:
+                tensor.release()
+            except Exception as error:
+                if first_error is None:
+                    first_error = error
+        if first_error is not None:
+            raise first_error
+
+
+@dataclass(frozen=True)
+class ResidentI128LayerMaterial:
+    """Exact immutable material for one mode-533 GPT-2 block bundle."""
+
+    c_attn_weight: api.PackedWeightHandle
+    c_attn_bias: np.ndarray
+    attn_cproj_weight: api.PackedWeightHandle
+    attn_cproj_bias: np.ndarray
+    c_fc_weight: api.PackedWeightHandle
+    c_fc_bias: np.ndarray
+    mlp_cproj_weight: api.PackedWeightHandle
+    mlp_cproj_bias: np.ndarray
+    ln1_gamma: np.ndarray
+    ln1_beta: np.ndarray
+    ln2_gamma: np.ndarray
+    ln2_beta: np.ndarray
+
+
+@dataclass
+class ResidentI128BlockArenas:
+    """One 12-layer immutable bundle arena plus one mutable state arena."""
+
+    _bundle_arena: HexagonTensor
+    _state_arena: HexagonTensor
+    _context: HexagonDeviceContext
+    _poisoned_layers: set[int]
+    _committed_lengths: list[int]
+
+    @property
+    def released(self) -> bool:
+        return self._bundle_arena.released or self._state_arena.released
+
+    def is_poisoned(self, layer_index: int) -> bool:
+        return layer_index in self._poisoned_layers
+
+    def views(self, layer_index: int) -> tuple[HexagonTensor, HexagonTensor]:
+        if self.released:
+            raise DeviceRunnerError("I128 block arenas have been released")
+        if (
+            type(layer_index) is not int
+            or not 0 <= layer_index < i128_plan.I128_LAYER_COUNT
+        ):
+            raise DeviceRunnerError(f"I128 layer index refused: {layer_index!r}")
+        bundle = None
+        try:
+            bundle = HexagonTensor(
+                self._bundle_arena.storage,
+                "uint8",
+                (i128_plan.I128_BUNDLE_BYTES,),
+                byte_offset=layer_index * i128_plan.I128_BUNDLE_BYTES,
+            )
+            state = HexagonTensor(
+                self._state_arena.storage,
+                "uint8",
+                (i128_plan.I128_MUTABLE_LAYER_BYTES,),
+                byte_offset=layer_index * i128_plan.I128_MUTABLE_LAYER_BYTES,
+            )
+            return bundle, state
+        except BaseException:
+            if bundle is not None:
+                bundle.release()
+            raise
+
+    def release(self) -> None:
+        first_error: BaseException | None = None
+        for arena in (self._state_arena, self._bundle_arena):
+            try:
+                arena.release()
+            except BaseException as exc:
+                if first_error is None:
+                    first_error = exc
+        if first_error is not None:
+            raise first_error
+
+
+@dataclass
+class ResidentI128ImmutableBlockArena:
+    """Session-scoped read-only 12-layer I128 bundle allocation."""
+
+    _bundle_arena: HexagonTensor
+    _context: HexagonDeviceContext
+
+    @property
+    def released(self) -> bool:
+        return self._bundle_arena.released
+
+    def view(self, layer_index: int) -> HexagonTensor:
+        if self.released:
+            raise DeviceRunnerError("I129 immutable block arena is released")
+        if (
+            type(layer_index) is not int
+            or not 0 <= layer_index < i128_plan.I128_LAYER_COUNT
+        ):
+            raise DeviceRunnerError(f"I129 layer index refused: {layer_index!r}")
+        return HexagonTensor(
+            self._bundle_arena.storage,
+            "uint8",
+            (i128_plan.I128_BUNDLE_BYTES,),
+            byte_offset=layer_index * i128_plan.I128_BUNDLE_BYTES,
+        )
+
+    def release(self) -> None:
+        self._bundle_arena.release()
+
+
+@dataclass
+class ResidentI128RequestStateArena:
+    """Request-local mutable I128 state, committed mirrors, and poison set."""
+
+    _state_arena: HexagonTensor
+    _context: HexagonDeviceContext
+    _poisoned_layers: set[int]
+    _committed_lengths: list[int]
+
+    @property
+    def released(self) -> bool:
+        return self._state_arena.released
+
+    def is_poisoned(self, layer_index: int) -> bool:
+        return layer_index in self._poisoned_layers
+
+    def view(self, layer_index: int) -> HexagonTensor:
+        if self.released:
+            raise DeviceRunnerError("I129 request state arena is released")
+        if (
+            type(layer_index) is not int
+            or not 0 <= layer_index < i128_plan.I128_LAYER_COUNT
+        ):
+            raise DeviceRunnerError(f"I129 layer index refused: {layer_index!r}")
+        return HexagonTensor(
+            self._state_arena.storage,
+            "uint8",
+            (i128_plan.I128_MUTABLE_LAYER_BYTES,),
+            byte_offset=layer_index * i128_plan.I128_MUTABLE_LAYER_BYTES,
+        )
+
+    def release(self) -> None:
+        self._state_arena.release()
+
+
+@dataclass
+class ResidentDiagnosticSlab:
+    """One reusable 36x768 fp32 destination-backed diagnostic arena."""
+
+    _arena: HexagonTensor
+    _context: HexagonDeviceContext
+    next_step: int = 0
+    active_step: int | None = None
+    cursor: int = 0
+    materialized: bool = False
+
+    @property
+    def released(self) -> bool:
+        return self._arena.released
 
 
 @dataclass
@@ -363,6 +545,92 @@ class DeviceRunnerError(RuntimeError):
     """The device path could not run. Never downgraded to a host result."""
 
 
+def _freeze_close_value(value: object) -> object:
+    """Make JSON-like transport evidence immutable without losing content."""
+    if isinstance(value, dict):
+        return tuple(
+            (str(key), _freeze_close_value(item))
+            for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
+        )
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze_close_value(item) for item in value)
+    return value
+
+
+def _thaw_close_value(value: object) -> object:
+    """Return a defensive JSON-compatible copy of frozen close evidence."""
+    if isinstance(value, tuple):
+        if all(
+            isinstance(item, tuple)
+            and len(item) == 2
+            and isinstance(item[0], str)
+            for item in value
+        ):
+            return {
+                item[0]: _thaw_close_value(item[1])
+                for item in value
+            }
+        return [_thaw_close_value(item) for item in value]
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class DeviceRunnerCloseReceipt:
+    """Terminal, immutable proof of the cleanup this runner actually owned."""
+
+    schema: str
+    closed: bool
+    cleanup_succeeded: bool
+    workdir: str
+    workdir_owned: bool
+    workdir_existed_before_close: bool
+    workdir_removed: bool
+    workdir_exists_after_close: bool
+    live_allocations_before_reset: tuple[str, ...]
+    live_allocations_after_reset: tuple[str, ...]
+    resident_session_present: bool
+    resident_session_close_stats: object
+    resident_session_state: str | None
+    resident_process_absent: bool | None
+    resident_ready_pid: int | None
+    legacy_session_close_stats: object
+    remote_cleanup_claimed: bool
+    failures: tuple[str, ...]
+
+    def as_dict(self) -> dict[str, object]:
+        """Return mutable evidence whose mutation cannot alter this receipt."""
+        return {
+            "schema": self.schema,
+            "closed": self.closed,
+            "cleanup_succeeded": self.cleanup_succeeded,
+            "workdir": self.workdir,
+            "workdir_owned": self.workdir_owned,
+            "workdir_existed_before_close": self.workdir_existed_before_close,
+            "workdir_removed": self.workdir_removed,
+            "workdir_exists_after_close": self.workdir_exists_after_close,
+            "live_allocations_before_reset": list(
+                self.live_allocations_before_reset
+            ),
+            "live_allocations_after_reset": list(
+                self.live_allocations_after_reset
+            ),
+            "resident_session_present": self.resident_session_present,
+            "resident_session_close_stats": _thaw_close_value(
+                self.resident_session_close_stats
+            ),
+            "resident_session_state": self.resident_session_state,
+            "resident_process_absent": self.resident_process_absent,
+            "resident_ready_pid": self.resident_ready_pid,
+            "legacy_session_close_stats": _thaw_close_value(
+                self.legacy_session_close_stats
+            ),
+            # I143 certifies the host-owned workdir and process lifecycle. The
+            # deployed session directory is intentionally outside this claim.
+            "remote_cleanup_claimed": self.remote_cleanup_claimed,
+            "failures": list(self.failures),
+        }
+
+
 class HexagonDeviceRunner:
     """Compiles once per kernel, opens one session per build, invokes many times.
 
@@ -376,13 +644,24 @@ class HexagonDeviceRunner:
                  workdir: Path | None = None, counters: bool = True,
                  resident_context: HexagonDeviceContext | None = None) -> None:
         self.cfg = cfg or DeviceConfig.from_env()
-        self.root = Path(workdir or tempfile.mkdtemp(prefix="helion_qapi_"))
+        self._owns_root = workdir is None
+        self.root = Path(
+            tempfile.mkdtemp(prefix="helion_qapi_")
+            if workdir is None else workdir
+        )
+        # The destructive target is the exact path returned by mkdtemp, never
+        # the mutable public ``root`` attribute. Reassigning ``root`` must not
+        # turn close() into an arbitrary-directory deletion primitive.
+        self._initial_root = self.root
+        self._owned_root = self.root if self._owns_root else None
         self.io = self.root / "io"
         self.io.mkdir(parents=True, exist_ok=True)
         self.counters = counters
         self._builds: dict[str, _Build] = {}
         self._sessions: dict[str, hr.ResidentSession] = {}
         self._runner_bin: Path | None = None
+        self._closed = False
+        self._close_receipt: DeviceRunnerCloseReceipt | None = None
         # F-A8: the generic resident route owns a resident-only skel/session,
         # not a legacy fused-mode build. ``resident_context`` is an explicit
         # injection seam for board-free structural tests; production lazily
@@ -412,7 +691,26 @@ class HexagonDeviceRunner:
                       "host_packed": None, "device_weight": None}
 
     # -- artifacts ------------------------------------------------------------
+    def _require_not_closed(self, operation: str) -> None:
+        if self._closed:
+            raise DeviceRunnerError(
+                f"cannot {operation}: HexagonDeviceRunner is closed"
+            )
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    @property
+    def workdir_owned(self) -> bool:
+        return self._owns_root
+
+    @property
+    def close_receipt(self) -> DeviceRunnerCloseReceipt | None:
+        return self._close_receipt
+
     def _runner(self) -> Path:
+        self._require_not_closed("build or access the runner artifact")
         if self._runner_bin is None:
             self._runner_bin = hr.build_runner(self.root / "runner").path
         return self._runner_bin
@@ -422,6 +720,7 @@ class HexagonDeviceRunner:
         """Cross-compile, or reuse an artifact whose key is unchanged."""
         import time
 
+        self._require_not_closed("build a device kernel")
         key = api.kernel_build_key(mode, hvx=hvx, fast_fake=fast_fake,
                                    arch=rt.SUPPORTED_ARCH)
         cid = key.cache_id
@@ -451,6 +750,7 @@ class HexagonDeviceRunner:
         return b
 
     def _session(self, b: _Build) -> hr.ResidentSession:
+        self._require_not_closed("open or access a device session")
         s = self._sessions.get(b.cache_id)
         if s is not None and s.state is hr.SessionState.OPEN:
             self.stats["session_reuses"] += 1
@@ -470,6 +770,7 @@ class HexagonDeviceRunner:
 
     def _resident_context_for_call(self) -> HexagonDeviceContext:
         """Return the one generic-resident context owned by this runner."""
+        self._require_not_closed("open or access a resident context")
         if self._resident_context is not None:
             return self._resident_context
         built = hx.cross_compile_skel(
@@ -640,6 +941,691 @@ class HexagonDeviceRunner:
         if batch_handles:
             out.extend(self._stage_weight_arena(batch_handles, batch_biases))
         return out
+
+    def resident_embedding_arena(
+        self,
+        token_embedding: np.ndarray,
+        position_embedding: np.ndarray,
+    ) -> ResidentEmbeddingArena:
+        """Stage immutable GPT-2 embedding tables using bounded H2D chunks."""
+
+        specs = (
+            ("token_embedding", token_embedding, (50257, 768)),
+            ("position_embedding", position_embedding, (1024, 768)),
+        )
+        for name, value, shape in specs:
+            if not isinstance(value, np.ndarray):
+                raise DeviceRunnerError(f"{name} must be an explicit numpy.ndarray")
+            if value.dtype != np.float32 or value.shape != shape:
+                raise DeviceRunnerError(
+                    f"{name} must be immutable C-contiguous float32{shape}, "
+                    f"got dtype={value.dtype}, shape={value.shape}"
+                )
+            if not value.flags.c_contiguous:
+                raise DeviceRunnerError(f"{name} must be C-contiguous")
+            if value.flags.writeable:
+                raise DeviceRunnerError(f"{name} must be immutable")
+            flat = value.reshape(-1)
+            # Bound validation scratch while scanning the 147 MiB WTE.  The
+            # generation binder already checks this, but this public staging
+            # API must fail closed independently when called directly.
+            for offset in range(0, flat.size, 1024 * 1024):
+                if not bool(np.isfinite(flat[offset:offset + 1024 * 1024]).all()):
+                    raise DeviceRunnerError(f"{name} must contain only finite values")
+        ctx = self._resident_context_for_call()
+        allocator = HexagonAllocator(ctx)
+        wte = wpe = None
+        try:
+            wte = allocator.copy_from_host_chunked(
+                memoryview(token_embedding), (50257, 768), "fp32"
+            )
+            wpe = allocator.copy_from_host_chunked(
+                memoryview(position_embedding), (1024, 768), "fp32"
+            )
+            return ResidentEmbeddingArena(wte, wpe, ctx)
+        except BaseException:
+            if wpe is not None and not wpe.released:
+                wpe.release()
+            if wte is not None and not wte.released:
+                wte.release()
+            raise
+
+    @staticmethod
+    def _validate_i128_layer_material(
+        layer_index: int, material: ResidentI128LayerMaterial
+    ) -> None:
+        if not isinstance(material, ResidentI128LayerMaterial):
+            raise DeviceRunnerError(
+                f"I128 layer {layer_index} material has wrong type"
+            )
+        sections = {
+            name: (offset, span)
+            for name, offset, span in i128_plan.I128_BUNDLE_LAYOUT
+        }
+        weights = {
+            "c_attn_weight": material.c_attn_weight,
+            "attn_cproj_weight": material.attn_cproj_weight,
+            "c_fc_weight": material.c_fc_weight,
+            "mlp_cproj_weight": material.mlp_cproj_weight,
+        }
+        for name, handle in weights.items():
+            if not isinstance(handle, api.PackedWeightHandle):
+                raise DeviceRunnerError(
+                    f"I128 layer {layer_index} {name} must be a packed handle"
+                )
+            handle.validate()
+            expected_k, expected_n = i128_plan.I128_WEIGHT_GEOMETRY[name]
+            offset, span = sections[name]
+            if (
+                handle.layout_id != api.LAYOUT_Q8
+                or (handle.k, handle.n) != (expected_k, expected_n)
+                or len(handle.blob) != span
+            ):
+                raise DeviceRunnerError(
+                    f"I128 layer {layer_index} {name} geometry/layout refused"
+                )
+
+        arrays = {
+            "c_attn_bias": (material.c_attn_bias, 2304),
+            "attn_cproj_bias": (material.attn_cproj_bias, 768),
+            "c_fc_bias": (material.c_fc_bias, 3072),
+            "mlp_cproj_bias": (material.mlp_cproj_bias, 768),
+            "ln1_gamma": (material.ln1_gamma, 768),
+            "ln1_beta": (material.ln1_beta, 768),
+            "ln2_gamma": (material.ln2_gamma, 768),
+            "ln2_beta": (material.ln2_beta, 768),
+        }
+        for name, (value, elements) in arrays.items():
+            if (
+                not isinstance(value, np.ndarray)
+                or value.dtype != np.float32
+                or value.shape != (elements,)
+                or not value.flags.c_contiguous
+                or value.flags.writeable
+                or not bool(np.isfinite(value).all())
+            ):
+                raise DeviceRunnerError(
+                    f"I128 layer {layer_index} {name} must be finite "
+                    f"immutable C-contiguous float32[{elements}]"
+                )
+            offset, span = sections[name]
+            raw = memoryview(value).cast("B")
+            if raw.nbytes != span:
+                raise DeviceRunnerError(
+                    f"I128 layer {layer_index} {name} span drift"
+                )
+        return None
+
+    @classmethod
+    def _i128_bundle_payload(
+        cls, layer_index: int, material: ResidentI128LayerMaterial
+    ) -> bytearray:
+        block_plan = i128_plan.I128BlockPlan(
+            layer_index=layer_index,
+            capacity=i128_plan.I128_KV_CAPACITY,
+            hidden_size=i128_plan.I128_ROW_ELEMENTS,
+            bundle_bytes=i128_plan.I128_BUNDLE_BYTES,
+            mutable_bytes=i128_plan.I128_MUTABLE_LAYER_BYTES,
+        )
+        payload = bytearray(i128_plan.I128_BUNDLE_BYTES)
+        payload[:i128_plan.I128_HEADER_BYTES] = block_plan.bundle_header()
+        sections = {
+            name: (offset, span)
+            for name, offset, span in i128_plan.I128_BUNDLE_LAYOUT
+        }
+        weights = {
+            "c_attn_weight": material.c_attn_weight,
+            "attn_cproj_weight": material.attn_cproj_weight,
+            "c_fc_weight": material.c_fc_weight,
+            "mlp_cproj_weight": material.mlp_cproj_weight,
+        }
+        for name, handle in weights.items():
+            offset, span = sections[name]
+            payload[offset:offset + span] = handle.blob
+        arrays = {
+            "c_attn_bias": material.c_attn_bias,
+            "attn_cproj_bias": material.attn_cproj_bias,
+            "c_fc_bias": material.c_fc_bias,
+            "mlp_cproj_bias": material.mlp_cproj_bias,
+            "ln1_gamma": material.ln1_gamma,
+            "ln1_beta": material.ln1_beta,
+            "ln2_gamma": material.ln2_gamma,
+            "ln2_beta": material.ln2_beta,
+        }
+        for name, value in arrays.items():
+            offset, span = sections[name]
+            payload[offset:offset + span] = memoryview(value).cast("B")
+        return payload
+
+    def resident_i128_block_arenas(
+        self, materials: "list[ResidentI128LayerMaterial]"
+    ) -> ResidentI128BlockArenas:
+        """Stage 12 block bundles/state slots in exactly two resident arenas.
+
+        Each 7.3 MiB layer payload is constructed and discarded independently,
+        and every H2D write is at most 4 MiB. No 88 MiB aggregate host copy is
+        formed. The mutable arena starts with twelve committed_length=0 headers
+        and zero K/V/scratch.
+        """
+
+        if (
+            not isinstance(materials, list)
+            or len(materials) != i128_plan.I128_LAYER_COUNT
+        ):
+            raise DeviceRunnerError(
+                f"I128 staging needs exactly {i128_plan.I128_LAYER_COUNT} layers"
+            )
+        # Validate all twelve layers before allocation or the first H2D. A bad
+        # layer 11 may not leave ten earlier layers externally staged.
+        for layer_index, material in enumerate(materials):
+            self._validate_i128_layer_material(layer_index, material)
+        ctx = self._resident_context_for_call()
+        allocator = HexagonAllocator(ctx)
+        bundle_arena = state_arena = None
+        chunk_bytes = min(hr.MAX_INLINE_BYTES, 4 * 1024 * 1024)
+        try:
+            bundle_arena = allocator.empty(
+                (i128_plan.I128_LAYER_COUNT * i128_plan.I128_BUNDLE_BYTES,),
+                "uint8",
+            )
+            state_arena = allocator.empty(
+                (
+                    i128_plan.I128_LAYER_COUNT
+                    * i128_plan.I128_MUTABLE_LAYER_BYTES,
+                ),
+                "uint8",
+            )
+            for layer_index, material in enumerate(materials):
+                payload = self._i128_bundle_payload(layer_index, material)
+                source = memoryview(payload)
+                base = layer_index * i128_plan.I128_BUNDLE_BYTES
+                for offset in range(0, len(payload), chunk_bytes):
+                    ctx.buffer_copy_h2d(
+                        bundle_arena.storage,
+                        source[offset:offset + chunk_bytes],
+                        base + offset,
+                    )
+                state_payload = bytearray(i128_plan.I128_MUTABLE_LAYER_BYTES)
+                block_plan = i128_plan.I128BlockPlan(
+                    layer_index=layer_index,
+                    capacity=i128_plan.I128_KV_CAPACITY,
+                    hidden_size=i128_plan.I128_ROW_ELEMENTS,
+                    bundle_bytes=i128_plan.I128_BUNDLE_BYTES,
+                    mutable_bytes=i128_plan.I128_MUTABLE_LAYER_BYTES,
+                )
+                state_payload[:i128_plan.I128_HEADER_BYTES] = (
+                    block_plan.state_header(0)
+                )
+                state_base = layer_index * i128_plan.I128_MUTABLE_LAYER_BYTES
+                ctx.buffer_copy_h2d(
+                    state_arena.storage, memoryview(state_payload), state_base
+                )
+            return ResidentI128BlockArenas(
+                bundle_arena,
+                state_arena,
+                ctx,
+                set(),
+                [0] * i128_plan.I128_LAYER_COUNT,
+            )
+        except BaseException:
+            if state_arena is not None and not state_arena.released:
+                state_arena.release()
+            if bundle_arena is not None and not bundle_arena.released:
+                bundle_arena.release()
+            raise
+
+    def resident_i128_block_q8_m1(
+        self,
+        arenas: ResidentI128BlockArenas,
+        layer_index: int,
+        position: int,
+        hidden: ResidentTensor,
+    ) -> ResidentTensor:
+        """Opt-in one-layer mode-533 seam; one invoke, no intermediate wire."""
+
+        if not isinstance(arenas, ResidentI128BlockArenas) or arenas.released:
+            raise DeviceRunnerError("I128 mode-533 needs live block arenas")
+        if (
+            type(layer_index) is not int
+            or not 0 <= layer_index < i128_plan.I128_LAYER_COUNT
+            or type(position) is not int
+            or not 0 <= position < i128_plan.I128_KV_CAPACITY
+        ):
+            raise DeviceRunnerError("I128 layer/position refused")
+        if arenas.is_poisoned(layer_index):
+            raise DeviceRunnerError(
+                f"I128 layer {layer_index} state is poisoned after failed invoke"
+            )
+        if position != arenas._committed_lengths[layer_index]:
+            raise DeviceRunnerError(
+                f"I128 layer {layer_index} position {position} disagrees with "
+                f"host committed mirror {arenas._committed_lengths[layer_index]}"
+            )
+        if (
+            not isinstance(hidden, ResidentTensor)
+            or hidden.released
+            or hidden.m != 1
+            or hidden.n != i128_plan.I128_ROW_ELEMENTS
+            or hidden._tensor.dtype != "fp32"
+            or hidden._tensor.shape != (1, i128_plan.I128_ROW_ELEMENTS)
+        ):
+            raise DeviceRunnerError("I128 mode-533 needs live fp32[1,768] hidden")
+        ctx = self._resident_context_for_call()
+        if arenas._context is not ctx or hidden._context is not ctx:
+            raise DeviceRunnerError("I128 operands belong to another context")
+        bundle = state = output = None
+        invoke_entered = False
+        try:
+            bundle, state = arenas.views(layer_index)
+            output = HexagonAllocator(ctx).empty(
+                (1, i128_plan.I128_ROW_ELEMENTS), "fp32"
+            )
+            invoke_entered = True
+            ctx.invoke_resident(
+                i128_plan.I128_KERNEL_ID,
+                [bundle.desc(), state.desc(), hidden._tensor.desc()],
+                output.desc(),
+                mode=i128_plan.I128_MODE,
+                M=position,
+                N=i128_plan.I128_KV_CAPACITY,
+                K=i128_plan.I128_ROW_ELEMENTS,
+                eps=float(i128_plan.I128_EPS),
+            )
+            arenas._committed_lengths[layer_index] = position + 1
+            return ResidentTensor(
+                output, ctx, 1, i128_plan.I128_ROW_ELEMENTS
+            )
+        except BaseException:
+            if invoke_entered:
+                arenas._poisoned_layers.add(layer_index)
+            if output is not None:
+                output.release()
+            raise
+        finally:
+            if state is not None:
+                state.release()
+            if bundle is not None:
+                bundle.release()
+
+    def resident_i129_immutable_block_arena(
+        self, materials: "list[ResidentI128LayerMaterial]"
+    ) -> ResidentI128ImmutableBlockArena:
+        """Cold-stage the I128 immutable bundles in one session allocation."""
+
+        if (
+            not isinstance(materials, list)
+            or len(materials) != i128_plan.I128_LAYER_COUNT
+        ):
+            raise DeviceRunnerError(
+                f"I129 immutable staging needs {i128_plan.I128_LAYER_COUNT} layers"
+            )
+        for layer_index, material in enumerate(materials):
+            self._validate_i128_layer_material(layer_index, material)
+        ctx = self._resident_context_for_call()
+        arena = None
+        chunk_bytes = min(hr.MAX_INLINE_BYTES, 4 * 1024 * 1024)
+        try:
+            arena = HexagonAllocator(ctx).empty(
+                (i128_plan.I128_LAYER_COUNT * i128_plan.I128_BUNDLE_BYTES,),
+                "uint8",
+            )
+            for layer_index, material in enumerate(materials):
+                payload = self._i128_bundle_payload(layer_index, material)
+                source = memoryview(payload)
+                base = layer_index * i128_plan.I128_BUNDLE_BYTES
+                for offset in range(0, len(payload), chunk_bytes):
+                    ctx.buffer_copy_h2d(
+                        arena.storage,
+                        source[offset:offset + chunk_bytes],
+                        base + offset,
+                    )
+            return ResidentI128ImmutableBlockArena(arena, ctx)
+        except BaseException:
+            if arena is not None and not arena.released:
+                arena.release()
+            raise
+
+    def resident_i129_request_state_arena(
+        self,
+    ) -> ResidentI128RequestStateArena:
+        """Create one clean 12-layer mutable state owner for a warm request."""
+
+        ctx = self._resident_context_for_call()
+        arena = None
+        try:
+            arena = HexagonAllocator(ctx).empty(
+                (
+                    i128_plan.I128_LAYER_COUNT
+                    * i128_plan.I128_MUTABLE_LAYER_BYTES,
+                ),
+                "uint8",
+            )
+            for layer_index in range(i128_plan.I128_LAYER_COUNT):
+                payload = bytearray(i128_plan.I128_MUTABLE_LAYER_BYTES)
+                plan = i128_plan.I128BlockPlan(
+                    layer_index=layer_index,
+                    capacity=i128_plan.I128_KV_CAPACITY,
+                    hidden_size=i128_plan.I128_ROW_ELEMENTS,
+                    bundle_bytes=i128_plan.I128_BUNDLE_BYTES,
+                    mutable_bytes=i128_plan.I128_MUTABLE_LAYER_BYTES,
+                )
+                payload[:i128_plan.I128_HEADER_BYTES] = plan.state_header(0)
+                ctx.buffer_copy_h2d(
+                    arena.storage,
+                    memoryview(payload),
+                    layer_index * i128_plan.I128_MUTABLE_LAYER_BYTES,
+                )
+            return ResidentI128RequestStateArena(
+                arena, ctx, set(), [0] * i128_plan.I128_LAYER_COUNT
+            )
+        except BaseException:
+            if arena is not None and not arena.released:
+                arena.release()
+            raise
+
+    def resident_i129_block_q8_m1(
+        self,
+        immutable: ResidentI128ImmutableBlockArena,
+        state: ResidentI128RequestStateArena,
+        layer_index: int,
+        position: int,
+        hidden: ResidentTensor,
+    ) -> ResidentTensor:
+        """One mode-533 invoke over borrowed immutable and request-local state."""
+
+        if (
+            not isinstance(immutable, ResidentI128ImmutableBlockArena)
+            or immutable.released
+            or not isinstance(state, ResidentI128RequestStateArena)
+            or state.released
+        ):
+            raise DeviceRunnerError("I129 mode-533 needs live immutable/state owners")
+        if (
+            type(layer_index) is not int
+            or not 0 <= layer_index < i128_plan.I128_LAYER_COUNT
+            or type(position) is not int
+            or not 0 <= position < i128_plan.I128_KV_CAPACITY
+        ):
+            raise DeviceRunnerError("I129 layer/position refused")
+        if state.is_poisoned(layer_index):
+            raise DeviceRunnerError(
+                f"I129 request layer {layer_index} is poisoned after failed invoke"
+            )
+        if position != state._committed_lengths[layer_index]:
+            raise DeviceRunnerError(
+                f"I129 layer {layer_index} position {position} disagrees with "
+                f"request committed mirror {state._committed_lengths[layer_index]}"
+            )
+        if (
+            not isinstance(hidden, ResidentTensor)
+            or hidden.released
+            or hidden.m != 1
+            or hidden.n != i128_plan.I128_ROW_ELEMENTS
+            or hidden._tensor.dtype != "fp32"
+            or hidden._tensor.shape != (1, i128_plan.I128_ROW_ELEMENTS)
+        ):
+            raise DeviceRunnerError("I129 mode-533 needs live fp32[1,768] hidden")
+        ctx = self._resident_context_for_call()
+        if (
+            immutable._context is not ctx
+            or state._context is not ctx
+            or hidden._context is not ctx
+        ):
+            raise DeviceRunnerError("I129 operands belong to another context")
+        bundle = state_view = output = None
+        invoke_entered = False
+        try:
+            bundle = immutable.view(layer_index)
+            state_view = state.view(layer_index)
+            output = HexagonAllocator(ctx).empty(
+                (1, i128_plan.I128_ROW_ELEMENTS), "fp32"
+            )
+            invoke_entered = True
+            ctx.invoke_resident(
+                i128_plan.I128_KERNEL_ID,
+                [bundle.desc(), state_view.desc(), hidden._tensor.desc()],
+                output.desc(),
+                mode=i128_plan.I128_MODE,
+                M=position,
+                N=i128_plan.I128_KV_CAPACITY,
+                K=i128_plan.I128_ROW_ELEMENTS,
+                eps=float(i128_plan.I128_EPS),
+            )
+            state._committed_lengths[layer_index] = position + 1
+            return ResidentTensor(output, ctx, 1, i128_plan.I128_ROW_ELEMENTS)
+        except BaseException:
+            if invoke_entered:
+                state._poisoned_layers.add(layer_index)
+            if output is not None:
+                output.release()
+            raise
+        finally:
+            if state_view is not None:
+                state_view.release()
+            if bundle is not None:
+                bundle.release()
+
+    def resident_i131_profile_block_q8_m1(
+        self,
+        immutable: ResidentI128ImmutableBlockArena,
+        state: ResidentI128RequestStateArena,
+        layer_index: int,
+        position: int,
+        hidden: ResidentTensor,
+    ) -> tuple[np.ndarray, i128_plan.I131ProfileRecord]:
+        """Diagnostic mode 534: one block plus device-authored stage pcycles.
+
+        The diagnostic output is deliberately materialized as one 3,328-byte
+        packet. It is not a production hot-path API and never performs a
+        partial D2H from the mutable state arena.
+        """
+
+        if (
+            not isinstance(immutable, ResidentI128ImmutableBlockArena)
+            or immutable.released
+            or not isinstance(state, ResidentI128RequestStateArena)
+            or state.released
+        ):
+            raise DeviceRunnerError("I131 profiling needs live immutable/state")
+        if (
+            type(layer_index) is not int
+            or not 0 <= layer_index < i128_plan.I128_LAYER_COUNT
+            or type(position) is not int
+            or not 0 <= position < i128_plan.I128_KV_CAPACITY
+        ):
+            raise DeviceRunnerError("I131 layer/position refused")
+        if state.is_poisoned(layer_index):
+            raise DeviceRunnerError(f"I131 layer {layer_index} state is poisoned")
+        if position != state._committed_lengths[layer_index]:
+            raise DeviceRunnerError(
+                f"I131 layer {layer_index} position {position} disagrees with "
+                f"request committed mirror {state._committed_lengths[layer_index]}"
+            )
+        if (
+            not isinstance(hidden, ResidentTensor)
+            or hidden.released
+            or hidden.m != 1
+            or hidden.n != i128_plan.I128_ROW_ELEMENTS
+            or hidden._tensor.dtype != "fp32"
+            or hidden._tensor.shape != (1, i128_plan.I128_ROW_ELEMENTS)
+        ):
+            raise DeviceRunnerError("I131 needs live fp32[1,768] hidden")
+        ctx = self._resident_context_for_call()
+        if (
+            immutable._context is not ctx
+            or state._context is not ctx
+            or hidden._context is not ctx
+        ):
+            raise DeviceRunnerError("I131 operands belong to another context")
+
+        bundle = state_view = packet = None
+        invoke_entered = False
+        try:
+            bundle = immutable.view(layer_index)
+            state_view = state.view(layer_index)
+            packet = HexagonAllocator(ctx).empty(
+                (i128_plan.I131_PACKET_BYTES,), "uint8"
+            )
+            invoke_entered = True
+            ctx.invoke_resident(
+                i128_plan.I131_KERNEL_ID,
+                [bundle.desc(), state_view.desc(), hidden._tensor.desc()],
+                packet.desc(),
+                mode=i128_plan.I131_MODE,
+                M=position,
+                N=i128_plan.I128_KV_CAPACITY,
+                K=i128_plan.I128_ROW_ELEMENTS,
+                eps=float(i128_plan.I128_EPS),
+            )
+            raw = HexagonAllocator(ctx).copy_to_host(packet)
+            if len(raw) != i128_plan.I131_PACKET_BYTES:
+                raise DeviceRunnerError("I131 packet byte length drift")
+            hidden_out = np.frombuffer(
+                raw[:i128_plan.I128_HIDDEN_BYTES], dtype="<f4"
+            ).reshape(1, i128_plan.I128_ROW_ELEMENTS).copy()
+            profile = i128_plan.parse_i131_profile_record(
+                bytes(raw[i128_plan.I128_HIDDEN_BYTES:])
+            )
+            if profile.layer_index != layer_index or profile.position != position:
+                raise DeviceRunnerError("I131 profile identity mismatch")
+            state._committed_lengths[layer_index] = position + 1
+            return hidden_out, profile
+        except BaseException:
+            if invoke_entered and state._committed_lengths[layer_index] == position:
+                state._poisoned_layers.add(layer_index)
+            raise
+        finally:
+            if packet is not None and not packet.released:
+                packet.release()
+            if state_view is not None:
+                state_view.release()
+            if bundle is not None:
+                bundle.release()
+
+    def resident_embedding_lookup_add(
+        self,
+        arena: ResidentEmbeddingArena,
+        token_id: int,
+        position: int,
+    ) -> ResidentTensor:
+        """Mode 530: produce resident WTE[token_id] + WPE[position]."""
+
+        if not isinstance(arena, ResidentEmbeddingArena) or arena.released:
+            raise DeviceRunnerError("embedding lookup needs a live embedding arena")
+        if type(token_id) is not int or not 0 <= token_id < 50257:
+            raise DeviceRunnerError(
+                f"token_id must be an exact int in [0, 50257), got {token_id!r}"
+            )
+        if type(position) is not int or not 0 <= position < 1024:
+            raise DeviceRunnerError(
+                f"position must be an exact int in [0, 1024), got {position!r}"
+            )
+        ctx = arena._context
+        if ctx is not self._resident_context_for_call():
+            raise DeviceRunnerError("embedding arena belongs to another context")
+        out = HexagonAllocator(ctx).empty((1, 768), "fp32")
+        try:
+            ctx.invoke_resident(
+                "f_i123_embedding_lookup_add_f32",
+                [arena.token_table.desc(), arena.position_table.desc()],
+                out.desc(),
+                mode=resident_abi.resident_mode_for(
+                    "f_i123_embedding_lookup_add_f32"
+                ),
+                M=token_id,
+                N=position,
+                K=768,
+                eps=0.0,
+            )
+            return ResidentTensor(out, ctx, 1, 768)
+        except BaseException:
+            out.release()
+            raise
+
+    def resident_tied_wte_lm_head_argmax(
+        self,
+        final_ln: ResidentTensor,
+        arena: ResidentEmbeddingArena,
+    ) -> ResidentTensor:
+        """Mode 531: resident tied-WTE logits plus first-index argmax token."""
+
+        if (
+            not isinstance(final_ln, ResidentTensor)
+            or final_ln.released
+            or final_ln.m != 1
+            or final_ln.n != 768
+            or final_ln._tensor.dtype != "fp32"
+            or final_ln._tensor.shape != (1, 768)
+        ):
+            raise DeviceRunnerError(
+                "I124 LM head needs a live resident fp32[1,768] final_ln"
+            )
+        if not isinstance(arena, ResidentEmbeddingArena) or arena.released:
+            raise DeviceRunnerError(
+                "I124 LM head needs the live I123 resident embedding arena"
+            )
+        ctx = self._resident_context_for_call()
+        if final_ln._context is not ctx or arena._context is not ctx:
+            raise DeviceRunnerError(
+                "I124 final_ln and resident WTE must belong to this context"
+            )
+        out = HexagonAllocator(ctx).empty((1, 50_258), "fp32")
+        try:
+            ctx.invoke_resident(
+                "f_i124_tied_wte_lm_head_argmax_f32",
+                [final_ln._tensor.desc(), arena.token_table.desc()],
+                out.desc(),
+                mode=resident_abi.resident_mode_for(
+                    "f_i124_tied_wte_lm_head_argmax_f32"
+                ),
+                M=1,
+                N=50_257,
+                K=768,
+                eps=0.0,
+            )
+            return ResidentTensor(out, ctx, 1, 50_258)
+        except BaseException:
+            out.release()
+            raise
+
+    def resident_tied_wte_token_argmax(
+        self,
+        final_ln: ResidentTensor,
+        arena: ResidentEmbeddingArena,
+    ) -> ResidentTensor:
+        """Mode 532: return one resident int32 token without logits storage."""
+
+        if (
+            not isinstance(final_ln, ResidentTensor)
+            or final_ln.released
+            or final_ln.m != 1
+            or final_ln.n != 768
+            or final_ln._tensor.dtype != "fp32"
+            or final_ln._tensor.shape != (1, 768)
+        ):
+            raise DeviceRunnerError(
+                "I126 token selection needs live resident fp32[1,768] final_ln"
+            )
+        if not isinstance(arena, ResidentEmbeddingArena) or arena.released:
+            raise DeviceRunnerError("I126 token selection needs live WTE arena")
+        ctx = self._resident_context_for_call()
+        if final_ln._context is not ctx or arena._context is not ctx:
+            raise DeviceRunnerError("I126 token operands belong to another context")
+        out = HexagonAllocator(ctx).empty((1,), "int32")
+        try:
+            ctx.invoke_resident(
+                "f_i126_tied_wte_token_argmax_i32",
+                [final_ln._tensor.desc(), arena.token_table.desc()],
+                out.desc(),
+                mode=resident_abi.resident_mode_for(
+                    "f_i126_tied_wte_token_argmax_i32"
+                ),
+                M=1, N=50_257, K=768, eps=0.0,
+            )
+            return ResidentTensor(out, ctx, 1, 1)
+        except BaseException:
+            out.release()
+            raise
 
     def _stage_weight_arena(
         self,
@@ -963,6 +1949,7 @@ class HexagonDeviceRunner:
         beta: "np.ndarray | None" = None,
         *,
         eps: float,
+        output_destination: ResidentTensor | None = None,
     ) -> ResidentTensor:
         """Mode 528: strict-fp32 LayerNorm over the last dim of a resident value.
 
@@ -983,12 +1970,12 @@ class HexagonDeviceRunner:
             )
         allocator = HexagonAllocator(ctx)
         staged = isinstance(gamma, ResidentLNParams)
+        gamma_t = beta_t = out = None
         if staged:
             if gamma.n != x.n:
                 raise DeviceRunnerError(
                     f"staged LN params length {gamma.n} != last dim {x.n}"
                 )
-            gamma_t, beta_t = gamma.views()
         else:
             g = np.ascontiguousarray(gamma, dtype=np.float32).reshape(-1)
             b = np.ascontiguousarray(beta, dtype=np.float32).reshape(-1)
@@ -996,11 +1983,20 @@ class HexagonDeviceRunner:
                 raise DeviceRunnerError(
                     f"gamma/beta length {g.shape[0]}/{b.shape[0]} != last dim {x.n}"
                 )
-            gamma_t = allocator.copy_from_host(g.tobytes(), (x.n,), "fp32")
-            beta_t = allocator.copy_from_host(b.tobytes(), (x.n,), "fp32")
-        out = None
         try:
-            out = allocator.empty((x.m, x.n), "fp32")
+            if staged:
+                gamma_t, beta_t = gamma.views()
+            else:
+                gamma_t = allocator.copy_from_host(
+                    g.tobytes(), (x.n,), "fp32"
+                )
+                beta_t = allocator.copy_from_host(
+                    b.tobytes(), (x.n,), "fp32"
+                )
+            out = self._resident_output_destination(
+                ctx, x.m, x.n, output_destination,
+                (x._tensor, gamma_t, beta_t),
+            )
             ctx.invoke_resident(
                 "f_a6_layernorm_f32",
                 [x._tensor.desc(), gamma_t.desc(), beta_t.desc()],
@@ -1011,18 +2007,18 @@ class HexagonDeviceRunner:
                 K=0,
                 eps=float(eps),
             )
-            return ResidentTensor(out, ctx, x.m, x.n)
+            return output_destination or ResidentTensor(out, ctx, x.m, x.n)
         except Exception:
-            if out is not None and not out.released:
+            if (
+                output_destination is None
+                and out is not None and not out.released
+            ):
                 out.release()
             raise
         finally:
-            # Views over a staged arena are owned by the arena, not by this
-            # call; only per-call staging is released here.
-            if not staged:
-                for t in (gamma_t, beta_t):
-                    if t is not None and not t.released:
-                        t.release()
+            for t in (gamma_t, beta_t):
+                if t is not None and not t.released:
+                    t.release()
 
     def resident_ln_requant(self, x: ResidentTensor) -> ResidentActivation:
         """Mode 527: resident fp32 [M,N] -> the u8 activation envelope.
@@ -1122,7 +2118,8 @@ class HexagonDeviceRunner:
         return ResidentTensor(out, ctx, x.m, x.n)
 
     def resident_residual_add(
-        self, a: ResidentTensor, b: ResidentTensor
+        self, a: ResidentTensor, b: ResidentTensor, *,
+        output_destination: ResidentTensor | None = None,
     ) -> ResidentTensor:
         """Mode 519: elementwise fp32 residual add of two resident values."""
         for t in (a, b):
@@ -1141,7 +2138,10 @@ class HexagonDeviceRunner:
             raise DeviceRunnerError(
                 "resident tensor belongs to another session/context"
             )
-        out = HexagonAllocator(ctx).empty((a.m, a.n), "fp32")
+        out = self._resident_output_destination(
+            ctx, a.m, a.n, output_destination, (a, b)
+        )
+        owns_out = output_destination is None
         try:
             ctx.invoke_resident(
                 "f_a4_residual_add_f32",
@@ -1153,10 +2153,146 @@ class HexagonDeviceRunner:
                 K=0,
             )
         except Exception:
-            if not out.released:
+            if owns_out and not out.released:
                 out.release()
             raise
-        return ResidentTensor(out, ctx, a.m, a.n)
+        return output_destination or ResidentTensor(out, ctx, a.m, a.n)
+
+    @staticmethod
+    def _resident_output_destination(
+        ctx: HexagonDeviceContext, m: int, n: int,
+        destination: ResidentTensor | None,
+        inputs: tuple[ResidentTensor | HexagonTensor, ...],
+    ) -> HexagonTensor:
+        if destination is None:
+            return HexagonAllocator(ctx).empty((m, n), "fp32")
+        if (
+            type(destination) is not ResidentTensor or destination.released
+            or destination._context is not ctx
+            or destination._tensor.storage._ctx is not ctx
+            or (destination.m, destination.n) != (m, n)
+            or destination._tensor.dtype != "fp32"
+            or destination._tensor.shape != (m, n)
+            or destination._tensor.byte_offset % 4 != 0
+            or destination._tensor.logical_bytes != m * n * 4
+        ):
+            raise DeviceRunnerError("invalid resident output destination")
+        output = destination._tensor
+        output_start = output.byte_offset
+        output_end = output_start + output.logical_bytes
+        for value in inputs:
+            tensor = value._tensor if type(value) is ResidentTensor else value
+            if tensor.storage is output.storage:
+                start = tensor.byte_offset
+                end = start + tensor.logical_bytes
+                if output_start < end and start < output_end:
+                    raise DeviceRunnerError(
+                        "resident output destination overlaps an input"
+                    )
+        return output
+
+    def allocate_resident_diagnostic_slab(self) -> ResidentDiagnosticSlab:
+        ctx = self._resident_context_for_call()
+        arena = HexagonAllocator(ctx).empty((36, 768), "fp32")
+        return ResidentDiagnosticSlab(arena, ctx)
+
+    def begin_resident_diagnostic_step(
+        self, slab: ResidentDiagnosticSlab, step: int
+    ) -> None:
+        self._validate_diagnostic_slab(slab)
+        if (
+            type(step) is not int or not 0 <= step < 15
+            or step != slab.next_step or slab.active_step is not None
+            or (step == 0 and slab.materialized)
+            or (step > 0 and not slab.materialized)
+            or slab._arena.storage.refcount != 1
+        ):
+            raise DeviceRunnerError("invalid resident diagnostic step begin")
+        slab.active_step = step
+        slab.cursor = 0
+        slab.materialized = False
+
+    def reserve_resident_diagnostic_destination(
+        self, slab: ResidentDiagnosticSlab, layer: int, tap: str
+    ) -> ResidentTensor:
+        self._validate_diagnostic_slab(slab)
+        if (
+            slab.active_step is None or slab.materialized
+            or type(layer) is not int or type(tap) is not str
+            or not 0 <= slab.cursor < 36
+            or (layer, tap) != (slab.cursor // 3, ("A", "B", "C")[slab.cursor % 3])
+        ):
+            raise DeviceRunnerError("invalid resident diagnostic destination order")
+        view = slab._arena.view(
+            (1, 768), byte_offset=slab.cursor * 768 * 4
+        )
+        slab.cursor += 1
+        return ResidentTensor(view, slab._context, 1, 768)
+
+    def materialize_resident_diagnostic_step(
+        self, slab: ResidentDiagnosticSlab
+    ) -> bytearray:
+        self._validate_diagnostic_slab(slab)
+        if (
+            slab.active_step is None or slab.materialized or slab.cursor != 36
+            or slab._arena.storage.refcount != 1
+        ):
+            raise DeviceRunnerError("resident diagnostic step is not complete")
+        raw = bytearray(
+            HexagonAllocator(slab._context).copy_to_host(slab._arena)
+        )
+        if len(raw) != 36 * 768 * 4:
+            raw[:] = bytes(len(raw))
+            raise DeviceRunnerError("resident diagnostic slab byte count mismatch")
+        slab.materialized = True
+        slab.active_step = None
+        slab.next_step += 1
+        return raw
+
+    def release_resident_diagnostic_slab(
+        self, slab: ResidentDiagnosticSlab
+    ) -> None:
+        self._validate_diagnostic_slab(slab)
+        if slab._arena.storage.refcount != 1:
+            raise DeviceRunnerError("resident diagnostic slab cannot be released")
+        slab._arena.release()
+
+    def _validate_diagnostic_slab(self, slab: object) -> None:
+        if (
+            type(slab) is not ResidentDiagnosticSlab or slab.released
+            or slab._arena.released
+            or slab._context is not self._resident_context_for_call()
+            or slab._arena.storage._ctx is not slab._context
+            or slab._arena.dtype != "fp32" or slab._arena.shape != (36, 768)
+            or slab._arena.byte_offset != 0
+            or slab._arena.storage.nbytes != 36 * 768 * 4
+            or type(slab.next_step) is not int or not 0 <= slab.next_step <= 15
+            or (
+                slab.active_step is not None
+                and (
+                    type(slab.active_step) is not int
+                    or not 0 <= slab.active_step < 15
+                )
+            )
+            or type(slab.cursor) is not int or not 0 <= slab.cursor <= 36
+            or type(slab.materialized) is not bool
+            or not (
+                (
+                    slab.next_step == 0 and slab.active_step is None
+                    and slab.cursor == 0 and not slab.materialized
+                )
+                or (
+                    slab.active_step == slab.next_step
+                    and slab.active_step is not None
+                    and not slab.materialized
+                )
+                or (
+                    1 <= slab.next_step <= 15 and slab.active_step is None
+                    and slab.cursor == 36 and slab.materialized
+                )
+            )
+        ):
+            raise DeviceRunnerError("invalid resident diagnostic slab")
 
     # ------------------------------------------------------------------
     # F-A11.4: the mutable KV slab and mode 521.
@@ -1583,15 +2719,18 @@ class HexagonDeviceRunner:
             raise DeviceRunnerError(
                 "weight arena belongs to another session/context"
             )
-        _, bias_t = weights.views()
-        if bias_t is None:
+        if weights.bias_offset is None:
             raise DeviceRunnerError("weight arena entry carries no bias")
         if weights.bias_elements != x.n:
             raise DeviceRunnerError(
                 f"bias length {weights.bias_elements} != N {x.n}"
             )
-        out = HexagonAllocator(ctx).empty((x.m, x.n), "fp32")
+        weight_t = bias_t = out = None
         try:
+            weight_t, bias_t = weights.views()
+            if bias_t is None:
+                raise DeviceRunnerError("weight arena entry carries no bias")
+            out = HexagonAllocator(ctx).empty((x.m, x.n), "fp32")
             ctx.invoke_resident(
                 "f_a3_bias_add_f32",
                 [x._tensor.desc(), bias_t.desc()],
@@ -1603,9 +2742,13 @@ class HexagonDeviceRunner:
             )
             return ResidentTensor(out, ctx, x.m, x.n)
         except Exception:
-            if not out.released:
+            if out is not None and not out.released:
                 out.release()
             raise
+        finally:
+            for t in (weight_t, bias_t):
+                if t is not None and not t.released:
+                    t.release()
 
     def resident_requant(self, x: ResidentTensor) -> ResidentActivation:
         """Mode 516: the frozen asymmetric requant core, resident fp32 -> u8
@@ -1715,10 +2858,7 @@ class HexagonDeviceRunner:
                 out.release()
             raise
         finally:
-            owned = (act_view, qparam_view)
-            if not packed:
-                owned = owned + (weight_view, bias_view)
-            for t in owned:
+            for t in (act_view, qparam_view, weight_view, bias_view):
                 if t is not None and not t.released:
                     t.release()
 
@@ -1737,6 +2877,159 @@ class HexagonDeviceRunner:
         if release:
             tensor.release()
         return out
+
+    def materialize_resident_tied_wte_selection(
+        self, tensor: ResidentTensor, *, release: bool = True
+    ) -> tuple[np.ndarray, int]:
+        """Materialize mode-531 logits and validate its DSP-selected token."""
+
+        out: np.ndarray | None = None
+        try:
+            if (
+                not isinstance(tensor, ResidentTensor)
+                or tensor.released
+                or tensor.m != 1
+                or tensor.n != 50_258
+                or tensor._tensor.dtype != "fp32"
+                or tensor._tensor.shape != (1, 50_258)
+            ):
+                raise DeviceRunnerError(
+                    "I124 selection must be resident fp32[1,50258]"
+                )
+            raw = HexagonAllocator(tensor._context).copy_to_host(tensor._tensor)
+            out = np.frombuffer(raw, dtype="<f4").reshape(1, 50_258).copy()
+            if not bool(np.isfinite(out).all()):
+                raise DeviceRunnerError("I124 selection output must be finite")
+            encoded = out[0, 50_257]
+            token_id = int(encoded)
+            if encoded != np.float32(token_id) or not 0 <= token_id < 50_257:
+                raise DeviceRunnerError(
+                    "I124 DSP argmax slot must be an exact in-range fp32 integer"
+                )
+            return out, token_id
+        except BaseException:
+            if out is not None:
+                out[...] = np.float32(0.0)
+            raise
+        finally:
+            if release and isinstance(tensor, ResidentTensor) and not tensor.released:
+                tensor.release()
+
+    def materialize_resident_token_i32(
+        self, tensor: ResidentTensor, *, release: bool = True
+    ) -> int:
+        """D2H exactly one mode-532 int32 token and validate vocabulary range."""
+
+        try:
+            if (
+                not isinstance(tensor, ResidentTensor)
+                or tensor.released
+                or tensor.m != 1
+                or tensor.n != 1
+                or tensor._tensor.dtype != "int32"
+                or tensor._tensor.shape != (1,)
+            ):
+                raise DeviceRunnerError("I126 token must be resident int32[1]")
+            raw = HexagonAllocator(tensor._context).copy_to_host(tensor._tensor)
+            if len(raw) != 4:
+                raise DeviceRunnerError("I126 token D2H must be exactly 4 bytes")
+            token_id = int(np.frombuffer(raw, dtype="<i4", count=1)[0])
+            if not 0 <= token_id < 50_257:
+                raise DeviceRunnerError("I126 DSP token is outside GPT-2 vocabulary")
+            return token_id
+        finally:
+            if release and isinstance(tensor, ResidentTensor) and not tensor.released:
+                tensor.release()
+
+    def materialize_resident_ln_params(
+        self, params: ResidentLNParams
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Diagnostic D2H for one resident GPT-2 LayerNorm parameter pair.
+
+        The shared arena remains owned by the request.  Only the two temporary
+        descriptor views are released here; either both independent readonly
+        arrays are returned or no partial result escapes.
+        """
+        if type(params) is not ResidentLNParams:
+            raise DeviceRunnerError(
+                f"expected ResidentLNParams, got {type(params).__name__}"
+            )
+        if params.released:
+            raise DeviceRunnerError("resident LayerNorm parameter arena released")
+        if type(params.n) is not int or params.n != 768:
+            raise DeviceRunnerError(
+                f"resident LayerNorm parameter length must be 768, got {params.n}"
+            )
+        ctx = self._resident_context_for_call()
+        if params._context is not ctx:
+            raise DeviceRunnerError(
+                "resident LayerNorm parameters belong to another context"
+            )
+        gamma_view = beta_view = None
+        gamma_raw = beta_raw = None
+        gamma_out = beta_out = None
+        operation_error: BaseException | None = None
+        try:
+            gamma_view, beta_view = params.views()
+            allocator = HexagonAllocator(ctx)
+            gamma_raw = bytearray(allocator.copy_to_host(gamma_view))
+            if len(gamma_raw) != params.n * 4:
+                raise DeviceRunnerError("resident LayerNorm gamma byte length drift")
+            gamma_out = np.frombuffer(gamma_raw, dtype="<f4").copy()
+            beta_raw = bytearray(allocator.copy_to_host(beta_view))
+            if len(beta_raw) != params.n * 4:
+                raise DeviceRunnerError("resident LayerNorm beta byte length drift")
+            beta_out = np.frombuffer(beta_raw, dtype="<f4").copy()
+            if (
+                params.released
+                or gamma_out.shape != (768,)
+                or beta_out.shape != (768,)
+                or gamma_out.dtype.str != "<f4"
+                or beta_out.dtype.str != "<f4"
+                or not gamma_out.flags.c_contiguous
+                or not beta_out.flags.c_contiguous
+                or not bool(
+                    np.logical_and.reduce(
+                        np.isfinite(gamma_out).reshape(-1), initial=True
+                    )
+                )
+                or not bool(
+                    np.logical_and.reduce(
+                        np.isfinite(beta_out).reshape(-1), initial=True
+                    )
+                )
+            ):
+                raise DeviceRunnerError(
+                    "resident LayerNorm parameter materialization contract drift"
+                )
+        except BaseException as error:
+            operation_error = error
+
+        cleanup_error: BaseException | None = None
+        for view in (gamma_view, beta_view):
+            if view is not None:
+                try:
+                    view.release()
+                except BaseException as error:
+                    if cleanup_error is None:
+                        cleanup_error = error
+        for raw in (gamma_raw, beta_raw):
+            if raw is not None:
+                raw[:] = b"\x00" * len(raw)
+        if operation_error is not None or cleanup_error is not None:
+            for output in (gamma_out, beta_out):
+                if output is not None:
+                    output.fill(np.float32(0.0))
+            if operation_error is not None and cleanup_error is None:
+                if isinstance(operation_error, DeviceRunnerError):
+                    raise operation_error
+            raise DeviceRunnerError(
+                "resident LayerNorm parameter materialization failed"
+            ) from None
+        assert gamma_out is not None and beta_out is not None
+        gamma_out.flags.writeable = False
+        beta_out.flags.writeable = False
+        return gamma_out, beta_out
 
     def materialize_resident_envelope_bytes(
         self, activation: ResidentActivation, *, release: bool = True
@@ -1802,6 +3095,7 @@ class HexagonDeviceRunner:
         *,
         resident: ResidentRoute | None = None,
     ) -> torch.Tensor | ResidentActivation:
+        self._require_not_closed("invoke a device kernel")
         # F-A8.1 is explicit opt-in. The absence of this argument preserves the
         # frozen legacy request/reply route below as the production default.
         if resident is not None:
@@ -1927,32 +3221,191 @@ class HexagonDeviceRunner:
         }
         return t
 
-    def close(self) -> None:
-        if self._resident_context is not None:
+    def close(self) -> DeviceRunnerCloseReceipt:
+        """Attempt every owned cleanup once and retain exact terminal evidence."""
+        if self._close_receipt is not None:
+            return self._close_receipt
+
+        # Terminal first: no callback or concurrent caller may resurrect a
+        # session while teardown is in progress, even if a later cleanup fails.
+        self._closed = True
+        failures: list[str] = []
+        cleanup_root = self._owned_root or self._initial_root
+        root_existed = cleanup_root.exists() or cleanup_root.is_symlink()
+        context = self._resident_context
+        resident_session = self._resident_session
+        legacy_sessions = tuple(self._sessions.items())
+        before: tuple[str, ...] = ()
+        after: tuple[str, ...] = ()
+        resident_stats: dict[str, object] = {}
+        legacy_stats: list[tuple[str, object]] = []
+
+        if context is not None:
             try:
-                # Advance the host generation while the transport is live, so
-                # any outstanding ResidentActivation becomes stale before the
-                # shared runner teardown frees its storage. The same reset also
-                # makes an explicitly injected structural context close cleanly.
-                self._resident_context.context_reset()
-            except Exception:
-                pass
-        if self._resident_session is not None:
+                before = tuple(context.live_allocation_ids())
+            except Exception as exc:
+                failures.append(f"resident allocations before reset: {exc}")
             try:
-                self._resident_session.close()
-            except Exception:
-                pass
-            self._resident_session = None
+                # Advance the host generation while transport is live. This
+                # makes every outstanding tensor stale before process teardown.
+                context.context_reset()
+            except Exception as exc:
+                failures.append(f"resident context reset: {exc}")
+            try:
+                after = tuple(context.live_allocation_ids())
+                if after:
+                    failures.append(
+                        "resident allocations after reset: " + ",".join(after)
+                    )
+            except Exception as exc:
+                failures.append(f"resident allocations after reset: {exc}")
+
+        if resident_session is not None:
+            try:
+                resident_stats = dict(resident_session.close())
+            except Exception as exc:
+                failures.append(f"resident session close: {exc}")
+
+        resident_state = None
+        resident_process_absent = None
+        resident_ready_pid = None
+        if resident_session is not None:
+            try:
+                state = resident_session.state
+                resident_state = getattr(state, "value", str(state))
+                if resident_state != hr.SessionState.CLOSED.value:
+                    failures.append(
+                        f"resident session terminal state: {resident_state}"
+                    )
+            except Exception as exc:
+                failures.append(f"resident session state evidence: {exc}")
+            try:
+                proc = resident_session._proc
+                resident_process_absent = (
+                    proc is None or proc.poll() is not None
+                )
+                if not resident_process_absent:
+                    failures.append("resident runner process remains live")
+            except Exception as exc:
+                failures.append(f"resident process evidence: {exc}")
+            try:
+                pid = resident_session.ready.get("pid")
+                resident_ready_pid = int(pid) if pid is not None else None
+                if resident_ready_pid not in (None, 0):
+                    failures.append(
+                        f"resident READY pid remains live: {resident_ready_pid}"
+                    )
+            except Exception as exc:
+                failures.append(f"resident READY pid evidence: {exc}")
+
+        for cache_id, session in legacy_sessions:
+            stats: dict[str, object] = {}
+            try:
+                stats = dict(session.close())
+            except Exception as exc:
+                failures.append(f"legacy session {cache_id} close: {exc}")
+            state_value = None
+            process_absent = None
+            ready_pid = None
+            try:
+                state = session.state
+                state_value = getattr(state, "value", str(state))
+                if state_value != hr.SessionState.CLOSED.value:
+                    failures.append(
+                        f"legacy session {cache_id} terminal state: {state_value}"
+                    )
+            except Exception as exc:
+                failures.append(f"legacy session {cache_id} state evidence: {exc}")
+            try:
+                proc = session._proc
+                process_absent = proc is None or proc.poll() is not None
+                if not process_absent:
+                    failures.append(
+                        f"legacy session {cache_id} process remains live"
+                    )
+            except Exception as exc:
+                failures.append(
+                    f"legacy session {cache_id} process evidence: {exc}"
+                )
+            try:
+                pid = session.ready.get("pid")
+                ready_pid = int(pid) if pid is not None else None
+                if ready_pid not in (None, 0):
+                    failures.append(
+                        f"legacy session {cache_id} READY pid remains live: "
+                        f"{ready_pid}"
+                    )
+            except Exception as exc:
+                failures.append(
+                    f"legacy session {cache_id} READY pid evidence: {exc}"
+                )
+            legacy_stats.append((cache_id, _freeze_close_value({
+                "close_stats": stats,
+                "state": state_value,
+                "process_absent": process_absent,
+                "ready_pid": ready_pid,
+            })))
+
+        # Drop every host reference whether or not a transport operation failed.
+        self._resident_session = None
         self._resident_context = None
         self._resident_parameters.clear()
-        for s in self._sessions.values():
-            try:
-                s.close()
-            except Exception:  # a session already dead is not a new failure
-                pass
         self._sessions.clear()
+        self._builds.clear()
+        self._runner_bin = None
+        self._seen_blobs.clear()
+        self._device_ids.clear()
+        self._last = {
+            "kernel": None,
+            "session": None,
+            "host_packed": None,
+            "device_weight": None,
+        }
+
+        if self._owned_root is not None and (
+            cleanup_root.exists() or cleanup_root.is_symlink()
+        ):
+            if cleanup_root.is_symlink():
+                failures.append("owned workdir became a symbolic link")
+            else:
+                try:
+                    shutil.rmtree(cleanup_root)
+                except Exception as exc:
+                    failures.append(f"owned workdir removal: {exc}")
+        root_exists_after = cleanup_root.exists() or cleanup_root.is_symlink()
+        root_removed = self._owns_root and root_existed and not root_exists_after
+        if self._owns_root and root_exists_after:
+            failures.append("owned workdir remains after close")
+
+        self._close_receipt = DeviceRunnerCloseReceipt(
+            schema="helion.qualcomm.device_runner.close.v1",
+            closed=True,
+            cleanup_succeeded=not failures,
+            workdir=str(cleanup_root),
+            workdir_owned=self._owns_root,
+            workdir_existed_before_close=root_existed,
+            workdir_removed=root_removed,
+            workdir_exists_after_close=root_exists_after,
+            live_allocations_before_reset=before,
+            live_allocations_after_reset=after,
+            resident_session_present=resident_session is not None,
+            resident_session_close_stats=_freeze_close_value(resident_stats),
+            resident_session_state=resident_state,
+            resident_process_absent=resident_process_absent,
+            resident_ready_pid=resident_ready_pid,
+            legacy_session_close_stats=tuple(legacy_stats),
+            remote_cleanup_claimed=False,
+            failures=tuple(failures),
+        )
+        if failures:
+            raise DeviceRunnerError(
+                "HexagonDeviceRunner cleanup failed after attempting all steps: "
+                + "; ".join(failures)
+            )
+        return self._close_receipt
 
     def __enter__(self) -> "HexagonDeviceRunner":
+        self._require_not_closed("enter the runner context")
         return self
 
     def __exit__(self, *exc: object) -> None:
